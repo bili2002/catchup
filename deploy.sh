@@ -14,9 +14,13 @@
 #      checks that form posts are accepted from the public address and from nowhere else, and
 #      prints the first-time setup link while nobody has joined yet.
 #
-# If the new container does not become healthy, or the script is interrupted during step 3 or
-# 4, the previous image is started again on the database as it was before this run (the failed
-# run's files are kept in ~/catchup-backups/<time>-failed/), and the script exits non-zero.
+# If the new container does not answer /health with 200, the previous image is started again
+# on the database as it was before this run (the failed run's files are kept in
+# ~/catchup-backups/<time>-failed/), and the script exits non-zero. If the script itself is
+# cut short (Ctrl-C, a dropped session, its output closed, any failing step):
+#   - while the old container is only stopped: it is started again; the database is untouched;
+#   - after the new container was started but before /health passed: the same full rollback;
+#   - after /health passed: the new version stays.
 #
 # The script does not change how the box is reached from outside. It ends by printing the one
 # command the owner runs once to publish the port.
@@ -85,7 +89,11 @@ ENV_TMP=""
 HEALTH_CODE="none yet"
 
 on_exit() {
-	local status=$?
+	local status=$? # first, before anything can change it
+	# Nothing may stop the recovery below: not a failing command, not another signal, and not
+	# a message that cannot be written because the terminal or the output pipe is gone.
+	set +e
+	trap '' INT TERM HUP PIPE
 	if [[ "$STATE" == old_stopped || "$STATE" == new_started ]]; then
 		echo "error: the deploy ended part-way through the swap (exit status $status); putting things back" >&2
 		recover || true
@@ -96,17 +104,23 @@ on_exit() {
 	exit "$status"
 }
 trap on_exit EXIT
-# A signal becomes an ordinary exit, so on_exit runs for Ctrl-C and a dropped session too.
+# A signal becomes an ordinary exit, so on_exit runs for Ctrl-C, a dropped session and a
+# closed output pipe too.
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+trap 'exit 141' PIPE
 
 # --- helpers ---
 
 # The value of NAME in the env file ('' if absent): everything after the first '=', quotes
 # included, which is how Docker reads it. The check before the build makes sure every line is
 # NAME=value and no name appears twice, so this and Docker cannot disagree.
-env_value() { { grep -m1 "^$1=" "$ENV_FILE" || true; } | cut -d= -f2-; }
+env_value() { { grep -a -m1 "^$1=" "$ENV_FILE" || true; } | cut -d= -f2-; }
+
+# Prints the id of the container named $CONTAINER, or nothing when there is none.
+# Fails when Docker could not be asked, which is not the same as "there is none".
+container_id() { docker ps -aq --no-trunc --filter "name=^${CONTAINER}\$"; }
 
 have_backups() { [[ -n "$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -print -quit)" ]]; }
 
@@ -243,29 +257,43 @@ restore_backup() {
 	done
 	rmdir "$staged" || true
 	echo ">> Database put back from $BACKUP; the failed run's files are kept in $failed" >&2
+	return 0 # the restore succeeded even if that message could not be written
 }
 
 # recover: the swap did not finish. Puts the box back the way it was before this run and says
 # exactly what is running now. Returns 0 only if the previous version is up and healthy.
 # Always called as `recover || true`, which switches `set -e` off inside: every step is checked
 # by hand, and a step that fails stops the recovery with a message instead of pressing on.
+# Messages are not steps: none of them decides what happens next, so one that cannot be
+# written (terminal gone) changes nothing.
 recover() {
-	local state="$STATE"
+	local state="$STATE" left
 	STATE=recovering
-	trap '' INT TERM HUP # from here on an interrupt would only make things worse
+	trap '' INT TERM HUP PIPE # from here on an interrupt would only make things worse
 
 	if [[ "$state" == old_stopped ]]; then
-		if docker start "$CONTAINER" >/dev/null; then
-			echo ">> The previous container was started again. The database was not changed." >&2
+		# Ctrl-C also kills the `docker stop` that was running, while Docker carries on stopping
+		# the container. Waiting for that stop to finish keeps it from undoing the start below.
+		docker stop -t 30 "$CONTAINER" >/dev/null 2>&1 || true
+		if ! docker start "$CONTAINER" >/dev/null; then
+			echo "error: the previous container could not be started again (cause above). Nothing is running on $BASE. The database was not changed. To recover: docker start $CONTAINER, or run ./deploy.sh again." >&2
+			return 1
+		fi
+		if wait_healthy 60; then
+			echo ">> The previous container was started again and /health answers $HEALTH_CODE. The database was not changed." >&2
 			return 0
 		fi
-		echo "error: the previous container could not be started again (cause above). Nothing is running on $BASE. The database was not changed. To recover: docker start $CONTAINER, or run ./deploy.sh again." >&2
+		echo "error: the previous container was started again but does not answer /health with 200 (last status: $HEALTH_CODE). The database was not changed. Look at: docker logs $CONTAINER" >&2
 		return 1
 	fi
 
 	docker stop -t 10 "$CONTAINER" >/dev/null 2>&1 || true
 	docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-	if docker container inspect "$CONTAINER" >/dev/null 2>&1; then
+	if ! left="$(container_id)"; then
+		echo "error: Docker could not be asked whether the container '$CONTAINER' is gone (cause above), so no database file was moved. What is running is unknown. This run's backup: ${BACKUP:-none (there was no database)}." >&2
+		return 1
+	fi
+	if [[ -n "$left" ]]; then
 		echo "error: the container '$CONTAINER' could not be removed, so no database file was moved. Look at it with: docker ps -a --filter name=$CONTAINER. This run's backup: ${BACKUP:-none (there was no database)}." >&2
 		return 1
 	fi
@@ -325,7 +353,12 @@ rm -f "$DATA_DIR/.deploy.lock" # the lock file's old place
 if [[ ! -f "$DB_FILE" ]] && have_backups; then
 	newest="$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
 		-regex '.*/[0-9]{8}T[0-9]{6}Z' | sort | tail -n 1)"
-	die "$DB_FILE is missing although $BACKUP_DIR holds backups: an earlier run was probably interrupted while putting a database back. Deploying now would start on an empty database. Put the right copy back first (for example: cp -p ${newest:-$BACKUP_DIR/<time>}/${DB_FILES[0]}* $DATA_DIR/), then run this again. No container or database file was touched."
+	die "$DB_FILE is missing although $BACKUP_DIR holds backups: an earlier run was probably interrupted while putting a database back. Deploying now would start on an empty database. No container or database file was touched.
+  To put a copy back:
+    1. move anything still in $DATA_DIR out of the way first (a leftover ${DB_FILES[1]} or ${DB_FILES[2]} would be replayed onto the copy; a .restoring folder holds the copy that was being put back);
+    2. cp -p ${newest:-$BACKUP_DIR/<time>}/${DB_FILES[0]}* $DATA_DIR/   (or another backup);
+    3. run this again.
+  To start over with an empty database on purpose, move $BACKUP_DIR aside and run this again."
 fi
 
 if [[ -e "$ENV_FILE" ]]; then
@@ -334,10 +367,11 @@ if [[ -e "$ENV_FILE" ]]; then
 		chmod 600 "$ENV_FILE"
 		say "Tightened $ENV_FILE to mode 600"
 	fi
-	# Only line numbers and names are ever printed, never values.
-	odd_lines="$({ grep -nvE '^([A-Za-z_][A-Za-z0-9_]*=.*|#.*|[[:space:]]*)$' "$ENV_FILE" || true; } | cut -d: -f1 | tr '\n' ' ')"
+	# Only line numbers and names are ever printed, never values. grep -a: a stray byte that is
+	# not valid text must not make grep skip the file as "binary" and let it through.
+	odd_lines="$({ grep -a -nvE '^([A-Za-z_][A-Za-z0-9_]*=.*|#.*|[[:space:]]*)$' "$ENV_FILE" || true; } | cut -d: -f1 | tr '\n' ' ')"
 	[[ -z "$odd_lines" ]] || die "$ENV_FILE: line(s) ${odd_lines% } are not NAME=value, a # comment or blank. Nothing else was changed."
-	twice="$({ grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$ENV_FILE" || true; } | sort | uniq -d | tr -d '=' | tr '\n' ' ')"
+	twice="$({ grep -a -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$ENV_FILE" || true; } | sort | uniq -d | tr -d '=' | tr '\n' ' ')"
 	[[ -z "$twice" ]] || die "$ENV_FILE sets ${twice% } more than once; keep one line for each name. Nothing else was changed."
 	[[ "$(env_value DATABASE_URL)" == "$DB_IN_CONTAINER" ]] || die "$ENV_FILE must contain DATABASE_URL=$DB_IN_CONTAINER (that is where $DATA_DIR is mounted and what gets backed up). Nothing else was changed."
 	[[ "$(env_value ORIGIN)" =~ ^https?://[^/[:space:]]+/?$ ]] || die "$ENV_FILE must contain ORIGIN=<the public address, like $PUBLIC_ORIGIN>: without it the server cannot tell its own forms from another site's. Nothing else was changed."
@@ -365,7 +399,8 @@ ORIGIN="$(env_value ORIGIN)"
 ORIGIN="${ORIGIN%/}" # browsers send the Origin header without a trailing slash
 
 # --- 3. swap the container ---
-if docker container inspect "$CONTAINER" >/dev/null 2>&1; then
+existing="$(container_id)" || die "Docker could not be asked whether a '$CONTAINER' container exists (cause above). Nothing was stopped."
+if [[ -n "$existing" ]]; then
 	PREVIOUS_IMAGE="$(docker container inspect "$CONTAINER" --format '{{.Image}}')"
 	say "Stopping the running container"
 	STATE=old_stopped
