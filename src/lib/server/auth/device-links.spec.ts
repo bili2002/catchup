@@ -3,6 +3,7 @@ import {
 	createDeviceLink,
 	findLiveDeviceLinkForSession,
 	peekDeviceLink,
+	peekDeviceLinkUser,
 	redeemDeviceLink,
 	SHORT_CODE_ALPHABET
 } from '#lib/server/auth/device-links.ts';
@@ -35,6 +36,18 @@ describe('device links', () => {
 		expect(peekDeviceLink(db, token, NOW)).toBe('Ana');
 		expect(peekDeviceLink(db, token, NOW)).toBe('Ana');
 		expect(redeemDeviceLink(db, token, NOW)?.id).toBe(ana.id);
+	});
+
+	it('peeks at who the link is for, with nothing but their id and name', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana', phone: '+15550100' }, NOW);
+		const token = createDeviceLink(db, ana.id, { ttlMs: 15 * MINUTE }, NOW);
+
+		expect(peekDeviceLinkUser(db, token, NOW)).toEqual({ id: ana.id, displayName: 'Ana' });
+		expect(peekDeviceLinkUser(db, 'made-up', NOW)).toBeNull();
+		expect(peekDeviceLinkUser(db, token, NOW + 15 * MINUTE)).toBeNull();
+		redeemDeviceLink(db, token, NOW);
+		expect(peekDeviceLinkUser(db, token, NOW)).toBeNull();
 	});
 
 	it('stops working at its expiry time', () => {
