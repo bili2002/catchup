@@ -24,17 +24,29 @@ describe('normalisePhone', () => {
 		['  +44 20.5550.0100 ', '+442055500100'],
 		['[+1] 555-0100', '+15550100'],
 		['+1 555 010', '+1555010'],
-		['+1 555 0100 0000 000', '+155501000000000']
+		['+1 555 0100 0000 000', '+155501000000000'],
+		// A bracketed trunk zero after the country code is not part of the international number.
+		['+44 (0)7700 900123', '+447700900123'],
+		['0044 (0)7700 900123', '+447700900123'],
+		['+44(0) 7700-900123', '+447700900123'],
+		// Separators and invisible marks that arrive with a pasted number.
+		['+44\u20117700\u2013900123', '+447700900123'],
+		['+44/7700/900123', '+447700900123'],
+		['\u200e+44 7700 900123\u202c', '+447700900123'],
+		['\u202a+1\u00a0555\u00a00100\u202c', '+15550100']
 	])('accepts %j', (input, expected) => {
 		expect(normalisePhone(input)).toEqual({ ok: true, value: expected });
 	});
 
-	it.each(['5550100', '020 5550 0100', '(555) 0100'])('asks for a country code on %j', (input) => {
-		expect(normalisePhone(input)).toEqual({
-			ok: false,
-			error: { code: 'no_country_code', message: 'Add your country code, e.g. +44' }
-		});
-	});
+	it.each(['5550100', '020 5550 0100', '(555) 0100', '(0)7700 900123'])(
+		'asks for a country code on %j',
+		(input) => {
+			expect(normalisePhone(input)).toEqual({
+				ok: false,
+				error: { code: 'no_country_code', message: 'Add your country code, e.g. +44' }
+			});
+		}
+	);
 
 	it.each([
 		'',

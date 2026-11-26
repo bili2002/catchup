@@ -5,12 +5,15 @@ import { deviceLinks, sessions, slots } from '#lib/server/db/schema.ts';
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEVICE_LINK_RETENTION_MS = DAY_MS;
 export const REVOKED_SESSION_RETENTION_MS = 30 * DAY_MS;
+/** A session unused for this long is over: longer than its cookie (one year) can live. */
+export const IDLE_SESSION_RETENTION_MS = 400 * DAY_MS;
 
 /**
  * Deletes what nobody should see or use again:
  * - slots that ended unclaimed, and cancelled slots past their end (quiet expiry);
  * - device links that expired or were used more than a day ago;
- * - sessions revoked more than 30 days ago.
+ * - sessions revoked more than 30 days ago, and sessions not used for more than 400 days (their
+ *   push subscriptions go with them).
  * Ended **claimed** slots are kept. Returns how many rows of each kind went.
  */
 export function cleanUp(
@@ -36,9 +39,12 @@ export function cleanUp(
 		sessions: tx
 			.delete(sessions)
 			.where(
-				and(
-					isNotNull(sessions.revokedAt),
-					lt(sessions.revokedAt, now - REVOKED_SESSION_RETENTION_MS)
+				or(
+					and(
+						isNotNull(sessions.revokedAt),
+						lt(sessions.revokedAt, now - REVOKED_SESSION_RETENTION_MS)
+					),
+					lt(sessions.lastSeenAt, now - IDLE_SESSION_RETENTION_MS)
 				)
 			)
 			.run().changes

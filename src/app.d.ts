@@ -4,7 +4,13 @@ import type { User } from '#lib/server/db/schema.ts';
 
 declare global {
 	namespace App {
-		// interface Error {}
+		interface Error {
+			/**
+			 * Set for unexpected errors: the reference under which the server logged the cause.
+			 * `message` already ends with it.
+			 */
+			ref?: string;
+		}
 		/** Set for every request by `src/hooks.server.ts`. */
 		interface Locals {
 			/** The signed-in person, or null. */

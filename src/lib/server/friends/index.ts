@@ -32,9 +32,12 @@ export function areFriends(db: Db, a: string, b: string): boolean {
 	return row !== undefined;
 }
 
+/** Names in alphabetical order whatever the script, ignoring case and accents. */
+const byName = new Intl.Collator('en', { sensitivity: 'base' });
+
 /** A person's friends, by name. */
 export function listFriends(db: Db, userId: string): Friend[] {
-	return db
+	const friends = db
 		.select({
 			id: users.id,
 			displayName: users.displayName,
@@ -49,8 +52,11 @@ export function listFriends(db: Db, userId: string): Friend[] {
 				and(eq(friendships.userB, userId), eq(users.id, friendships.userA))
 			)
 		)
-		.orderBy(sql`lower(${users.displayName})`, users.id)
 		.all();
+	// Sorted here, not in SQL: SQLite's lower() and its collations only know A–Z.
+	return friends.sort(
+		(a, b) => byName.compare(a.displayName, b.displayName) || (a.id < b.id ? -1 : 1)
+	);
 }
 
 /**

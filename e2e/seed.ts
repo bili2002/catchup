@@ -15,7 +15,10 @@ import { addFriendship } from '#lib/server/friends/index.ts';
 
 let db: Db | undefined;
 
-/** The database the server under test is using. The server has already migrated it. */
+/**
+ * The database the server under test is using, opened without migrating: playwright.config.ts
+ * waits for the server's /health, and answering that is what migrates the file.
+ */
 export function seedDb(): Db {
 	if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is not set');
 	db ??= openDb(process.env.DATABASE_URL);

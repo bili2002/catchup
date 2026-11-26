@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { createDeviceLink, redeemDeviceLink } from '#lib/server/auth/device-links.ts';
-import { createSession, getUserBySessionToken, revokeSession } from '#lib/server/auth/sessions.ts';
+import {
+	createSession,
+	getUserBySessionToken,
+	revokeSession,
+	touchSession
+} from '#lib/server/auth/sessions.ts';
 import { cleanUp } from '#lib/server/db/cleanup.ts';
 import { insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb } from '#lib/server/db/open.ts';
-import { deviceLinks, sessions, slots } from '#lib/server/db/schema.ts';
+import { deviceLinks, pushSubscriptions, sessions, slots } from '#lib/server/db/schema.ts';
+import { newId } from '#lib/server/ids.ts';
 
 const NOW = Date.UTC(2026, 10, 26, 12, 0);
 const HOUR = 60 * 60 * 1000;
@@ -52,8 +58,39 @@ describe('cleanUp', () => {
 		revokeSession(db, gone.id, NOW);
 
 		expect(cleanUp(db, NOW + 30 * DAY).sessions).toBe(0);
-		expect(cleanUp(db, NOW + 400 * DAY).sessions).toBe(1);
+		expect(cleanUp(db, NOW + 30 * DAY + 1).sessions).toBe(1);
 		expect(db.select().from(sessions).all()).toHaveLength(1);
 		expect(getUserBySessionToken(db, live)?.user.id).toBe(ana.id);
+	});
+
+	it('deletes sessions not used for more than 400 days, with their push subscriptions', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const idleToken = createSession(db, ana.id, NOW);
+		const idle = getUserBySessionToken(db, idleToken)!.session;
+		const usedToken = createSession(db, ana.id, NOW);
+		const used = getUserBySessionToken(db, usedToken)!.session;
+		touchSession(db, used.id, NOW + 100 * DAY);
+		for (const session of [idle, used]) {
+			db.insert(pushSubscriptions)
+				.values({
+					id: newId(),
+					userId: ana.id,
+					sessionId: session.id,
+					endpoint: `https://push.example/${session.id}`,
+					p256dh: 'key',
+					auth: 'auth',
+					createdAt: NOW
+				})
+				.run();
+		}
+
+		expect(cleanUp(db, NOW + 400 * DAY).sessions).toBe(0);
+		expect(cleanUp(db, NOW + 400 * DAY + 1).sessions).toBe(1);
+
+		expect(getUserBySessionToken(db, idleToken)).toBeNull();
+		expect(getUserBySessionToken(db, usedToken)?.session.id).toBe(used.id);
+		const subscriptions = db.select().from(pushSubscriptions).all();
+		expect(subscriptions.map((row) => row.sessionId)).toEqual([used.id]);
 	});
 });

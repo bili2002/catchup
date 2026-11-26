@@ -89,6 +89,21 @@ describe('listFriends', () => {
 	});
 });
 
+describe('listFriends order', () => {
+	it('is alphabetical for accented and non-Latin names too', () => {
+		const db = createTestDb();
+		const teo = insertUser(db, { displayName: 'Teo' }, NOW);
+		for (const name of ['Нико', 'mira', 'ана', 'Ána', 'Bob', 'Мира', 'Émira', 'ana']) {
+			addFriendship(db, teo.id, insertUser(db, { displayName: name }, NOW).id, NOW);
+		}
+
+		const names = listFriends(db, teo.id).map((friend) => friend.displayName);
+		// 'ana' and 'Ána' differ only by case and accent, so either may come first.
+		expect(names.slice(0, 2).sort()).toEqual(['ana', 'Ána'].sort());
+		expect(names.slice(2)).toEqual(['Bob', 'Émira', 'mira', 'ана', 'Мира', 'Нико']);
+	});
+});
+
 describe('removeFriendship', () => {
 	it('disconnects the pair and only that pair', () => {
 		const db = createTestDb();

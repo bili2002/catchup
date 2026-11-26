@@ -1,5 +1,5 @@
 import { DATABASE_URL } from '$app/env/private';
-import { openDb, type Db } from '#lib/server/db/open.ts';
+import { openMigratedDb, type Db } from '#lib/server/db/open.ts';
 
 let db: Db | undefined;
 
@@ -9,6 +9,6 @@ let db: Db | undefined;
  * import this file.
  */
 export function getDb(): Db {
-	db ??= openDb(DATABASE_URL);
+	db ??= openMigratedDb(DATABASE_URL);
 	return db;
 }

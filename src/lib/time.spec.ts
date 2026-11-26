@@ -23,6 +23,19 @@ describe('isValidTimeZone and resolveTimeZone', () => {
 		expect(isValidTimeZone('')).toBe(false);
 	});
 
+	it('refuses a bare UTC offset, which Intl would accept', () => {
+		for (const offset of ['+01:00', '+0100', '-05:00', '+02']) {
+			expect(isValidTimeZone(offset)).toBe(false);
+			expect(resolveTimeZone(offset, NEW_YORK)).toBe(NEW_YORK);
+		}
+		expect(isValidTimeZone('Etc/GMT+1')).toBe(true);
+	});
+
+	it('takes an alias as it is given, without renaming it', () => {
+		expect(resolveTimeZone('Europe/Kyiv', null)).toBe('Europe/Kyiv');
+		expect(resolveTimeZone('Europe/Kiev', null)).toBe('Europe/Kiev');
+	});
+
 	it('prefers the cookie, then the stored zone, then UTC', () => {
 		expect(resolveTimeZone(SOFIA, NEW_YORK)).toBe(SOFIA);
 		expect(resolveTimeZone(undefined, NEW_YORK)).toBe(NEW_YORK);
@@ -41,6 +54,21 @@ describe('formatTimeRange', () => {
 		expect(formatTimeRange(start, end, SOFIA)).toBe('18:00–19:00');
 		expect(formatTimeRange(start, end, NEW_YORK)).toBe('11:00–12:00');
 		expect(formatTimeRange(start, end, 'UTC')).toBe('16:00–17:00');
+	});
+
+	it('stays right however many differently spelled zones it has been asked for', () => {
+		// More spellings of one zone than the formatter cache holds.
+		const spellings = Array.from({ length: 600 }, (_, i) =>
+			[...SOFIA]
+				.map((char, at) => ((i >> at) & 1 ? char.toUpperCase() : char.toLowerCase()))
+				.join('')
+		);
+		expect(new Set(spellings).size).toBeGreaterThan(200);
+		for (const spelling of spellings) {
+			expect(formatTimeRange(start, end, spelling)).toBe('18:00–19:00');
+			expect(dayLabel(start + 3 * 24 * HOUR, spelling, start)).toBe('Sunday');
+		}
+		expect(formatTimeRange(start, end, NEW_YORK)).toBe('11:00–12:00');
 	});
 
 	it('uses a 24-hour clock with midnight as 00:00', () => {

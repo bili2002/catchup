@@ -1,5 +1,6 @@
+import { randomBytes } from 'node:crypto';
 import { redirect } from '@sveltejs/kit';
-import type { Handle, ServerInit } from '@sveltejs/kit/hooks';
+import type { Handle, HandleServerError, ServerInit } from '@sveltejs/kit/hooks';
 import { building } from '$app/env';
 import {
 	clearSessionCookie,
@@ -59,4 +60,19 @@ export const handle: Handle = ({ event, resolve }) => {
 		redirect(303, '/welcome');
 	}
 	return resolve(event);
+};
+
+/**
+ * Decides what a person is told when a request fails. Expected failures (`error(...)` calls) and
+ * SvelteKit's own (a 404, a refused form post) keep their status and message. Anything else is a
+ * bug or an outage: its cause is logged here under a short reference, and the person sees a safe
+ * message ending in that reference, so they can quote it and it can be found in the log. The
+ * reference is in the message itself (not only in `page.error.ref`) because a failure inside
+ * `handle` is shown by SvelteKit's plain fallback page, and a `fetch` gets it as JSON.
+ */
+export const handleError: HandleServerError = ({ kind, error, event }) => {
+	if (kind !== 'unknown') return;
+	const ref = randomBytes(3).toString('hex').toUpperCase();
+	console.error(`[ref ${ref}] ${event.request.method} ${event.url.pathname} failed:`, error);
+	return { message: `Something broke on our side (ref ${ref})`, ref };
 };

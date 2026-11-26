@@ -14,38 +14,52 @@ export const TZ_COOKIE = 'tz';
 /** A calendar date and wall-clock time. `month` is 1–12. */
 export type ZonedParts = { year: number; month: number; day: number; hour: number; minute: number };
 
-const partsFormats = new Map<string, Intl.DateTimeFormat>();
-const timeFormats = new Map<string, Intl.DateTimeFormat>();
+// Formatters are costly to build, so they are kept, one per kind and zone. The zone can come from
+// a cookie, in any casing, so the cache is bounded: when full it simply starts again.
+const MAX_CACHED_FORMATS = 200;
+const formats = new Map<string, Intl.DateTimeFormat>();
 
-function partsFormat(tz: string): Intl.DateTimeFormat {
-	let format = partsFormats.get(tz);
+const FORMAT_OPTIONS = {
+	parts: {
+		hourCycle: 'h23',
+		year: 'numeric',
+		month: 'numeric',
+		day: 'numeric',
+		hour: 'numeric',
+		minute: 'numeric',
+		second: 'numeric'
+	},
+	time: { hourCycle: 'h23', hour: '2-digit', minute: '2-digit' },
+	weekday: { weekday: 'long' },
+	shortDate: { weekday: 'short', day: 'numeric', month: 'short' }
+} satisfies Record<string, Intl.DateTimeFormatOptions>;
+
+function formatFor(kind: keyof typeof FORMAT_OPTIONS, tz: string): Intl.DateTimeFormat {
+	const key = `${kind} ${tz}`;
+	let format = formats.get(key);
 	if (!format) {
-		format = new Intl.DateTimeFormat(LOCALE, {
-			timeZone: tz,
-			hourCycle: 'h23',
-			year: 'numeric',
-			month: 'numeric',
-			day: 'numeric',
-			hour: 'numeric',
-			minute: 'numeric',
-			second: 'numeric'
-		});
-		partsFormats.set(tz, format);
+		if (formats.size >= MAX_CACHED_FORMATS) formats.clear();
+		format = new Intl.DateTimeFormat(LOCALE, { ...FORMAT_OPTIONS[kind], timeZone: tz });
+		formats.set(key, format);
 	}
 	return format;
 }
 
 function numericParts(ms: number, tz: string): Record<string, number> {
 	const parts: Record<string, number> = {};
-	for (const part of partsFormat(tz).formatToParts(ms)) {
+	for (const part of formatFor('parts', tz).formatToParts(ms)) {
 		if (part.type !== 'literal') parts[part.type] = Number(part.value);
 	}
 	return parts;
 }
 
-/** True for a zone name this runtime can render, e.g. what a browser reports. */
+/**
+ * True for a zone name this runtime can render, e.g. what a browser reports. A bare UTC offset
+ * ("+01:00") is refused although `Intl` accepts it: it is not a place, so it would be an hour
+ * out after the next clock change.
+ */
 export function isValidTimeZone(tz: string): boolean {
-	if (!tz) return false;
+	if (!tz || tz.startsWith('+') || tz.startsWith('-')) return false;
 	try {
 		new Intl.DateTimeFormat(LOCALE, { timeZone: tz });
 		return true;
@@ -93,17 +107,7 @@ export function zonedTimeToUtc(parts: ZonedParts, tz: string): number {
 
 /** "18:00": 24-hour wall-clock time in a zone. */
 export function formatTime(ms: number, tz: string): string {
-	let format = timeFormats.get(tz);
-	if (!format) {
-		format = new Intl.DateTimeFormat(LOCALE, {
-			timeZone: tz,
-			hourCycle: 'h23',
-			hour: '2-digit',
-			minute: '2-digit'
-		});
-		timeFormats.set(tz, format);
-	}
-	return format.format(ms);
+	return formatFor('time', tz).format(ms);
 }
 
 /** "18:00–19:00" (en dash) in a zone. */
@@ -135,15 +139,8 @@ export function dayLabel(ms: number, tz: string, now: number): string {
 	const offset = dayOffset(ms, tz, now);
 	if (offset === 0) return 'today';
 	if (offset === 1) return 'tomorrow';
-	if (offset >= 2 && offset <= 6) {
-		return new Intl.DateTimeFormat(LOCALE, { timeZone: tz, weekday: 'long' }).format(ms);
-	}
-	const parts = new Intl.DateTimeFormat(LOCALE, {
-		timeZone: tz,
-		weekday: 'short',
-		day: 'numeric',
-		month: 'short'
-	}).formatToParts(ms);
+	if (offset >= 2 && offset <= 6) return formatFor('weekday', tz).format(ms);
+	const parts = formatFor('shortDate', tz).formatToParts(ms);
 	const value = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
 	return `${value('weekday')} ${value('day')} ${value('month')}`;
 }

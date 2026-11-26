@@ -15,6 +15,7 @@ process.env.DATABASE_URL = process.env.CATCHUP_E2E_DATABASE;
 const port = 4173;
 
 export default defineConfig({
+	globalTeardown: './e2e/global-teardown.ts',
 	use: { baseURL: `http://localhost:${port}` },
 	webServer: {
 		command: 'npm run build && npm run preview',

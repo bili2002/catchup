@@ -15,8 +15,12 @@
 		<p class="muted">The link may be mistyped, or the page may have moved.</p>
 	{:else}
 		<h1 class="page-title">That didn't work</h1>
-		<!-- The real cause, so it can be passed on or retried with some idea of what happened. -->
-		<p class="muted">{page.error?.message ?? 'Unknown error'} (error {page.status})</p>
+		<!--
+			An expected error carries its real cause as the message. An unexpected one shows
+			"Something broke on our side (ref ABC123)": the cause is in the server log under that
+			reference (see `handleError` in src/hooks.server.ts).
+		-->
+		<p class="muted">{page.error?.message ?? `Error ${page.status}`}</p>
 		<p><button class="btn" type="button" onclick={() => location.reload()}>Try again</button></p>
 	{/if}
 	<p><a class="btn btn-primary" href={resolve('/')}>Back to Catchup</a></p>
