@@ -97,6 +97,8 @@ describe('createSlot', () => {
 		['too_long', { startsAt: NOW + HOUR, endsAt: NOW + HOUR + SLOT_MAX_MS + 1 }],
 		['already_ended', { startsAt: NOW - HOUR, endsAt: NOW }],
 		['already_ended', { startsAt: NOW - 2 * HOUR, endsAt: NOW - HOUR }],
+		['too_little_left', { startsAt: NOW - 30 * MINUTE, endsAt: NOW + 1 }],
+		['too_little_left', { startsAt: NOW - 30 * MINUTE, endsAt: NOW + SLOT_MIN_MS - 1 }],
 		[
 			'too_far_ahead',
 			{ startsAt: NOW + SLOT_MAX_AHEAD_MS + 1, endsAt: NOW + SLOT_MAX_AHEAD_MS + HOUR }
@@ -123,7 +125,10 @@ describe('createSlot', () => {
 			'starting exactly 7 days ahead',
 			{ startsAt: NOW + SLOT_MAX_AHEAD_MS, endsAt: NOW + SLOT_MAX_AHEAD_MS + HOUR }
 		],
-		['ending a millisecond from now', { startsAt: NOW - 30 * MINUTE, endsAt: NOW + 1 }],
+		[
+			'under way with exactly 10 minutes left',
+			{ startsAt: NOW - 30 * MINUTE, endsAt: NOW + SLOT_MIN_MS }
+		],
 		[
 			'a note of exactly 80 characters, emoji counted as one each',
 			{ startsAt: NOW + HOUR, endsAt: NOW + 2 * HOUR, note: '🙂'.repeat(SLOT_NOTE_MAX_LENGTH) }
@@ -134,16 +139,26 @@ describe('createSlot', () => {
 		expect(code(createSlot(db, ana.id, input, NOW))).toBe('ok');
 	});
 
+	it('says how much time a window needs to have left', () => {
+		const db = createTestDb();
+		const { ana } = people(db);
+		const result = createSlot(db, ana.id, { startsAt: NOW - HOUR, endsAt: NOW + 5 * MINUTE }, NOW);
+		expect(result).toEqual({
+			ok: false,
+			error: { code: 'too_little_left', message: 'There are less than 10 minutes left of that' }
+		});
+	});
+
 	it('refuses a window that overlaps one of my open or claimed slots, naming the clash', () => {
 		const db = createTestDb();
 		const { ana, bob } = people(db);
-		const open = insertSlot(db, ana.id, { startsAt: NOW + HOUR, endsAt: NOW + 2 * HOUR }, NOW);
 		const claimed = insertSlot(
 			db,
 			ana.id,
 			{ startsAt: NOW + 4 * HOUR, endsAt: NOW + 5 * HOUR, claimedBy: bob.id },
 			NOW
 		);
+		const open = insertSlot(db, ana.id, { startsAt: NOW + HOUR, endsAt: NOW + 2 * HOUR }, NOW);
 
 		const overOpen = createSlot(
 			db,
@@ -157,8 +172,6 @@ describe('createSlot', () => {
 			{ startsAt: NOW + 3 * HOUR + 30 * MINUTE, endsAt: NOW + 4 * HOUR + 1 },
 			NOW
 		);
-		// Covers both: the earlier one is reported.
-		const overBoth = createSlot(db, ana.id, { startsAt: NOW, endsAt: NOW + 6 * HOUR }, NOW);
 
 		expect(overOpen).toEqual({
 			ok: false,
@@ -172,8 +185,28 @@ describe('createSlot', () => {
 			code: 'overlap',
 			clash: { id: claimed.id, startsAt: claimed.startsAt, endsAt: claimed.endsAt }
 		});
-		expect(!overBoth.ok && overBoth.error).toMatchObject({ clash: { id: open.id } });
 		expect(db.select().from(slots).all()).toHaveLength(2);
+	});
+
+	it('names the clash that starts first when a window overlaps several', () => {
+		const db = createTestDb();
+		const { ana, bob } = people(db);
+		// The one that starts first is stored last and ends last, so it is first only by its start.
+		// (Two of Ana's slots overlapping each other is a state only a fixture can make.)
+		insertSlot(db, ana.id, { startsAt: NOW + 2 * HOUR, endsAt: NOW + 3 * HOUR }, NOW);
+		const first = insertSlot(
+			db,
+			ana.id,
+			{ startsAt: NOW + HOUR, endsAt: NOW + 5 * HOUR, claimedBy: bob.id },
+			NOW
+		);
+
+		const result = createSlot(db, ana.id, { startsAt: NOW, endsAt: NOW + 4 * HOUR }, NOW);
+
+		expect(!result.ok && result.error).toMatchObject({
+			code: 'overlap',
+			clash: { id: first.id, startsAt: first.startsAt, endsAt: first.endsAt }
+		});
 	});
 
 	it('lets windows touch end to start', () => {
@@ -330,6 +363,16 @@ describe('claimSlot', () => {
 			expect(claimSlot(db, slot.id, niko.id, NOW)).toEqual(madeUp);
 			expect(stored(db, slot.id)).toEqual(slot);
 		}
+	});
+
+	it('treats a friend of a friend as a stranger', () => {
+		const db = createTestDb();
+		// Bob and Mira each know Ana, and not each other.
+		const { bob, mira } = people(db);
+		const slot = insertSlot(db, mira.id, {}, NOW);
+
+		expect(code(claimSlot(db, slot.id, bob.id, NOW))).toBe('not_visible');
+		expect(stored(db, slot.id)).toEqual(slot);
 	});
 
 	it('refuses the owner, a slot that is over and a cancelled slot', () => {

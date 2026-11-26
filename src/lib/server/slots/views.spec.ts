@@ -1,9 +1,9 @@
-import { eq } from 'drizzle-orm';
+import { eq, or } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb, type Db } from '#lib/server/db/open.ts';
-import { users, type Slot } from '#lib/server/db/schema.ts';
-import { addFriendship, removeFriendship } from '#lib/server/friends/index.ts';
+import { friendships, users, type Slot } from '#lib/server/db/schema.ts';
+import { addFriendship, areFriends, removeFriendship } from '#lib/server/friends/index.ts';
 import {
 	cancelSlot,
 	claimSlot,
@@ -67,13 +67,29 @@ describe('listFeed', () => {
 		]);
 	});
 
+	it('lists slots that start at the same moment in a fixed order, by id', () => {
+		const db = createTestDb();
+		const { ana, bob, mira, teo } = people(db);
+		// Six, so that the order they were stored in is almost never the order of their ids.
+		const sameStart = [ana, bob, mira, teo, bob, mira].map((owner) =>
+			insertSlot(db, owner.id, { startsAt: NOW + 2 * HOUR }, NOW)
+		);
+		const earlier = insertSlot(db, bob.id, { startsAt: NOW + HOUR }, NOW);
+
+		const ids = listFeed(db, ana.id, NOW).map((row) => row.id);
+
+		expect(ids).toEqual([earlier.id, ...sameStart.map((slot) => slot.id).sort()]);
+		expect(listFeed(db, ana.id, NOW).map((row) => row.id)).toEqual(ids);
+	});
+
 	it('shows nothing from people who are not my friends, and nothing of mine to them', () => {
 		const db = createTestDb();
 		const { ana, bob, teo, niko } = people(db);
-		const anas = insertSlot(db, ana.id, {}, NOW);
+		// Every slot has its own start: the feed is ordered by start, and the lists below by it.
+		const anas = insertSlot(db, ana.id, { startsAt: NOW + HOUR }, NOW);
+		const teos = insertSlot(db, teo.id, { startsAt: NOW + 2 * HOUR }, NOW);
 		const taken = insertSlot(db, ana.id, { startsAt: NOW + 3 * HOUR, claimedBy: bob.id }, NOW);
-		const nikos = insertSlot(db, niko.id, {}, NOW);
-		const teos = insertSlot(db, teo.id, {}, NOW);
+		const nikos = insertSlot(db, niko.id, { startsAt: NOW + 4 * HOUR }, NOW);
 
 		// A stranger sees only their own slot.
 		expect(listFeed(db, niko.id, NOW)).toEqual([{ ...core(nikos, 'Niko'), view: 'mine-open' }]);
@@ -300,6 +316,31 @@ describe('getSlotForViewer', () => {
 		for (const secret of ['Bob', bob.id, BOB_PHONE, BOB_NOTE, ANA_PHONE, ANA_NOTE]) {
 			expect(JSON.stringify(third)).not.toContain(secret);
 		}
+	});
+
+	it('gives the owner no name or contact details for a claimer who is no longer a friend', () => {
+		const db = createTestDb();
+		const { ana, bob, mira } = people(db);
+		const slot = insertSlot(db, ana.id, { claimedBy: bob.id }, NOW);
+		expect(getSlotForViewer(db, slot.id, ana.id, NOW)).toMatchObject({ claimerName: 'Bob' });
+
+		// The friendship row goes without `removeFriendship`, which would have reopened the slot.
+		db.delete(friendships)
+			.where(or(eq(friendships.userA, bob.id), eq(friendships.userB, bob.id)))
+			.run();
+		expect(areFriends(db, ana.id, bob.id)).toBe(false);
+
+		const seen = [listFeed(db, ana.id, NOW), getSlotForViewer(db, slot.id, ana.id, NOW)];
+		expect(seen).toEqual([[], null]);
+		for (const secret of ['Bob', bob.id, BOB_PHONE, BOB_NOTE]) {
+			expect(JSON.stringify(seen)).not.toContain(secret);
+		}
+		// Nor does the former friend keep the owner's details, and other friends still learn no name.
+		expect(getSlotForViewer(db, slot.id, bob.id, NOW)).toBe(null);
+		expect(getSlotForViewer(db, slot.id, mira.id, NOW)).toEqual({
+			...core(slot, 'Ana'),
+			view: 'taken'
+		});
 	});
 
 	it('says so with nulls when the other party has left no contact details', () => {

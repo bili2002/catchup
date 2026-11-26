@@ -1,9 +1,9 @@
 // The rules for changing a slot: post, cancel, claim, give back. What a person may *see* is in
 // views.ts.
 
-import { and, asc, eq, gt, inArray, lt, ne } from 'drizzle-orm';
+import { and, asc, eq, exists, gt, inArray, lt, ne, or, sql } from 'drizzle-orm';
 import type { Db } from '#lib/server/db/open.ts';
-import { slots, type Slot } from '#lib/server/db/schema.ts';
+import { friendships, slots, type Slot } from '#lib/server/db/schema.ts';
 import { areFriends } from '#lib/server/friends/index.ts';
 import { newId } from '#lib/server/ids.ts';
 import { err, ok, type Result } from '#lib/server/result.ts';
@@ -12,7 +12,7 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 
-/** The shortest slot: 10 minutes. */
+/** The shortest slot, and the least that must be left of one when it is posted: 10 minutes. */
 export const SLOT_MIN_MS = 10 * MINUTE_MS;
 /** The longest slot: 6 hours. */
 export const SLOT_MAX_MS = 6 * HOUR_MS;
@@ -29,6 +29,7 @@ export type CreateSlotErrorCode =
 	| 'too_short'
 	| 'too_long'
 	| 'already_ended'
+	| 'too_little_left'
 	| 'too_far_ahead'
 	| 'note_too_long'
 	| 'overlap';
@@ -56,11 +57,11 @@ export type ReleaseSlotErrorCode = 'not_found' | 'cancelled' | 'ended';
  * Posts "I'm free from `startsAt` to `endsAt`" (UTC epoch milliseconds) for `ownerId`.
  *
  * Refused when the times are not whole numbers, the end is not after the start, the window is
- * shorter than 10 minutes or longer than 6 hours, it has already ended, it starts more than 7 days
- * ahead, the note is over 80 characters, or it overlaps another of the owner's slots that is open
- * or claimed and has not ended. A start in the past is fine as long as the end is not: that is
- * what "free now" is by the time the request arrives. The note is trimmed; an empty one is stored
- * as `null`.
+ * shorter than 10 minutes or longer than 6 hours, it has already ended or has less than 10 minutes
+ * left, it starts more than 7 days ahead, the note is over 80 characters, or it overlaps another
+ * of the owner's slots that is open or claimed and has not ended. A start in the past is fine as
+ * long as 10 minutes remain: that is what "free now" is by the time the request arrives. The note
+ * is trimmed; an empty one is stored as `null`.
  */
 export function createSlot(
 	db: Db,
@@ -80,11 +81,18 @@ export function createSlot(
 		return err('too_long', `Keep it to ${SLOT_MAX_MS / HOUR_MS} hours or less`);
 	}
 	if (endsAt <= now) return err('already_ended', 'That time has already passed');
+	// Friends are told about a new slot; one that is all but over would call them for nothing.
+	if (endsAt - now < SLOT_MIN_MS) {
+		return err(
+			'too_little_left',
+			`There are less than ${SLOT_MIN_MS / MINUTE_MS} minutes left of that`
+		);
+	}
 	if (startsAt > now + SLOT_MAX_AHEAD_MS) {
 		return err('too_far_ahead', `Pick a start within the next ${SLOT_MAX_AHEAD_MS / DAY_MS} days`);
 	}
 	const note = input.note?.trim() ?? '';
-	// Counted as a person sees characters, so an emoji is one, not two.
+	// Counted in code points, as the users module counts names: a simple emoji is one, not two.
 	if ([...note].length > SLOT_NOTE_MAX_LENGTH) {
 		return err('note_too_long', `Keep the note to ${SLOT_NOTE_MAX_LENGTH} characters or fewer`);
 	}
@@ -162,11 +170,15 @@ export function cancelSlot(
 	return err('ended', 'This one has already ended');
 }
 
-const NOT_VISIBLE = err('not_visible', "That one's gone — see who else is free");
+/** A fresh object each time: callers own the result they get. */
+function notVisible() {
+	return err('not_visible', "That one's gone — see who else is free");
+}
 
 /**
- * A friend of the owner takes an open slot. Whoever's conditional UPDATE changes the row wins;
- * everybody else gets a typed refusal.
+ * A friend of the owner takes an open slot. One conditional UPDATE decides it: the slot must be
+ * open and not over, and the claimer a friend of its owner, all in that one statement. Whoever
+ * changes the row wins; everybody else gets a typed refusal.
  *
  * `not_visible` is the answer for a slot that does not exist, belongs to someone who is not the
  * claimer's friend, or was cancelled, so a guessed id tells a stranger nothing. `already_yours`
@@ -178,11 +190,17 @@ export function claimSlot(
 	claimerId: string,
 	now: number
 ): Result<void, ClaimSlotErrorCode> {
-	const found = db.select({ ownerId: slots.ownerId }).from(slots).where(eq(slots.id, slotId)).get();
-	if (!found) return NOT_VISIBLE;
-	if (found.ownerId === claimerId) return err('own_slot', 'This is your own slot');
-	if (!areFriends(db, claimerId, found.ownerId)) return NOT_VISIBLE;
-
+	const ownerIsFriend = exists(
+		db
+			.select({ found: sql`1` })
+			.from(friendships)
+			.where(
+				or(
+					and(eq(friendships.userA, claimerId), eq(friendships.userB, slots.ownerId)),
+					and(eq(friendships.userB, claimerId), eq(friendships.userA, slots.ownerId))
+				)
+			)
+	);
 	const changes = db
 		.update(slots)
 		.set({ status: 'claimed', claimedBy: claimerId, claimedAt: now, releasedBy: null })
@@ -191,7 +209,8 @@ export function claimSlot(
 				eq(slots.id, slotId),
 				eq(slots.status, 'open'),
 				gt(slots.endsAt, now),
-				ne(slots.ownerId, claimerId)
+				ne(slots.ownerId, claimerId),
+				ownerIsFriend
 			)
 		)
 		.run().changes;
@@ -199,11 +218,18 @@ export function claimSlot(
 
 	// Nothing changed. Look once more, only to say why.
 	const slot = db
-		.select({ status: slots.status, endsAt: slots.endsAt, claimedBy: slots.claimedBy })
+		.select({
+			ownerId: slots.ownerId,
+			status: slots.status,
+			endsAt: slots.endsAt,
+			claimedBy: slots.claimedBy
+		})
 		.from(slots)
 		.where(eq(slots.id, slotId))
 		.get();
-	if (!slot || slot.status === 'cancelled') return NOT_VISIBLE;
+	if (!slot) return notVisible();
+	if (slot.ownerId === claimerId) return err('own_slot', 'This is your own slot');
+	if (!areFriends(db, claimerId, slot.ownerId) || slot.status === 'cancelled') return notVisible();
 	if (slot.endsAt <= now) return err('ended', 'This one has already ended');
 	if (slot.claimedBy === claimerId) return err('already_yours', 'You already have this one');
 	return err('already_claimed', 'Someone got there a moment before you');

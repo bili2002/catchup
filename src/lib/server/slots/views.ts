@@ -123,10 +123,18 @@ function classify(
 			}
 			return { ...core, view: 'mine-open' };
 		}
-		if (row.status === 'claimed' && row.claimerName !== null) {
+		// The same test for the claimer. Unfriending reopens a claimed slot, so this guards the
+		// name, and the contact details that follow it, against a friendship ended any other way.
+		if (
+			row.status === 'claimed' &&
+			row.claimedBy !== null &&
+			row.claimerName !== null &&
+			isFriendOfViewer(row.claimedBy)
+		) {
 			return { ...core, view: 'mine-claimed', claimerName: row.claimerName };
 		}
-		// Cancelled: gone for the owner too.
+		// Two cases end here, both gone for the owner too: a cancelled slot, and a claimed slot
+		// whose claimer no longer exists or is no longer the owner's friend.
 		return null;
 	}
 
