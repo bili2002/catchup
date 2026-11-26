@@ -1,0 +1,19 @@
+.git
+node_modules
+worktrees
+
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+
+# Local databases, wherever they are
+**/*.db
+**/*.db-wal
+**/*.db-shm
+
+# Build and test output
+build
+.svelte-kit
+test-results
+playwright-report
