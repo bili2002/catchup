@@ -1,0 +1,166 @@
+<script lang="ts">
+	import { enhance } from '$app/forms';
+	import ShareButton from '#lib/components/ShareButton.svelte';
+	import type { PageProps } from './$types';
+
+	let { data, form }: PageProps = $props();
+
+	// A refused field shows what was typed, with its reason; the others show what is stored.
+	const shown = $derived(form?.typed ?? data.profile);
+	const errors = $derived(form?.errors ?? {});
+
+	let confirmingSignOut = $state(false);
+</script>
+
+<svelte:head>
+	<title>Settings · Catchup</title>
+</svelte:head>
+
+<section class="stack">
+	<h1 class="page-title">Settings</h1>
+
+	<!--
+		`reset: false` keeps what was typed in the fields; `refreshAll` reloads the page's data even
+		when a field was refused, because the other fields were still saved.
+	-->
+	<form
+		class="card stack"
+		method="POST"
+		action="?/profile"
+		use:enhance={() =>
+			({ update }) =>
+				update({ reset: false, refreshAll: true })}
+	>
+		<h2>About you</h2>
+
+		<div class="field">
+			<label for="displayName">Name</label>
+			<input
+				id="displayName"
+				name="displayName"
+				required
+				autocomplete="given-name"
+				autocapitalize="words"
+				value={shown.displayName}
+				aria-invalid={errors.displayName ? 'true' : undefined}
+				aria-describedby={errors.displayName ? 'displayName-error' : undefined}
+			/>
+			{#if errors.displayName}
+				<p class="error-text" id="displayName-error">{errors.displayName}</p>
+			{/if}
+		</div>
+
+		<div class="field">
+			<label for="phone">Phone number</label>
+			<input
+				id="phone"
+				name="phone"
+				type="tel"
+				autocomplete="tel"
+				placeholder="+15550100"
+				value={shown.phone}
+				aria-invalid={errors.phone ? 'true' : undefined}
+				aria-describedby={errors.phone ? 'phone-error phone-hint' : 'phone-hint'}
+			/>
+			{#if errors.phone}
+				<p class="error-text" id="phone-error">{errors.phone}</p>
+			{/if}
+			<p class="muted hint" id="phone-hint">Only the friend who claims your slot sees this.</p>
+		</div>
+
+		<div class="field">
+			<label for="reachNote">How to reach me</label>
+			<input
+				id="reachNote"
+				name="reachNote"
+				autocomplete="off"
+				placeholder="WhatsApp is best"
+				value={shown.reachNote}
+				aria-invalid={errors.reachNote ? 'true' : undefined}
+				aria-describedby={errors.reachNote ? 'reachNote-error reachNote-hint' : 'reachNote-hint'}
+			/>
+			{#if errors.reachNote}
+				<p class="error-text" id="reachNote-error">{errors.reachNote}</p>
+			{/if}
+			<p class="muted hint" id="reachNote-hint">
+				A short note, up to {data.reachNoteMaxLength} characters, shown with your phone number.
+			</p>
+		</div>
+
+		<button class="btn btn-primary btn-block" type="submit">Save</button>
+		{#if form?.saved}
+			<p role="status">Saved.</p>
+		{:else if form?.errors}
+			<p class="error-text" role="status">
+				Not everything was saved: check the marked field. The rest is saved.
+			</p>
+		{/if}
+	</form>
+
+	<section class="card stack" aria-labelledby="device-heading">
+		<h2 id="device-heading">Add another device</h2>
+		<p class="muted">
+			Make a link, then open it on your other phone or browser to sign in there as you.
+		</p>
+		{#if form?.deviceUrl}
+			<div class="field">
+				<label for="deviceUrl">Your sign-in link</label>
+				<input
+					id="deviceUrl"
+					readonly
+					value={form.deviceUrl}
+					onfocus={(event) => event.currentTarget.select()}
+				/>
+				<p class="muted hint">
+					It works once and for 15 minutes. Anyone who opens it is signed in as you, so send it only
+					to yourself.
+				</p>
+			</div>
+			<ShareButton text="" url={form.deviceUrl} label="Copy link" copyOnly primary />
+		{/if}
+		<form method="POST" action="?/addDevice" use:enhance>
+			<button class="btn" type="submit">
+				{form?.deviceUrl ? 'Make another link' : 'Make a sign-in link'}
+			</button>
+		</form>
+	</section>
+
+	<section class="card stack" aria-labelledby="signout-heading">
+		<h2 id="signout-heading">This device</h2>
+		{#if confirmingSignOut}
+			<p>
+				To get back in you'll need a sign-in link from another device where you're signed in. If
+				this is your only one, add another device first: there is no password to fall back on.
+			</p>
+			<form class="row" method="POST" action="?/signOut" use:enhance>
+				<button class="btn btn-danger" type="submit">Sign out</button>
+				<button class="btn btn-quiet" type="button" onclick={() => (confirmingSignOut = false)}>
+					Cancel
+				</button>
+			</form>
+		{:else}
+			<p>
+				<button class="btn" type="button" onclick={() => (confirmingSignOut = true)}>
+					Sign out of this device
+				</button>
+			</p>
+		{/if}
+	</section>
+</section>
+
+<style>
+	h2 {
+		font-size: var(--text-lg);
+	}
+
+	.hint {
+		font-size: var(--text-sm);
+	}
+
+	.row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-2);
+	}
+</style>

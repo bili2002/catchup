@@ -1,0 +1,51 @@
+import { fail, redirect } from '@sveltejs/kit';
+import {
+	createSession,
+	peekDeviceLink,
+	redeemDeviceLink,
+	revokeSession,
+	setSessionCookie,
+	SHORT_CODE_LENGTH
+} from '#lib/server/auth/index.ts';
+import { getDb } from '#lib/server/db/index.ts';
+import type { Actions, PageServerLoad } from './$types';
+
+// This folder is public to the route guard: the load and the action check `locals.user`.
+
+/**
+ * A typed sign-in code is only about 40 bits and is redeemed on its own screen, behind a rate
+ * limit. Here it counts as a dead link without the database being asked, so this address cannot
+ * be used to try codes.
+ */
+function isShortCode(token: string): boolean {
+	return token.trim().length === SHORT_CODE_LENGTH;
+}
+
+/** Looks, and redeems nothing: chat apps fetch a link to preview it. */
+export const load: PageServerLoad = ({ params, locals }) => {
+	const name = isShortCode(params.token) ? null : peekDeviceLink(getDb(), params.token, Date.now());
+	// Used or expired, but this browser is signed in already (an installed app reopening its
+	// start address, a link tapped twice): nothing to explain.
+	if (name === null && locals.user) redirect(303, '/');
+	return { name, currentName: locals.user?.displayName ?? null };
+};
+
+export const actions: Actions = {
+	signIn: ({ params, locals, cookies }) => {
+		const db = getDb();
+		const now = Date.now();
+		const user = isShortCode(params.token) ? null : redeemDeviceLink(db, params.token, now);
+		if (!user) {
+			if (locals.user) redirect(303, '/');
+			// The load runs again and shows how to get a new link.
+			return fail(410, { used: true });
+		}
+		// Already signed in as this person: keep the session (and the notifications tied to it).
+		// Otherwise the link's person replaces whoever was signed in on this browser.
+		if (locals.user?.id !== user.id) {
+			if (locals.sessionId) revokeSession(db, locals.sessionId, now);
+			setSessionCookie(cookies, createSession(db, user.id, now));
+		}
+		redirect(303, '/');
+	}
+};

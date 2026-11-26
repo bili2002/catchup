@@ -5,7 +5,7 @@ import { users, type User } from '#lib/server/db/schema.ts';
 import { addFriendship } from '#lib/server/friends/index.ts';
 import { hashToken, newToken } from '#lib/server/ids.ts';
 import { allow } from '#lib/server/rate-limit.ts';
-import { err, ok, type Result } from '#lib/server/result.ts';
+import { err, type Result } from '#lib/server/result.ts';
 import { createUser, type NameErrorCode } from '#lib/server/users/index.ts';
 
 /** How many invite links that lead nowhere one client address may open in a window. */
