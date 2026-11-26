@@ -5,6 +5,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** One fixed locale, so the server and every browser render the same text. */
 const LOCALE = 'en-GB';
 
+/**
+ * The cookie in which the layout reports the browser's zone. Written by client script (so not
+ * HttpOnly) with the zone name URI-encoded; read on the server with `event.cookies.get`.
+ */
+export const TZ_COOKIE = 'tz';
+
 /** A calendar date and wall-clock time. `month` is 1–12. */
 export type ZonedParts = { year: number; month: number; day: number; hour: number; minute: number };
 
