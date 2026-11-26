@@ -7,10 +7,10 @@ worktrees
 .env.*
 !.env.example
 
-# Local databases
-*.db
-*.db-wal
-*.db-shm
+# Local databases, wherever they are
+**/*.db
+**/*.db-wal
+**/*.db-shm
 
 # Build and test output
 build
