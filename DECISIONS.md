@@ -56,6 +56,9 @@ stored. A logged-in device can mint a one-time "add device" link.
 Why: Lowest friction for non-technical friends. iOS keeps Home Screen app storage separate from
 Safari, so the add-device link is also how a friend moves their identity into the installed app.
 
-**[2026-11-26] Browser tests run in CI, not on serverche**
-What: `npm run test:e2e` is part of CI only; the local green gate is check + lint + unit + build.
-Why: The box lacks Chromium's system libraries and installing them needs sudo.
+**[2026-11-26] Browser tests run in Docker; the local green gate is the merge gate**
+What: `npm run test:e2e:docker` runs Playwright inside the official Playwright image. The gate is
+check + lint + unit + build + that script, run locally by the worker.
+Why: The box lacks Chromium's system libraries (installing them needs sudo), and GitHub Actions
+refuses to start jobs for this private repo because of an account billing problem. The CI workflow
+stays in the repo and works again once billing is fixed or the repo is made public.
