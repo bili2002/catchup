@@ -116,7 +116,11 @@ trap 'exit 141' PIPE
 # The value of NAME in the env file ('' if absent): everything after the first '=', quotes
 # included, which is how Docker reads it. The check before the build makes sure every line is
 # NAME=value and no name appears twice, so this and Docker cannot disagree.
-env_value() { { grep -a -m1 "^$1=" "$ENV_FILE" || true; } | cut -d= -f2-; }
+env_value() { env_grep -m1 "^$1=" | cut -d= -f2-; }
+
+# grep over the env file, byte for byte (LC_ALL=C, -a): a byte that is not valid text must
+# neither make grep skip the file as "binary" nor stop a pattern from matching its line.
+env_grep() { LC_ALL=C grep -a "$@" "$ENV_FILE" || true; }
 
 # Prints the id of the container named $CONTAINER, or nothing when there is none.
 # Fails when Docker could not be asked, which is not the same as "there is none".
@@ -367,11 +371,10 @@ if [[ -e "$ENV_FILE" ]]; then
 		chmod 600 "$ENV_FILE"
 		say "Tightened $ENV_FILE to mode 600"
 	fi
-	# Only line numbers and names are ever printed, never values. grep -a: a stray byte that is
-	# not valid text must not make grep skip the file as "binary" and let it through.
-	odd_lines="$({ grep -a -nvE '^([A-Za-z_][A-Za-z0-9_]*=.*|#.*|[[:space:]]*)$' "$ENV_FILE" || true; } | cut -d: -f1 | tr '\n' ' ')"
+	# Only line numbers and names are ever printed, never values.
+	odd_lines="$(env_grep -nvE '^([A-Za-z_][A-Za-z0-9_]*=.*|#.*|[[:space:]]*)$' | cut -d: -f1 | tr '\n' ' ')"
 	[[ -z "$odd_lines" ]] || die "$ENV_FILE: line(s) ${odd_lines% } are not NAME=value, a # comment or blank. Nothing else was changed."
-	twice="$({ grep -a -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$ENV_FILE" || true; } | sort | uniq -d | tr -d '=' | tr '\n' ' ')"
+	twice="$(env_grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' | sort | uniq -d | tr -d '=' | tr '\n' ' ')"
 	[[ -z "$twice" ]] || die "$ENV_FILE sets ${twice% } more than once; keep one line for each name. Nothing else was changed."
 	[[ "$(env_value DATABASE_URL)" == "$DB_IN_CONTAINER" ]] || die "$ENV_FILE must contain DATABASE_URL=$DB_IN_CONTAINER (that is where $DATA_DIR is mounted and what gets backed up). Nothing else was changed."
 	[[ "$(env_value ORIGIN)" =~ ^https?://[^/[:space:]]+/?$ ]] || die "$ENV_FILE must contain ORIGIN=<the public address, like $PUBLIC_ORIGIN>: without it the server cannot tell its own forms from another site's. Nothing else was changed."
