@@ -139,7 +139,12 @@
 
 	.free-button {
 		position: absolute;
-		right: max(var(--space-4), env(safe-area-inset-right));
+		/* Over the page column: at its right edge on a wide screen, the viewport's on a phone. */
+		right: max(
+			var(--space-4),
+			env(safe-area-inset-right),
+			calc(50% - var(--page-width) / 2 + var(--space-4))
+		);
 		bottom: calc(100% + var(--space-4));
 		min-height: 3.25rem;
 		padding-inline: var(--space-5);

@@ -16,8 +16,9 @@ export function normalisePhone(input: string): Result<string, PhoneErrorCode> {
 	if (!value.startsWith('+')) {
 		return err('no_country_code', 'Add your country code, e.g. +44');
 	}
-	// E.164: a country code never starts with 0, and at most 15 digits in all.
-	if (!/^\+[1-9]\d{7,14}$/.test(value)) {
+	// E.164: a country code never starts with 0, and 15 digits at most. The shortest real numbers,
+	// country code included, have 7.
+	if (!/^\+[1-9]\d{6,14}$/.test(value)) {
 		return err('invalid', "That doesn't look like a phone number");
 	}
 	return ok(value);
