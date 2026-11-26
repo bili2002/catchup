@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest';
+import {
+	createDeviceLink,
+	findLiveDeviceLinkForSession,
+	peekDeviceLink,
+	redeemDeviceLink,
+	SHORT_CODE_ALPHABET
+} from '#lib/server/auth/device-links.ts';
+import { createSession, getUserBySessionToken } from '#lib/server/auth/sessions.ts';
+import { insertUser } from '#lib/server/db/fixtures.ts';
+import { createTestDb } from '#lib/server/db/open.ts';
+import { deviceLinks } from '#lib/server/db/schema.ts';
+import { hashToken } from '#lib/server/ids.ts';
+
+const NOW = Date.UTC(2026, 10, 26, 12, 0);
+const MINUTE = 60 * 1000;
+
+describe('device links', () => {
+	it('signs in the person who made the link, once', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		insertUser(db, { displayName: 'Bob' }, NOW);
+		const token = createDeviceLink(db, ana.id, { ttlMs: 15 * MINUTE }, NOW);
+
+		expect(redeemDeviceLink(db, token, NOW + MINUTE)).toEqual(ana);
+		expect(redeemDeviceLink(db, token, NOW + MINUTE)).toBeNull();
+		expect(peekDeviceLink(db, token, NOW + MINUTE)).toBeNull();
+	});
+
+	it('peeks at the name without using the link up', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const token = createDeviceLink(db, ana.id, { ttlMs: 15 * MINUTE }, NOW);
+
+		expect(peekDeviceLink(db, token, NOW)).toBe('Ana');
+		expect(peekDeviceLink(db, token, NOW)).toBe('Ana');
+		expect(redeemDeviceLink(db, token, NOW)?.id).toBe(ana.id);
+	});
+
+	it('stops working at its expiry time', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const token = createDeviceLink(db, ana.id, { ttlMs: 15 * MINUTE }, NOW);
+		const expiry = NOW + 15 * MINUTE;
+
+		expect(peekDeviceLink(db, token, expiry - 1)).toBe('Ana');
+		expect(peekDeviceLink(db, token, expiry)).toBeNull();
+		expect(redeemDeviceLink(db, token, expiry)).toBeNull();
+		expect(redeemDeviceLink(db, token, expiry - 1)?.id).toBe(ana.id);
+	});
+
+	it('knows nothing about a made-up token', () => {
+		const db = createTestDb();
+		expect(peekDeviceLink(db, 'made-up', NOW)).toBeNull();
+		expect(redeemDeviceLink(db, 'made-up', NOW)).toBeNull();
+	});
+
+	it('stores only the hash of a 256-bit token', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const token = createDeviceLink(db, ana.id, { ttlMs: MINUTE }, NOW);
+		const [row] = db.select().from(deviceLinks).all();
+
+		expect(Buffer.from(token, 'base64url')).toHaveLength(32);
+		expect(row.tokenHash).toBe(hashToken(token));
+		expect(JSON.stringify(row)).not.toContain(token);
+		expect(row).toMatchObject({ createdAt: NOW, expiresAt: NOW + MINUTE, usedAt: null });
+	});
+
+	it('makes a short code of 8 unambiguous characters', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		for (let i = 0; i < 50; i++) {
+			const code = createDeviceLink(db, ana.id, { ttlMs: 10 * MINUTE, short: true }, NOW);
+			expect(code).toHaveLength(8);
+			expect([...code].every((char) => SHORT_CODE_ALPHABET.includes(char))).toBe(true);
+		}
+		expect(SHORT_CODE_ALPHABET).not.toMatch(/[01OIL]/);
+	});
+
+	it('redeems a short code typed in lower case with spaces around it', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const code = createDeviceLink(db, ana.id, { ttlMs: 10 * MINUTE, short: true }, NOW);
+		const typed = ` ${code.toLowerCase()} `;
+
+		expect(peekDeviceLink(db, typed, NOW)).toBe('Ana');
+		expect(redeemDeviceLink(db, typed, NOW)?.id).toBe(ana.id);
+		expect(redeemDeviceLink(db, code, NOW)).toBeNull();
+	});
+
+	it('does not accept a link token in the wrong case', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const token = createDeviceLink(db, ana.id, { ttlMs: MINUTE }, NOW);
+		const swapped = token.toUpperCase() === token ? token.toLowerCase() : token.toUpperCase();
+		expect(redeemDeviceLink(db, swapped, NOW)).toBeNull();
+	});
+
+	it('reports when a session last made a link that can still be used', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const phone = getUserBySessionToken(db, createSession(db, ana.id, NOW))!.session;
+		const laptop = getUserBySessionToken(db, createSession(db, ana.id, NOW))!.session;
+		expect(findLiveDeviceLinkForSession(db, phone.id, NOW)).toBeNull();
+
+		createDeviceLink(db, ana.id, { ttlMs: 60 * MINUTE }, NOW);
+		createDeviceLink(db, ana.id, { ttlMs: 60 * MINUTE, sessionId: laptop.id }, NOW);
+		expect(findLiveDeviceLinkForSession(db, phone.id, NOW)).toBeNull();
+
+		const first = createDeviceLink(db, ana.id, { ttlMs: 10 * MINUTE, sessionId: phone.id }, NOW);
+		createDeviceLink(db, ana.id, { ttlMs: 60 * MINUTE, sessionId: phone.id }, NOW + MINUTE);
+		expect(findLiveDeviceLinkForSession(db, phone.id, NOW + 2 * MINUTE)).toEqual({
+			createdAt: NOW + MINUTE
+		});
+
+		redeemDeviceLink(db, first, NOW + 2 * MINUTE);
+		expect(findLiveDeviceLinkForSession(db, phone.id, NOW + 61 * MINUTE)).toBeNull();
+	});
+});

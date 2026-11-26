@@ -1,10 +1,14 @@
-import { drizzle } from 'drizzle-orm/better-sqlite3';
-import Database from 'better-sqlite3';
-import * as schema from './schema';
 import { DATABASE_URL } from '$app/env/private';
+import { openDb, type Db } from '#lib/server/db/open.ts';
 
-if (!DATABASE_URL) throw new Error('DATABASE_URL is not set');
+let db: Db | undefined;
 
-const client = new Database(DATABASE_URL);
-
-export const db = drizzle(client, { schema });
+/**
+ * The app's one database connection. Opened (and migrated) on the first call, never at import
+ * time. Routes and hooks call this and pass the result to domain functions; domain modules never
+ * import this file.
+ */
+export function getDb(): Db {
+	db ??= openDb(DATABASE_URL);
+	return db;
+}

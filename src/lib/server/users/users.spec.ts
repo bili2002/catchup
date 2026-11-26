@@ -1,0 +1,152 @@
+import { describe, expect, it } from 'vitest';
+import { createTestDb } from '#lib/server/db/open.ts';
+import {
+	createUser,
+	normalisePhone,
+	updateProfile,
+	updateTimeZone
+} from '#lib/server/users/index.ts';
+
+const NOW = Date.UTC(2026, 10, 26, 12, 0);
+
+function ana(db = createTestDb()) {
+	const created = createUser(db, { displayName: 'Ana', tz: 'Europe/Sofia' }, NOW);
+	if (!created.ok) throw new Error(created.error.message);
+	return { db, user: created.value };
+}
+
+describe('normalisePhone', () => {
+	it.each([
+		['+15550100', '+15550100'],
+		['+1 555 0100', '+15550100'],
+		['+1 (555) 01-00', '+15550100'],
+		['001 555 0100', '+15550100'],
+		['  +44 20.5550.0100 ', '+442055500100'],
+		['[+1] 555-0100', '+15550100']
+	])('accepts %j', (input, expected) => {
+		expect(normalisePhone(input)).toEqual({ ok: true, value: expected });
+	});
+
+	it.each(['5550100', '020 5550 0100', '(555) 0100'])('asks for a country code on %j', (input) => {
+		expect(normalisePhone(input)).toEqual({
+			ok: false,
+			error: { code: 'no_country_code', message: 'Add your country code, e.g. +44' }
+		});
+	});
+
+	it.each([
+		'',
+		'call me',
+		'+1555',
+		'+1234567890123456',
+		'+05550100',
+		'+1 555 0100 ext 2',
+		'++15550100'
+	])('refuses %j as not a phone number', (input) => {
+		const result = normalisePhone(input);
+		expect(result.ok).toBe(false);
+		expect(!result.ok && result.error.code).toBe('invalid');
+	});
+});
+
+describe('createUser', () => {
+	it('creates a person with random id and invite token', () => {
+		const { db, user } = ana();
+		expect(user).toMatchObject({
+			displayName: 'Ana',
+			tz: 'Europe/Sofia',
+			phone: null,
+			reachNote: null,
+			createdAt: NOW
+		});
+		expect(Buffer.from(user.id, 'base64url')).toHaveLength(16);
+		expect(Buffer.from(user.inviteToken, 'base64url')).toHaveLength(32);
+
+		const bob = createUser(db, { displayName: 'Bob' }, NOW);
+		expect(bob.ok && bob.value.inviteToken).not.toBe(user.inviteToken);
+		expect(bob.ok && bob.value.tz).toBeNull();
+	});
+
+	it('trims the name and accepts 1 to 40 characters, counting an emoji as one', () => {
+		const db = createTestDb();
+		const trimmed = createUser(db, { displayName: '  Mira  ' }, NOW);
+		expect(trimmed.ok && trimmed.value.displayName).toBe('Mira');
+		expect(createUser(db, { displayName: 'N' }, NOW).ok).toBe(true);
+		expect(createUser(db, { displayName: '🙂'.repeat(40) }, NOW).ok).toBe(true);
+	});
+
+	it('refuses an empty or over-long name with a typed error', () => {
+		const db = createTestDb();
+		const empty = createUser(db, { displayName: '   ' }, NOW);
+		expect(!empty.ok && empty.error.code).toBe('name_empty');
+		const long = createUser(db, { displayName: 'a'.repeat(41) }, NOW);
+		expect(!long.ok && long.error.code).toBe('name_too_long');
+	});
+
+	it('drops a time zone that is not an IANA zone', () => {
+		const created = createUser(createTestDb(), { displayName: 'Niko', tz: 'Mars/Olympus' }, NOW);
+		expect(created.ok && created.value.tz).toBeNull();
+	});
+});
+
+describe('updateProfile', () => {
+	it('changes only the fields it is given', () => {
+		const { db, user } = ana();
+		const phone = updateProfile(db, user.id, { phone: '001 555 0100' });
+		expect(phone.ok && phone.value).toMatchObject({ displayName: 'Ana', phone: '+15550100' });
+
+		const note = updateProfile(db, user.id, { reachNote: '  WhatsApp is best  ' });
+		expect(note.ok && note.value).toMatchObject({
+			phone: '+15550100',
+			reachNote: 'WhatsApp is best'
+		});
+
+		const name = updateProfile(db, user.id, { displayName: 'Ana B' });
+		expect(name.ok && name.value).toMatchObject({
+			displayName: 'Ana B',
+			phone: '+15550100',
+			reachNote: 'WhatsApp is best'
+		});
+	});
+
+	it('clears the phone and the note with an empty string or null', () => {
+		const { db, user } = ana();
+		updateProfile(db, user.id, { phone: '+15550100', reachNote: 'evenings' });
+		const cleared = updateProfile(db, user.id, { phone: '', reachNote: null });
+		expect(cleared.ok && cleared.value).toMatchObject({ phone: null, reachNote: null });
+	});
+
+	it('returns the phone error and writes nothing when the number is refused', () => {
+		const { db, user } = ana();
+		const result = updateProfile(db, user.id, { displayName: 'Changed', phone: '5550100' });
+		expect(result).toEqual({
+			ok: false,
+			error: { code: 'no_country_code', message: 'Add your country code, e.g. +44' }
+		});
+		const unchanged = updateProfile(db, user.id, {});
+		expect(unchanged.ok && unchanged.value).toMatchObject({ displayName: 'Ana', phone: null });
+	});
+
+	it('refuses a bad name and a note over 80 characters', () => {
+		const { db, user } = ana();
+		const name = updateProfile(db, user.id, { displayName: '' });
+		expect(!name.ok && name.error.code).toBe('name_empty');
+		expect(updateProfile(db, user.id, { reachNote: 'a'.repeat(80) }).ok).toBe(true);
+		const note = updateProfile(db, user.id, { reachNote: 'a'.repeat(81) });
+		expect(!note.ok && note.error.code).toBe('reach_note_too_long');
+	});
+
+	it('says so when the person does not exist', () => {
+		const result = updateProfile(createTestDb(), 'nobody', { displayName: 'Teo' });
+		expect(!result.ok && result.error.code).toBe('user_not_found');
+	});
+});
+
+describe('updateTimeZone', () => {
+	it('stores the zone', () => {
+		const { db, user } = ana();
+		updateTimeZone(db, user.id, 'America/New_York');
+		const after = updateProfile(db, user.id, {});
+		expect(after.ok && after.value.tz).toBe('America/New_York');
+	});
+});
