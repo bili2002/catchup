@@ -8,8 +8,6 @@
 	// A refused field shows what was typed, with its reason; the others show what is stored.
 	const shown = $derived(form?.typed ?? data.profile);
 	const errors = $derived(form?.errors ?? {});
-
-	let confirmingSignOut = $state(false);
 </script>
 
 <svelte:head>
@@ -127,24 +125,29 @@
 
 	<section class="card stack" aria-labelledby="signout-heading">
 		<h2 id="signout-heading">This device</h2>
-		{#if confirmingSignOut}
-			<p>
-				To get back in you'll need a sign-in link from another device where you're signed in. If
-				this is your only one, add another device first: there is no password to fall back on.
-			</p>
-			<form class="row" method="POST" action="?/signOut" use:enhance>
-				<button class="btn btn-danger" type="submit">Sign out</button>
-				<button class="btn btn-quiet" type="button" onclick={() => (confirmingSignOut = false)}>
-					Cancel
-				</button>
-			</form>
-		{:else}
-			<p>
-				<button class="btn" type="button" onclick={() => (confirmingSignOut = true)}>
-					Sign out of this device
-				</button>
-			</p>
-		{/if}
+		<!-- A <details>, so the warning opens without waiting for the page's scripts. -->
+		<details>
+			<summary><span class="btn">Sign out of this device</span></summary>
+			<div class="stack confirm">
+				<p>
+					To get back in you'll need a sign-in link from another device where you're signed in. If
+					this is your only one, add another device first: there is no password to fall back on.
+				</p>
+				<form class="row" method="POST" action="?/signOut" use:enhance>
+					<button class="btn btn-danger" type="submit">Sign out</button>
+					<button
+						class="btn btn-quiet"
+						type="button"
+						onclick={(event) => {
+							const details = event.currentTarget.closest('details');
+							if (details) details.open = false;
+						}}
+					>
+						Cancel
+					</button>
+				</form>
+			</div>
+		</details>
 	</section>
 </section>
 
@@ -155,6 +158,21 @@
 
 	.hint {
 		font-size: var(--text-sm);
+	}
+
+	summary {
+		display: flex;
+		cursor: pointer;
+		list-style: none;
+		-webkit-tap-highlight-color: transparent;
+	}
+
+	summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.confirm {
+		padding-top: var(--space-3);
 	}
 
 	.row {

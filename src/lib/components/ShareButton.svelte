@@ -75,7 +75,8 @@
 	{#if byHand}
 		<label class="field">
 			<span class="muted">This browser can't share or copy here. Select the text and copy it:</span>
-			<input readonly value={content} onfocus={(event) => event.currentTarget.select()} />
+			<textarea readonly rows="3" value={content} onfocus={(event) => event.currentTarget.select()}
+			></textarea>
 		</label>
 	{/if}
 </div>

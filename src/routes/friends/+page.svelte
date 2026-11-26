@@ -7,9 +7,11 @@
 
 	const INVITE_TEXT = 'Join me on Catchup, so we can tell each other when we are free for a call:';
 
-	/** The friend whose "Remove" was tapped and is waiting for a yes or no. */
-	let removing = $state<string | null>(null);
-	let confirmingNewLink = $state(false);
+	// Each confirm step is a <details>: it opens without waiting for the page's scripts.
+	function close(element: Element): void {
+		const details = element.closest('details');
+		if (details) details.open = false;
+	}
 </script>
 
 <svelte:head>
@@ -31,37 +33,26 @@
 		<ul class="friends">
 			{#each data.friends as friend (friend.id)}
 				<li class="card">
-					{#if removing === friend.id}
-						<p>Remove {friend.displayName}? You'll stop seeing each other's free slots.</p>
-						<form
-							class="row"
-							method="POST"
-							action="?/remove"
-							use:enhance={() =>
-								async ({ update }) => {
-									await update();
-									removing = null;
-								}}
-						>
-							<input type="hidden" name="friendId" value={friend.id} />
-							<button class="btn btn-danger" type="submit">Remove {friend.displayName}</button>
-							<button class="btn btn-quiet" type="button" onclick={() => (removing = null)}>
-								Cancel
-							</button>
-						</form>
-					{:else}
-						<div class="row">
+					<details name="remove-friend">
+						<summary>
 							<span class="name">{friend.displayName}</span>
-							<button
-								class="btn btn-quiet"
-								type="button"
-								aria-label="Remove {friend.displayName}"
-								onclick={() => (removing = friend.id)}
-							>
-								Remove
-							</button>
+							<span class="remove">Remove</span>
+						</summary>
+						<div class="stack confirm">
+							<p>Remove {friend.displayName}? You'll stop seeing each other's free slots.</p>
+							<form class="row" method="POST" action="?/remove" use:enhance>
+								<input type="hidden" name="friendId" value={friend.id} />
+								<button class="btn btn-danger" type="submit">Remove {friend.displayName}</button>
+								<button
+									class="btn btn-quiet"
+									type="button"
+									onclick={(event) => close(event.currentTarget)}
+								>
+									Cancel
+								</button>
+							</form>
 						</div>
-					{/if}
+					</details>
 				</li>
 			{/each}
 		</ul>
@@ -84,30 +75,31 @@
 		/>
 		<p class="muted">Anyone who opens this link can connect with you.</p>
 
-		{#if confirmingNewLink}
-			<p>Links you already shared will stop working.</p>
-			<form
-				class="row"
-				method="POST"
-				action="?/rotate"
-				use:enhance={() =>
-					async ({ update }) => {
-						await update();
-						confirmingNewLink = false;
-					}}
-			>
-				<button class="btn btn-danger" type="submit">Get a new link</button>
-				<button class="btn btn-quiet" type="button" onclick={() => (confirmingNewLink = false)}>
-					Cancel
-				</button>
-			</form>
-		{:else}
-			<p>
-				<button class="btn btn-quiet" type="button" onclick={() => (confirmingNewLink = true)}>
-					Get a new link
-				</button>
-			</p>
-		{/if}
+		<details>
+			<summary><span class="new">Get a new link</span></summary>
+			<div class="stack confirm">
+				<p>Links you already shared will stop working.</p>
+				<form
+					class="row"
+					method="POST"
+					action="?/rotate"
+					use:enhance={({ formElement }) =>
+						async ({ update }) => {
+							await update();
+							close(formElement);
+						}}
+				>
+					<button class="btn btn-danger" type="submit">Yes, get a new link</button>
+					<button
+						class="btn btn-quiet"
+						type="button"
+						onclick={(event) => close(event.currentTarget)}
+					>
+						Cancel
+					</button>
+				</form>
+			</div>
+		</details>
 	</section>
 </section>
 
@@ -126,6 +118,38 @@
 	}
 
 	.friends .card {
+		padding-block: var(--space-1);
+	}
+
+	summary {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		min-height: var(--tap);
+		cursor: pointer;
+		list-style: none;
+		-webkit-tap-highlight-color: transparent;
+	}
+
+	summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.name {
+		min-width: 0;
+		font-weight: 600;
+		overflow-wrap: anywhere;
+	}
+
+	.remove,
+	.new {
+		color: var(--color-accent);
+		font-weight: 600;
+	}
+
+	.confirm {
+		gap: var(--space-2);
 		padding-block: var(--space-2);
 	}
 
@@ -133,14 +157,7 @@
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		justify-content: space-between;
 		gap: var(--space-2);
-	}
-
-	.name {
-		min-width: 0;
-		font-weight: 600;
-		overflow-wrap: anywhere;
 	}
 
 	.link {

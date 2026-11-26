@@ -1,0 +1,119 @@
+import { expect, test } from '@playwright/test';
+import { eq } from 'drizzle-orm';
+import { users } from '#lib/server/db/schema.ts';
+import { areFriends } from '#lib/server/friends/index.ts';
+import { hydrated } from '../../../e2e/hydration.ts';
+import { befriend, seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
+
+test('with no friends yet, the page explains and offers the invite link', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	await signIn(context, ana);
+	await page.goto('/friends');
+
+	await expect(page.getByRole('heading', { name: 'Friends', level: 1 })).toBeVisible();
+	await expect(page.getByText('Only your friends see the times you post')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Share your invite link' })).toBeVisible();
+	await expect(page.getByText(`/join/${ana.inviteToken}`)).toBeVisible();
+	await expect(page.getByText('Anyone who opens this link can connect with you.')).toBeVisible();
+});
+
+test('friends are listed by name and one can be removed after a confirm', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	const mira = seedUser({ displayName: 'Mira' });
+	const bob = seedUser({ displayName: 'Bob' });
+	seedUser({ displayName: 'Niko' });
+	befriend(ana, mira);
+	befriend(ana, bob);
+	await signIn(context, ana);
+	await page.goto('/friends');
+
+	const rows = page.getByRole('list').getByRole('listitem');
+	// Only friends, by name: Niko joined but is not connected with Ana.
+	await expect(rows.locator('.name')).toHaveText(['Bob', 'Mira']);
+
+	const bobRow = rows.filter({ hasText: 'Bob' });
+	await expect(bobRow.getByRole('button', { name: 'Remove Bob' })).toBeHidden();
+	await bobRow.getByText('Remove', { exact: true }).click();
+	await expect(
+		bobRow.getByText("Remove Bob? You'll stop seeing each other's free slots.")
+	).toBeVisible();
+	// Nothing happens until the confirm.
+	expect(areFriends(seedDb(), ana.id, bob.id)).toBe(true);
+
+	await bobRow.getByRole('button', { name: 'Remove Bob' }).click();
+
+	await expect(rows.locator('.name')).toHaveText(['Mira']);
+	expect(areFriends(seedDb(), ana.id, bob.id)).toBe(false);
+	expect(areFriends(seedDb(), ana.id, mira.id)).toBe(true);
+});
+
+test('the share button copies the invite link and says so', async ({ page, context }) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	const bob = seedUser({ displayName: 'Bob' });
+	befriend(ana, bob);
+	await signIn(context, ana);
+	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+	// No share sheet, as on a desktop browser: the clipboard is next in line.
+	await page.addInitScript(() => Object.defineProperty(navigator, 'share', { value: undefined }));
+	await page.goto('/friends');
+	await hydrated(page);
+
+	await page.getByRole('button', { name: 'Share' }).click();
+
+	await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
+	const copied = await page.evaluate(() => navigator.clipboard.readText());
+	expect(copied).toContain('Join me on Catchup');
+	expect(copied.endsWith(`http://localhost:4173/join/${ana.inviteToken}`)).toBe(true);
+});
+
+test('where sharing and copying are unavailable, the link is shown to copy by hand', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	await signIn(context, ana);
+	// What a plain-http address looks like to the page.
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, 'share', { value: undefined });
+		Object.defineProperty(navigator, 'clipboard', { value: undefined });
+	});
+	await page.goto('/friends');
+	await hydrated(page);
+
+	await page.getByRole('button', { name: 'Share', exact: true }).click();
+
+	const field = page.getByLabel('Select the text and copy it');
+	await expect(field).toHaveValue(new RegExp(`/join/${ana.inviteToken}$`));
+	await expect(field).toHaveAttribute('readonly');
+});
+
+test('getting a new link shows it and stops the old one working', async ({ page, context }) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	await signIn(context, ana);
+	await page.goto('/friends');
+
+	await page.getByText('Get a new link', { exact: true }).click();
+	await expect(page.getByText('Links you already shared will stop working.')).toBeVisible();
+	expect(seedDb().select().from(users).where(eq(users.id, ana.id)).get()?.inviteToken).toBe(
+		ana.inviteToken
+	);
+
+	await page.getByRole('button', { name: 'Yes, get a new link' }).click();
+
+	await expect(page.getByRole('status').filter({ hasText: 'This is your new link' })).toBeVisible();
+	const fresh = seedDb().select().from(users).where(eq(users.id, ana.id)).get()!.inviteToken;
+	expect(fresh).not.toBe(ana.inviteToken);
+	await expect(page.getByText(`/join/${fresh}`)).toBeVisible();
+	await expect(page.getByText(`/join/${ana.inviteToken}`)).toHaveCount(0);
+
+	await page.goto(`/join/${ana.inviteToken}`);
+	await expect(page.getByText('This invite link is no longer valid')).toBeVisible();
+	await page.goto(`/join/${fresh}`);
+	await expect(page.getByRole('heading', { name: 'This is your own invite link' })).toBeVisible();
+});
