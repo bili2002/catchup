@@ -1,9 +1,125 @@
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { sql } from 'drizzle-orm';
+import { check, index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
-export const task = sqliteTable('task', {
-	id: text('id')
-		.primaryKey()
-		.$defaultFn(() => crypto.randomUUID()),
-	title: text('title').notNull(),
-	priority: integer('priority').notNull().default(1)
+// Every time column is UTC epoch milliseconds. Ids are random strings (see ../ids.ts).
+
+export const users = sqliteTable('users', {
+	id: text('id').primaryKey(),
+	displayName: text('display_name').notNull(),
+	/** E.164, e.g. "+15550100". Shown only to the other party of a claimed slot. */
+	phone: text('phone'),
+	reachNote: text('reach_note'),
+	/** IANA zone last reported by one of this person's browsers. */
+	tz: text('tz'),
+	/** The personal invite link's token. Stored as is: its owner must be able to share it again. */
+	inviteToken: text('invite_token').notNull().unique(),
+	createdAt: integer('created_at').notNull()
 });
+
+export const sessions = sqliteTable(
+	'sessions',
+	{
+		id: text('id').primaryKey(),
+		userId: text('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		tokenHash: text('token_hash').notNull().unique(),
+		deviceLabel: text('device_label'),
+		createdAt: integer('created_at').notNull(),
+		lastSeenAt: integer('last_seen_at').notNull(),
+		revokedAt: integer('revoked_at')
+	},
+	(t) => [index('sessions_user_id_idx').on(t.userId)]
+);
+
+export const deviceLinks = sqliteTable(
+	'device_links',
+	{
+		id: text('id').primaryKey(),
+		userId: text('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		/** The session that made the link, when one did. */
+		sessionId: text('session_id').references(() => sessions.id, { onDelete: 'set null' }),
+		tokenHash: text('token_hash').notNull().unique(),
+		createdAt: integer('created_at').notNull(),
+		expiresAt: integer('expires_at').notNull(),
+		usedAt: integer('used_at')
+	},
+	(t) => [index('device_links_session_id_idx').on(t.sessionId)]
+);
+
+/** One row per pair of friends, always stored with `user_a < user_b`. */
+export const friendships = sqliteTable(
+	'friendships',
+	{
+		userA: text('user_a')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		userB: text('user_b')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		createdAt: integer('created_at').notNull()
+	},
+	(t) => [
+		primaryKey({ columns: [t.userA, t.userB] }),
+		index('friendships_user_b_idx').on(t.userB),
+		check('friendships_ordered', sql`${t.userA} < ${t.userB}`)
+	]
+);
+
+export const SLOT_STATUSES = ['open', 'claimed', 'cancelled'] as const;
+export type SlotStatus = (typeof SLOT_STATUSES)[number];
+
+export const slots = sqliteTable(
+	'slots',
+	{
+		id: text('id').primaryKey(),
+		ownerId: text('owner_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		startsAt: integer('starts_at').notNull(),
+		endsAt: integer('ends_at').notNull(),
+		note: text('note'),
+		status: text('status', { enum: SLOT_STATUSES }).notNull().default('open'),
+		claimedBy: text('claimed_by').references(() => users.id, { onDelete: 'set null' }),
+		claimedAt: integer('claimed_at'),
+		/** The last person who gave the slot back; cleared by the next claim. */
+		releasedBy: text('released_by').references(() => users.id, { onDelete: 'set null' }),
+		cancelledAt: integer('cancelled_at'),
+		createdAt: integer('created_at').notNull()
+	},
+	(t) => [
+		index('slots_owner_ends_idx').on(t.ownerId, t.endsAt),
+		check('slots_status_valid', sql`${t.status} in ('open', 'claimed', 'cancelled')`)
+	]
+);
+
+export const pushSubscriptions = sqliteTable(
+	'push_subscriptions',
+	{
+		id: text('id').primaryKey(),
+		userId: text('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		sessionId: text('session_id')
+			.notNull()
+			.references(() => sessions.id, { onDelete: 'cascade' }),
+		endpoint: text('endpoint').notNull().unique(),
+		p256dh: text('p256dh').notNull(),
+		auth: text('auth').notNull(),
+		notifyNewSlots: integer('notify_new_slots', { mode: 'boolean' }).notNull().default(true),
+		notifyActivity: integer('notify_activity', { mode: 'boolean' }).notNull().default(true),
+		createdAt: integer('created_at').notNull(),
+		lastSuccessAt: integer('last_success_at'),
+		failureCount: integer('failure_count').notNull().default(0)
+	},
+	(t) => [index('push_subscriptions_user_id_idx').on(t.userId)]
+);
+
+export type User = typeof users.$inferSelect;
+export type Session = typeof sessions.$inferSelect;
+export type DeviceLink = typeof deviceLinks.$inferSelect;
+export type Friendship = typeof friendships.$inferSelect;
+export type Slot = typeof slots.$inferSelect;
+export type PushSubscription = typeof pushSubscriptions.$inferSelect;
