@@ -8,6 +8,12 @@
 	// A refused field shows what was typed, with its reason; the others show what is stored.
 	const shown = $derived(form?.typed ?? data.profile);
 	const errors = $derived(form?.errors ?? {});
+
+	// With scripts running, a new sign-in link is kept here and not in `form`: making one then
+	// leaves the fields above (and a refused one's reason) alone, and saving them leaves the link
+	// on screen. Without scripts the link arrives in `form`.
+	let madeDeviceUrl = $state<string | null>(null);
+	const deviceUrl = $derived(madeDeviceUrl ?? form?.deviceUrl ?? null);
 </script>
 
 <svelte:head>
@@ -100,13 +106,13 @@
 		<p class="muted">
 			Make a link, then open it on your other phone or browser to sign in there as you.
 		</p>
-		{#if form?.deviceUrl}
+		{#if deviceUrl}
 			<div class="field">
 				<label for="deviceUrl">Your sign-in link</label>
 				<input
 					id="deviceUrl"
 					readonly
-					value={form.deviceUrl}
+					value={deviceUrl}
 					onfocus={(event) => event.currentTarget.select()}
 				/>
 				<p class="muted hint">
@@ -114,11 +120,22 @@
 					to yourself.
 				</p>
 			</div>
-			<ShareButton text="" url={form.deviceUrl} label="Copy link" copyOnly primary />
+			<ShareButton text="" url={deviceUrl} label="Copy link" copyOnly primary />
 		{/if}
-		<form method="POST" action="?/addDevice" use:enhance>
+		<form
+			method="POST"
+			action="?/addDevice"
+			use:enhance={() =>
+				async ({ result, update }) => {
+					if (result.type === 'success' && typeof result.data?.deviceUrl === 'string') {
+						madeDeviceUrl = result.data.deviceUrl;
+					} else {
+						await update();
+					}
+				}}
+		>
 			<button class="btn" type="submit">
-				{form?.deviceUrl ? 'Make another link' : 'Make a sign-in link'}
+				{deviceUrl ? 'Make another link' : 'Make a sign-in link'}
 			</button>
 		</form>
 	</section>

@@ -34,6 +34,12 @@ test('a refused phone number shows why and does not stop the name and note being
 		reachNote: 'WhatsApp, evenings'
 	});
 
+	// Making a sign-in link in between leaves the refused number and its reason where they are.
+	await page.getByRole('button', { name: 'Make a sign-in link' }).click();
+	await expect(page.getByLabel('Your sign-in link')).toHaveValue(/\/device\//);
+	await expect(page.getByText('Add your country code, e.g. +44')).toBeVisible();
+	await expect(page.getByLabel('Phone number')).toHaveValue('555 0100');
+
 	await page.getByLabel('Phone number').fill('+1 555 0100');
 	await page.getByRole('button', { name: 'Save' }).click();
 
@@ -41,6 +47,8 @@ test('a refused phone number shows why and does not stop the name and note being
 	await expect(page.getByText('Add your country code')).toHaveCount(0);
 	await expect(page.getByLabel('Phone number')).toHaveValue('+15550100');
 	expect(stored(ana)).toMatchObject({ displayName: 'Ana M', phone: '+15550100' });
+	// And saving leaves the sign-in link on screen.
+	await expect(page.getByLabel('Your sign-in link')).toHaveValue(/\/device\//);
 });
 
 test('a note over 80 characters is refused with its reason', async ({ page, context }) => {
