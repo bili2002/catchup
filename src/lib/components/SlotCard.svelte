@@ -1,0 +1,139 @@
+<!--
+	@component
+	One slot in the feed: who is free and when (the largest text), their note, and one line saying
+	where the slot stands for the viewer. For a friend's open slot that line is the Claim button.
+
+	The whole card opens the slot's page. A button cannot sit inside a link, so the link is the
+	name-and-time line stretched over the card, and the Claim form lies on top of it. The form is a
+	plain post to the slot page's `?/claim`, which answers every outcome with that page; it works
+	before the page's scripts have loaded.
+
+	Props:
+	- `row` — the slot as the slot rules show it to this viewer.
+	- `tz` — the viewer's zone, for the times.
+-->
+<script lang="ts">
+	import { resolve } from '$app/paths';
+	import type { FeedRow } from '#lib/server/slots/index.ts';
+	import { formatTimeRange } from '#lib/time.ts';
+
+	type Props = { row: FeedRow; tz: string };
+
+	let { row, tz }: Props = $props();
+
+	/** Where the slot stands, in words. `null` for the one state that gets a button instead. */
+	function stateLine(slot: FeedRow): string | null {
+		switch (slot.view) {
+			case 'open':
+				return null;
+			case 'mine-open':
+				return 'Open to your friends';
+			case 'mine-claimed':
+				return `${slot.claimerName} will call you`;
+			case 'mine-released':
+				return `${slot.releaserName} can't make it — open again`;
+			case 'claimed-by-me':
+				return `You're calling ${slot.ownerName}`;
+			case 'taken':
+				// Who took it is not said, and the slot rules do not send it.
+				return 'Taken';
+			case 'cancelled-on-me':
+				return `${slot.ownerName} had to cancel this one`;
+		}
+	}
+
+	const href = $derived(resolve('/slots/[id]', { id: row.id }));
+	const mine = $derived(
+		row.view === 'mine-open' || row.view === 'mine-claimed' || row.view === 'mine-released'
+	);
+	/** Nothing left for the viewer to do on it. */
+	const closed = $derived(row.view === 'taken' || row.view === 'cancelled-on-me');
+	/** A call is on. */
+	const agreed = $derived(row.view === 'mine-claimed' || row.view === 'claimed-by-me');
+	const line = $derived(stateLine(row));
+</script>
+
+<article class="card slot" class:muted={closed}>
+	<h3>
+		<a {href}>
+			<span class="name">{mine ? 'You' : row.ownerName}</span>
+			<span class="time">{formatTimeRange(row.startsAt, row.endsAt, tz)}</span>
+		</a>
+	</h3>
+	{#if row.note}<p class="note">“{row.note}”</p>{/if}
+	{#if line === null}
+		<form method="POST" action="{href}?/claim">
+			<button class="btn btn-primary" type="submit">Claim</button>
+		</form>
+	{:else}
+		<p class:agreed class:muted={row.view === 'mine-open'}>{line}</p>
+	{/if}
+</article>
+
+<style>
+	.slot {
+		position: relative;
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+
+	h3 {
+		font-size: var(--text-lg);
+		font-weight: 700;
+	}
+
+	a {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		column-gap: var(--space-3);
+		color: inherit;
+		text-decoration: none;
+		-webkit-tap-highlight-color: transparent;
+	}
+
+	/* The link covers the card, so a tap anywhere on it opens the slot. */
+	a::after {
+		position: absolute;
+		inset: 0;
+		border-radius: var(--radius);
+		content: '';
+	}
+
+	/* The focus ring goes around what the link covers. */
+	a:focus-visible {
+		outline: none;
+	}
+
+	a:focus-visible::after {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 2px;
+	}
+
+	.name,
+	.note {
+		overflow-wrap: anywhere;
+	}
+
+	.time {
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+	}
+
+	/* Above the stretched link, and only as wide as its button, so the rest of the row opens the slot. */
+	form {
+		position: relative;
+		z-index: 1;
+		align-self: flex-start;
+	}
+
+	.btn {
+		min-width: 7rem;
+	}
+
+	.agreed {
+		color: var(--color-accent);
+		font-weight: 600;
+	}
+</style>
