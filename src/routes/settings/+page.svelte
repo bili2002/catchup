@@ -1,13 +1,21 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
 	import ShareButton from '#lib/components/ShareButton.svelte';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
 
 	// A refused field shows what was typed, with its reason; the others show what is stored.
-	const shown = $derived(form?.typed ?? data.profile);
+	const shown = $derived({ ...data.profile, ...form?.typed });
 	const errors = $derived(form?.errors ?? {});
+	const saveStatus = $derived(
+		form?.saved
+			? 'Saved.'
+			: form?.errors
+				? 'Not everything was saved: check the marked field. The rest is saved.'
+				: ''
+	);
 
 	// With scripts running, a new sign-in link is kept here and not in `form`: making one then
 	// leaves the fields above (and a refused one's reason) alone, and saving them leaves the link
@@ -92,13 +100,10 @@
 		</div>
 
 		<button class="btn btn-primary btn-block" type="submit">Save</button>
-		{#if form?.saved}
-			<p role="status">Saved.</p>
-		{:else if form?.errors}
-			<p class="error-text" role="status">
-				Not everything was saved: check the marked field. The rest is saved.
-			</p>
-		{/if}
+		<!-- Always in the page, so that screen readers announce its text when it changes. -->
+		<p class="status" class:idle={!saveStatus} class:error-text={!!form?.errors} role="status">
+			{saveStatus}
+		</p>
 	</form>
 
 	<section class="card stack" aria-labelledby="device-heading">
@@ -142,29 +147,15 @@
 
 	<section class="card stack" aria-labelledby="signout-heading">
 		<h2 id="signout-heading">This device</h2>
-		<!-- A <details>, so the warning opens without waiting for the page's scripts. -->
-		<details>
-			<summary><span class="btn">Sign out of this device</span></summary>
-			<div class="stack confirm">
-				<p>
-					To get back in you'll need a sign-in link from another device where you're signed in. If
-					this is your only one, add another device first: there is no password to fall back on.
-				</p>
-				<form class="row" method="POST" action="?/signOut" use:enhance>
-					<button class="btn btn-danger" type="submit">Sign out</button>
-					<button
-						class="btn btn-quiet"
-						type="button"
-						onclick={(event) => {
-							const details = event.currentTarget.closest('details');
-							if (details) details.open = false;
-						}}
-					>
-						Cancel
-					</button>
-				</form>
-			</div>
-		</details>
+		<ConfirmDetails
+			label="Sign out of this device"
+			action="?/signOut"
+			confirmLabel="Sign out"
+			button
+		>
+			To get back in you'll need a sign-in link from another device where you're signed in. If this
+			is your only one, add another device first: there is no password to fall back on.
+		</ConfirmDetails>
 	</section>
 </section>
 
@@ -177,25 +168,8 @@
 		font-size: var(--text-sm);
 	}
 
-	summary {
-		display: flex;
-		cursor: pointer;
-		list-style: none;
-		-webkit-tap-highlight-color: transparent;
-	}
-
-	summary::-webkit-details-marker {
-		display: none;
-	}
-
-	.confirm {
-		padding-top: var(--space-3);
-	}
-
-	.row {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: var(--space-2);
+	/* An empty status line stays in the page for screen readers but out of the column's spacing. */
+	.status.idle {
+		position: absolute;
 	}
 </style>

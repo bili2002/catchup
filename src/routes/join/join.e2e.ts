@@ -51,6 +51,19 @@ test('a refused name is explained and kept in the field', async ({ page }) => {
 	expect(listFriends(seedDb(), ana.id)).toEqual([]);
 });
 
+test('tapping Join twice creates one person', async ({ page }) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	await page.goto(`/join/${ana.inviteToken}`);
+	await hydrated(page);
+
+	await page.getByLabel('Your name').fill('Bob');
+	await page.getByRole('button', { name: 'Join' }).dblclick();
+
+	await expect(page).toHaveURL('/');
+	await expect(page.getByRole('heading', { name: 'Hi, Bob' })).toBeVisible();
+	expect(listFriends(seedDb(), ana.id)).toHaveLength(1);
+});
+
 test('after joining, `next` is followed only when it is a path on this site', async ({
 	browser
 }) => {
@@ -59,7 +72,9 @@ test('after joining, `next` is followed only when it is a path on this site', as
 	for (const [next, landsOn] of [
 		['/friends', '/friends'],
 		['//example.com', '/'],
-		['https://example.com/', '/']
+		['https://example.com/', '/'],
+		// Cannot travel in a redirect as it is: the feed, not an error after the account is made.
+		['/日', '/']
 	]) {
 		const context = await browser.newContext();
 		const page = await context.newPage();
@@ -93,7 +108,7 @@ test('a signed-in person connects with one button and goes on to `next`', async 
 	await page.getByRole('button', { name: 'Connect with Ana' }).click();
 
 	await expect(page).toHaveURL('/friends');
-	await expect(page.getByRole('list').locator('.name')).toHaveText(['Ana']);
+	await expect(page.getByRole('list').getByRole('listitem')).toContainText(['Ana']);
 	expect(areFriends(seedDb(), ana.id, mira.id)).toBe(true);
 });
 

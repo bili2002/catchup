@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { enhance } from '$app/forms';
+	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
 	import ShareButton from '#lib/components/ShareButton.svelte';
 	import type { PageProps } from './$types';
 
@@ -7,10 +7,14 @@
 
 	const INVITE_TEXT = 'Join me on Catchup, so we can tell each other when we are free for a call:';
 
-	// Each confirm step is a <details>: it opens without waiting for the page's scripts.
-	function close(element: Element): void {
-		const details = element.closest('details');
-		if (details) details.open = false;
+	let heading = $state<HTMLHeadingElement>();
+	/** Said in the status line after a removal made with scripts running. */
+	let removed = $state('');
+
+	// The row that had focus is gone: put focus on the heading and say what happened.
+	function afterRemoving(name: string): void {
+		removed = `Removed ${name}.`;
+		heading?.focus();
 	}
 </script>
 
@@ -19,7 +23,9 @@
 </svelte:head>
 
 <section class="stack">
-	<h1 class="page-title">Friends</h1>
+	<h1 class="page-title" tabindex="-1" bind:this={heading}>Friends</h1>
+	<!-- The status lines are always in the page, so that screen readers announce their text. -->
+	<p class="status" class:idle={!removed} role="status">{removed}</p>
 
 	{#if data.friends.length === 0}
 		<div class="card stack">
@@ -33,26 +39,17 @@
 		<ul class="friends">
 			{#each data.friends as friend (friend.id)}
 				<li class="card">
-					<details name="remove-friend">
-						<summary>
-							<span class="name">{friend.displayName}</span>
-							<span class="remove">Remove</span>
-						</summary>
-						<div class="stack confirm">
-							<p>Remove {friend.displayName}? You'll stop seeing each other's free slots.</p>
-							<form class="row" method="POST" action="?/remove" use:enhance>
-								<input type="hidden" name="friendId" value={friend.id} />
-								<button class="btn btn-danger" type="submit">Remove {friend.displayName}</button>
-								<button
-									class="btn btn-quiet"
-									type="button"
-									onclick={(event) => close(event.currentTarget)}
-								>
-									Cancel
-								</button>
-							</form>
-						</div>
-					</details>
+					<ConfirmDetails
+						label="Remove"
+						action="?/remove"
+						confirmLabel="Remove {friend.displayName}"
+						fields={{ friendId: friend.id }}
+						ondone={() => afterRemoving(friend.displayName)}
+					>
+						{#snippet lead()}{friend.displayName}{/snippet}
+						Remove {friend.displayName}? You'll stop seeing each other's free slots. They can
+						connect again with your invite link unless you get a new one.
+					</ConfirmDetails>
 				</li>
 			{/each}
 		</ul>
@@ -61,12 +58,11 @@
 	<section class="card stack" aria-labelledby="invite-heading">
 		<h2 id="invite-heading">Your invite link</h2>
 		<p class="link">{data.inviteUrl}</p>
-		{#if form?.rotated}
-			<p class="new-link" role="status">
-				This is your new link, and the Share button now sends it. Links you shared before have
-				stopped working.
-			</p>
-		{/if}
+		<p class="status new-link" class:idle={!form?.rotated} role="status">
+			{form?.rotated
+				? 'This is your new link, and the Share button now sends it. Links you shared before have stopped working.'
+				: ''}
+		</p>
 		<ShareButton
 			text={INVITE_TEXT}
 			url={data.inviteUrl}
@@ -75,37 +71,25 @@
 		/>
 		<p class="muted">Anyone who opens this link can connect with you.</p>
 
-		<details>
-			<summary><span class="new">Get a new link</span></summary>
-			<div class="stack confirm">
-				<p>Links you already shared will stop working.</p>
-				<form
-					class="row"
-					method="POST"
-					action="?/rotate"
-					use:enhance={({ formElement }) =>
-						async ({ update }) => {
-							await update();
-							close(formElement);
-						}}
-				>
-					<button class="btn btn-danger" type="submit">Yes, get a new link</button>
-					<button
-						class="btn btn-quiet"
-						type="button"
-						onclick={(event) => close(event.currentTarget)}
-					>
-						Cancel
-					</button>
-				</form>
-			</div>
-		</details>
+		<ConfirmDetails
+			label="Get a new link"
+			action="?/rotate"
+			confirmLabel="Yes, get a new link"
+			ondone={() => (removed = '')}
+		>
+			Links you already shared will stop working.
+		</ConfirmDetails>
 	</section>
 </section>
 
 <style>
 	h2 {
 		font-size: var(--text-lg);
+	}
+
+	/* Focused from a script after a removal: no ring around the page's own title. */
+	h1:focus {
+		outline: none;
 	}
 
 	.friends {
@@ -121,45 +105,6 @@
 		padding-block: var(--space-1);
 	}
 
-	summary {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-3);
-		min-height: var(--tap);
-		cursor: pointer;
-		list-style: none;
-		-webkit-tap-highlight-color: transparent;
-	}
-
-	summary::-webkit-details-marker {
-		display: none;
-	}
-
-	.name {
-		min-width: 0;
-		font-weight: 600;
-		overflow-wrap: anywhere;
-	}
-
-	.remove,
-	.new {
-		color: var(--color-accent);
-		font-weight: 600;
-	}
-
-	.confirm {
-		gap: var(--space-2);
-		padding-block: var(--space-2);
-	}
-
-	.row {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: var(--space-2);
-	}
-
 	.link {
 		color: var(--color-muted);
 		font-size: var(--text-sm);
@@ -170,5 +115,11 @@
 		padding: var(--space-3);
 		border-radius: var(--radius);
 		background: var(--color-accent-soft);
+	}
+
+	/* An empty status line stays in the page for screen readers but out of the column's spacing. */
+	.status.idle {
+		position: absolute;
+		padding: 0;
 	}
 </style>

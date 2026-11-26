@@ -21,19 +21,26 @@ export const actions: Actions = {
 	/**
 	 * Saves name, phone and note one at a time, so one refused field (a phone number without a
 	 * country code) never stops the others being saved. Refused fields come back as typed, each
-	 * with its reason.
+	 * with its reason. A field that was not posted at all is left as it is.
 	 */
 	profile: async ({ locals, request }) => {
-		const me = locals.user;
-		if (!me) redirect(303, '/welcome');
+		if (!locals.user) redirect(303, '/welcome');
+		const userId = locals.user.id;
 		const form = await request.formData();
-		const typed = {} as Record<ProfileField, string>;
+		const typed: Partial<Record<ProfileField, string>> = {};
 		const errors: Partial<Record<ProfileField, string>> = {};
 		for (const field of PROFILE_FIELDS) {
 			const value = form.get(field);
-			typed[field] = typeof value === 'string' ? value : '';
-			const saved = updateProfile(getDb(), me.id, { [field]: typed[field] });
-			if (!saved.ok) errors[field] = saved.error.message;
+			if (typeof value !== 'string') continue;
+			const saved = updateProfile(getDb(), userId, { [field]: value });
+			if (saved.ok) {
+				// The loads that follow a plain form post read `locals.user` (the layout's name, this
+				// page's fields): give them the row as it is now, not as the hook read it.
+				locals.user = saved.value;
+			} else {
+				typed[field] = value;
+				errors[field] = saved.error.message;
+			}
 		}
 		if (Object.keys(errors).length > 0) return fail(400, { typed, errors });
 		return { saved: true };

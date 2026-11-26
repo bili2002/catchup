@@ -1,10 +1,15 @@
 <script lang="ts">
+	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
 
 	const asksForName = $derived(data.state === 'join' || data.state === 'setup');
+
+	// With scripts running, a second tap on Join while the first is on its way does nothing.
+	// (Once the first has answered, the server treats a signed-in browser's `join` as `connect`.)
+	let joining = $state(false);
 </script>
 
 <svelte:head>
@@ -14,7 +19,7 @@
 <section class="stack">
 	{#if data.state === 'invalid'}
 		<h1 class="page-title">This link doesn't work any more</h1>
-		<p>This invite link is no longer valid — ask your friend for a new one.</p>
+		<p>{data.invalidMessage}</p>
 	{:else if asksForName}
 		{#if data.state === 'setup'}
 			<h1 class="page-title">Set up Catchup</h1>
@@ -29,7 +34,18 @@
 				There is no password and nothing to install: type your name and you're in.
 			</p>
 		{/if}
-		<form class="stack" method="POST" action="?/join">
+		<form
+			class="stack"
+			method="POST"
+			action="?/join"
+			use:enhance={() => {
+				joining = true;
+				return async ({ update }) => {
+					await update();
+					joining = false;
+				};
+			}}
+		>
 			<input type="hidden" name="next" value={data.next} />
 			<div class="field">
 				<label for="name">Your name</label>
@@ -49,7 +65,7 @@
 					<p class="error-text" id="name-error">{form.message}</p>
 				{/if}
 			</div>
-			<button class="btn btn-primary btn-block" type="submit">Join</button>
+			<button class="btn btn-primary btn-block" type="submit" disabled={joining}>Join</button>
 		</form>
 	{:else if data.state === 'connect'}
 		<h1 class="page-title">{data.inviterName} invited you</h1>

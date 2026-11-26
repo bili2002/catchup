@@ -55,12 +55,17 @@ export function createDeviceLink(
 }
 
 /**
- * The name of the person a link would sign in, if the link is unused and unexpired; otherwise
- * null. Changes nothing, so it is safe for a GET that a chat app may fetch for a preview.
+ * The person a link would sign in (id and name only), if the link is unused and unexpired;
+ * otherwise null. Changes nothing, so it is safe for a GET that a chat app may fetch for a
+ * preview. The id is for comparing with whoever is signed in already, not for showing.
  */
-export function peekDeviceLink(db: Db, token: string, now: number): string | null {
+export function peekDeviceLinkUser(
+	db: Db,
+	token: string,
+	now: number
+): { id: string; displayName: string } | null {
 	const row = db
-		.select({ displayName: users.displayName })
+		.select({ id: users.id, displayName: users.displayName })
 		.from(deviceLinks)
 		.innerJoin(users, eq(users.id, deviceLinks.userId))
 		.where(
@@ -71,7 +76,12 @@ export function peekDeviceLink(db: Db, token: string, now: number): string | nul
 			)
 		)
 		.get();
-	return row?.displayName ?? null;
+	return row ?? null;
+}
+
+/** The name of the person a link would sign in: `peekDeviceLinkUser`, name only. */
+export function peekDeviceLink(db: Db, token: string, now: number): string | null {
+	return peekDeviceLinkUser(db, token, now)?.displayName ?? null;
 }
 
 /**

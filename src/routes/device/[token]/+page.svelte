@@ -12,9 +12,12 @@
 	{#if data.name}
 		<h1 class="page-title">Sign in as {data.name}</h1>
 		<p>This signs this phone or browser in to Catchup. The link works once.</p>
-		{#if data.currentName}
-			<p class="muted">
-				This browser is signed in as {data.currentName} at the moment. Signing in replaces that.
+		{#if data.replacesName}
+			<p class="card">
+				This browser is signed in as {data.replacesName}, and signing in as {data.name} signs
+				{data.replacesName} out here. To get back in as {data.replacesName} you'll need a sign-in link
+				from another device where {data.replacesName} is signed in. If this is their only one, add another
+				device first: there is no password to fall back on.
 			</p>
 		{/if}
 		<form method="POST" action="?/signIn">

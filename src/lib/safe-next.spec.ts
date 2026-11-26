@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { safeNext } from './safe-next.ts';
+import { safeNext } from '#lib/safe-next.ts';
 
 describe('safeNext', () => {
 	it('keeps a path on this site, with its query and fragment', () => {
 		expect(safeNext('/')).toBe('/');
 		expect(safeNext('/friends')).toBe('/friends');
 		expect(safeNext('/slots/abc?via=tok#claim')).toBe('/slots/abc?via=tok#claim');
+		// Already percent-encoded: plain ASCII, so it can travel in a header.
+		expect(safeNext('/slots/%E6%97%A5')).toBe('/slots/%E6%97%A5');
 	});
 
 	it('falls back to the feed when there is nothing to go to', () => {
@@ -28,7 +30,13 @@ describe('safeNext', () => {
 		'/\t/example.com',
 		'/\n/example.com',
 		'/\r\\example.com',
-		'/friends\u0000'
+		'/friends\u0000',
+		// Not printable ASCII: `redirect()` cannot put these in a header and would fail instead.
+		'/日',
+		'/caf\u00e9',
+		'/a b',
+		'/friends\u2028',
+		'/\uff0f/example.com'
 	])('refuses %j', (next) => {
 		expect(safeNext(next)).toBe('/');
 	});

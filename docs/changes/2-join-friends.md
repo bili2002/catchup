@@ -13,9 +13,12 @@ People can now get in and connect:
   sign-in link); "Sign out of this device".
 - **`/device/<token>`** — a sign-in link. Opening it shows "Sign in as «Name»"; only the button
   signs in.
-- **`ShareButton.svelte`** — share sheet, else clipboard, else a field to copy by hand.
+- **Shared components:** `ShareButton.svelte` (share sheet, else clipboard, else a field to copy
+  by hand) and `ConfirmDetails.svelte` (an action behind a second, deliberate tap).
 - **Domain:** `src/lib/server/friends/invites.ts` (`findUserByInviteToken`, `rotateInviteToken`,
-  `lookUpInvite`, `joinByInvite`) and `src/lib/server/client-address.ts` (`clientAddress`).
+  `lookUpInvite`, `joinByInvite`), `src/lib/server/client-address.ts` (`clientAddress`) and
+  `peekDeviceLinkUser` beside `peekDeviceLink` in `src/lib/server/auth/device-links.ts`.
+- **`src/lib/safe-next.ts`** — `safeNext(next)`: the rule for a `next` path.
 - **Tests:** `e2e/hydration.ts` adds `hydrated(page)` for browser tests that click something only
   the page's scripts make work.
 
@@ -52,9 +55,25 @@ person for another of the same person would silently switch their notifications 
 
 **[2026-11-26] Confirm steps are `<details>` elements, not script state**
 What: "Remove", "Get a new link" and "Sign out of this device" open their warning with a
-`<details>`; the button inside it posts the form.
+`<details>` (`ConfirmDetails.svelte`); the button inside it posts the form.
 Why: They work before the page's scripts have loaded and without them, on a slow phone as well
 as in the browser tests.
+
+**[2026-11-26] An action that changes the signed-in person's row updates `locals.user` too**
+What: `rotate` on `/friends` and `profile` on `/settings` write the new values into
+`event.locals.user` as well as the database.
+Why: After a plain form post (no scripts, or a tap before they started) SvelteKit runs the hook,
+the action and then the loads on one event, so the loads, the layout's included, would draw the
+page from the row as it was before the action: the old invite link shown as the new one, old
+profile values that a second Save would write back. Browser tests with scripts switched off
+cover it.
+
+**[2026-11-26] A `next` path is printable ASCII only**
+What: `safeNext` returns `/` for anything with a character outside `!` to `~`, as well as for
+anything that is not a single-slash path.
+Why: `redirect()` refuses a location that cannot go in a header as it is, and it would do so
+after the account had been made. Paths in this app are ASCII; a caller with anything else
+percent-encodes it first.
 
 **[2026-11-26] Profile fields are saved one by one from one form**
 What: `/settings` has one Save button; its action calls `updateProfile` once per field and

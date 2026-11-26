@@ -5,8 +5,8 @@
 	It tries, in order:
 	1. the phone's share sheet (`navigator.share`), unless `copyOnly` is set;
 	2. the clipboard, with "Copied" shown on the button for two seconds;
-	3. a read-only field holding the same text, to copy by hand. This is what happens on a
-	   plain-http address, where browsers offer neither of the other two.
+	3. a read-only field holding the same text, focused and selected, to copy by hand. This is
+	   what happens on a plain-http address, where browsers offer neither of the other two.
 
 	Props:
 	- `url` — the link to share. Pass an absolute URL.
@@ -24,7 +24,7 @@
 	```
 -->
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 
 	type Props = {
 		text: string;
@@ -41,6 +41,7 @@
 
 	let copied = $state(false);
 	let byHand = $state(false);
+	let byHandField = $state<HTMLTextAreaElement>();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
 	onDestroy(() => clearTimeout(timer));
@@ -62,7 +63,10 @@
 			clearTimeout(timer);
 			timer = setTimeout(() => (copied = false), COPIED_MS);
 		} catch {
+			// Show the text, and take the person to it: focusing the field selects what is in it.
 			byHand = true;
+			await tick();
+			byHandField?.focus();
 		}
 	}
 </script>
@@ -71,12 +75,22 @@
 	<button class="btn" class:btn-primary={primary} type="button" onclick={share}>
 		{copied ? 'Copied' : label}
 	</button>
-	<span class="status" role="status">{copied ? 'Copied to the clipboard' : ''}</span>
+	<span class="status" role="status">
+		{copied
+			? 'Copied to the clipboard'
+			: byHand
+				? "This browser can't share or copy here. The text is in the field below: copy it by hand."
+				: ''}
+	</span>
 	{#if byHand}
 		<label class="field">
 			<span class="muted">This browser can't share or copy here. Select the text and copy it:</span>
-			<textarea readonly rows="3" value={content} onfocus={(event) => event.currentTarget.select()}
-			></textarea>
+			<textarea
+				readonly
+				rows="3"
+				value={content}
+				bind:this={byHandField}
+				onfocus={(event) => event.currentTarget.select()}></textarea>
 		</label>
 	{/if}
 </div>

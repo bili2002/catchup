@@ -32,25 +32,31 @@ test('friends are listed by name and one can be removed after a confirm', async 
 	befriend(ana, bob);
 	await signIn(context, ana);
 	await page.goto('/friends');
+	await hydrated(page);
 
 	const rows = page.getByRole('list').getByRole('listitem');
 	// Only friends, by name: Niko joined but is not connected with Ana.
-	await expect(rows.locator('.name')).toHaveText(['Bob', 'Mira']);
+	await expect(rows).toContainText(['Bob', 'Mira']);
 
 	const bobRow = rows.filter({ hasText: 'Bob' });
 	await expect(bobRow.getByRole('button', { name: 'Remove Bob' })).toBeHidden();
 	await bobRow.getByText('Remove', { exact: true }).click();
 	await expect(
-		bobRow.getByText("Remove Bob? You'll stop seeing each other's free slots.")
+		bobRow.getByText(
+			"Remove Bob? You'll stop seeing each other's free slots. They can connect again with your invite link unless you get a new one."
+		)
 	).toBeVisible();
 	// Nothing happens until the confirm.
 	expect(areFriends(seedDb(), ana.id, bob.id)).toBe(true);
 
 	await bobRow.getByRole('button', { name: 'Remove Bob' }).click();
 
-	await expect(rows.locator('.name')).toHaveText(['Mira']);
+	await expect(rows).toContainText(['Mira']);
 	expect(areFriends(seedDb(), ana.id, bob.id)).toBe(false);
 	expect(areFriends(seedDb(), ana.id, mira.id)).toBe(true);
+	// The row that had focus is gone: the outcome is announced and focus is on the heading.
+	await expect(page.getByRole('status').filter({ hasText: 'Removed Bob.' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Friends', level: 1 })).toBeFocused();
 });
 
 test('the share button copies the invite link and says so', async ({ page, context }) => {
@@ -91,12 +97,16 @@ test('where sharing and copying are unavailable, the link is shown to copy by ha
 	const field = page.getByLabel('Select the text and copy it');
 	await expect(field).toHaveValue(new RegExp(`/join/${ana.inviteToken}$`));
 	await expect(field).toHaveAttribute('readonly');
+	// It does not appear silently: focus goes to it and a status line says where the text is.
+	await expect(field).toBeFocused();
+	await expect(page.getByRole('status').filter({ hasText: 'copy it by hand' })).toHaveCount(1);
 });
 
 test('getting a new link shows it and stops the old one working', async ({ page, context }) => {
 	const ana = seedUser({ displayName: 'Ana' });
 	await signIn(context, ana);
 	await page.goto('/friends');
+	await hydrated(page);
 
 	await page.getByText('Get a new link', { exact: true }).click();
 	await expect(page.getByText('Links you already shared will stop working.')).toBeVisible();
@@ -116,4 +126,48 @@ test('getting a new link shows it and stops the old one working', async ({ page,
 	await expect(page.getByText('This invite link is no longer valid')).toBeVisible();
 	await page.goto(`/join/${fresh}`);
 	await expect(page.getByRole('heading', { name: 'This is your own invite link' })).toBeVisible();
+});
+
+test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
+	test.use({ javaScriptEnabled: false });
+
+	test('getting a new link shows the new one, not the one just replaced', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		await signIn(context, ana);
+		await page.goto('/friends');
+
+		await page.getByText('Get a new link', { exact: true }).click();
+		await page.getByRole('button', { name: 'Yes, get a new link' }).click();
+
+		await expect(
+			page.getByRole('status').filter({ hasText: 'This is your new link' })
+		).toBeVisible();
+		const fresh = seedDb().select().from(users).where(eq(users.id, ana.id)).get()!.inviteToken;
+		expect(fresh).not.toBe(ana.inviteToken);
+		await expect(page.getByText(`/join/${fresh}`)).toBeVisible();
+		await expect(page.getByText(`/join/${ana.inviteToken}`)).toHaveCount(0);
+		// What the share button will send once the scripts do start is in the page's data too.
+		expect(await page.content()).not.toContain(ana.inviteToken);
+	});
+
+	test('removing a friend takes them off the list', async ({ page, context }) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		const mira = seedUser({ displayName: 'Mira' });
+		const bob = seedUser({ displayName: 'Bob' });
+		befriend(ana, mira);
+		befriend(ana, bob);
+		await signIn(context, ana);
+		await page.goto('/friends');
+
+		const rows = page.getByRole('list').getByRole('listitem');
+		await rows.filter({ hasText: 'Bob' }).getByText('Remove', { exact: true }).click();
+		await page.getByRole('button', { name: 'Remove Bob' }).click();
+
+		await expect(rows).toContainText(['Mira']);
+		expect(areFriends(seedDb(), ana.id, bob.id)).toBe(false);
+		expect(areFriends(seedDb(), ana.id, mira.id)).toBe(true);
+	});
 });

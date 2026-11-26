@@ -77,7 +77,10 @@ test('a link for someone else replaces the session on this browser', async ({ pa
 	await signIn(context, bob);
 
 	await page.goto(`/device/${linkFor(ana)}`);
-	await expect(page.getByText('This browser is signed in as Bob at the moment')).toBeVisible();
+	// The same warning as signing out: Bob may not be able to get back in.
+	await expect(
+		page.getByText("To get back in as Bob you'll need a sign-in link from another device")
+	).toBeVisible();
 	await page.getByRole('button', { name: 'Sign in as Ana' }).click();
 
 	await expect(page).toHaveURL('/');
@@ -94,6 +97,8 @@ test('signing in as the person already signed in keeps their session', async ({
 	await signIn(context, ana);
 
 	await page.goto(`/device/${linkFor(ana)}`);
+	// Nobody is signed out by this, so there is nothing to warn about.
+	await expect(page.getByText('This browser is signed in as')).toHaveCount(0);
 	await page.getByRole('button', { name: 'Sign in as Ana' }).click();
 
 	await expect(page).toHaveURL('/');

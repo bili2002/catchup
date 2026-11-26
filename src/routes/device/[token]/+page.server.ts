@@ -1,7 +1,7 @@
 import { fail, redirect } from '@sveltejs/kit';
 import {
 	createSession,
-	peekDeviceLink,
+	peekDeviceLinkUser,
 	redeemDeviceLink,
 	revokeSession,
 	setSessionCookie,
@@ -23,11 +23,18 @@ function isShortCode(token: string): boolean {
 
 /** Looks, and redeems nothing: chat apps fetch a link to preview it. */
 export const load: PageServerLoad = ({ params, locals }) => {
-	const name = isShortCode(params.token) ? null : peekDeviceLink(getDb(), params.token, Date.now());
+	const person = isShortCode(params.token)
+		? null
+		: peekDeviceLinkUser(getDb(), params.token, Date.now());
 	// Used or expired, but this browser is signed in already (an installed app reopening its
 	// start address, a link tapped twice): nothing to explain.
-	if (name === null && locals.user) redirect(303, '/');
-	return { name, currentName: locals.user?.displayName ?? null };
+	if (!person && locals.user) redirect(303, '/');
+	return {
+		name: person?.displayName ?? null,
+		// Set only when signing in would sign somebody ELSE out of this browser.
+		replacesName:
+			person && locals.user && locals.user.id !== person.id ? locals.user.displayName : null
+	};
 };
 
 export const actions: Actions = {
@@ -38,7 +45,7 @@ export const actions: Actions = {
 		if (!user) {
 			if (locals.user) redirect(303, '/');
 			// The load runs again and shows how to get a new link.
-			return fail(410, { used: true });
+			return fail(410);
 		}
 		// Already signed in as this person: keep the session (and the notifications tied to it).
 		// Otherwise the link's person replaces whoever was signed in on this browser.

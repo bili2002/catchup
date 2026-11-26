@@ -120,3 +120,91 @@ test('"Sign out of this device" warns first, then revokes the session', async ({
 	await page.goto('/settings');
 	await expect(page).toHaveURL('/welcome');
 });
+
+test('a profile post that leaves a field out leaves that field alone', async ({
+	page,
+	context,
+	baseURL
+}) => {
+	const ana = seedUser({ displayName: 'Ana', phone: '+15550100', reachNote: 'evenings' });
+	await signIn(context, ana);
+
+	const response = await page.request.post('/settings?/profile', {
+		form: { displayName: 'Ana M' },
+		headers: { origin: baseURL! }
+	});
+
+	expect(response.ok()).toBe(true);
+	expect(stored(ana)).toMatchObject({
+		displayName: 'Ana M',
+		phone: '+15550100',
+		reachNote: 'evenings'
+	});
+});
+
+test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
+	test.use({ javaScriptEnabled: false });
+
+	test('saving shows what was saved, and saving again changes nothing', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		await signIn(context, ana);
+		await page.goto('/settings');
+
+		await page.getByLabel('Name').fill('Ana M');
+		await page.getByLabel('Phone number').fill('+1 555 0100');
+		await page.getByLabel('How to reach me').fill('WhatsApp, evenings');
+		await page.getByRole('button', { name: 'Save' }).click();
+
+		await expect(page.getByText('Saved.')).toBeVisible();
+		await expect(page.getByLabel('Name')).toHaveValue('Ana M');
+		await expect(page.getByLabel('Phone number')).toHaveValue('+15550100');
+		await expect(page.getByLabel('How to reach me')).toHaveValue('WhatsApp, evenings');
+
+		// The fields hold the new values, so a second Save cannot put the old ones back.
+		await page.getByRole('button', { name: 'Save' }).click();
+		await expect(page.getByText('Saved.')).toBeVisible();
+		expect(stored(ana)).toMatchObject({
+			displayName: 'Ana M',
+			phone: '+15550100',
+			reachNote: 'WhatsApp, evenings'
+		});
+	});
+
+	test('a refused phone number keeps what was typed beside the saved name', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		await signIn(context, ana);
+		await page.goto('/settings');
+
+		await page.getByLabel('Name').fill('Ana M');
+		await page.getByLabel('Phone number').fill('555 0100');
+		await page.getByRole('button', { name: 'Save' }).click();
+
+		await expect(page.getByText('Add your country code, e.g. +44')).toBeVisible();
+		await expect(page.getByLabel('Name')).toHaveValue('Ana M');
+		await expect(page.getByLabel('Phone number')).toHaveValue('555 0100');
+		expect(stored(ana)).toMatchObject({ displayName: 'Ana M', phone: null });
+	});
+
+	test('signing out warns first, then revokes the session', async ({ page, context }) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		await signIn(context, ana);
+		await page.goto('/settings');
+
+		await page.getByText('Sign out of this device').click();
+		await expect(page.getByText('there is no password to fall back on')).toBeVisible();
+		await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+
+		await expect(page).toHaveURL('/welcome');
+		expect(
+			seedDb().select().from(sessions).where(eq(sessions.userId, ana.id)).get()?.revokedAt
+		).toEqual(expect.any(Number));
+		await page.goto('/settings');
+		await expect(page).toHaveURL('/welcome');
+	});
+});

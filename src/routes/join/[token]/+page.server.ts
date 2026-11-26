@@ -10,8 +10,8 @@ import {
 	lookUpInvite,
 	type InviteLookup
 } from '#lib/server/friends/invites.ts';
+import { safeNext } from '#lib/safe-next.ts';
 import { TZ_COOKIE } from '#lib/time.ts';
-import { safeNext } from '../safe-next.ts';
 import type { Actions, PageServerLoad, RequestEvent } from './$types';
 
 // This folder is public to the route guard: every load and action here checks `locals.user`.
@@ -27,7 +27,7 @@ function invite(event: RequestEvent, now: number): Exclude<InviteLookup, { kind:
 	if (found.kind === 'refused') {
 		error(
 			429,
-			'Too many invite links that no longer work were opened from your network. Wait ten minutes, then try again.'
+			'Too many invite links that no longer work were opened from your network. If yours is one of them, ask your friend for a new one. Otherwise wait ten minutes and open it again.'
 		);
 	}
 	return found;
@@ -49,7 +49,9 @@ export const load: PageServerLoad = (event) => {
 		next: safeNext(event.url.searchParams.get('next'))
 	};
 
-	if (found.kind === 'unknown') return { ...page, state: 'invalid' as const };
+	if (found.kind === 'unknown') {
+		return { ...page, state: 'invalid' as const, invalidMessage: INVITE_INVALID_MESSAGE };
+	}
 	if (found.kind === 'setup') return { ...page, state: 'setup' as const };
 	if (!me) return { ...page, state: 'join' as const };
 	if (me.id === found.inviter.id) return { ...page, state: 'own' as const };
