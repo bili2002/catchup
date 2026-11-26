@@ -24,7 +24,8 @@ box.
   that was rolled back; those are never deleted automatically.
 - Settings and secrets: `~/.config/catchup.env` (mode 600). The first deploy creates it with
   `DATABASE_URL`, `ORIGIN`, `ADDRESS_HEADER`, `XFF_DEPTH`, `SETUP_TOKEN`, the VAPID key pair and
-  `VAPID_SUBJECT`. Later deploys never rewrite it. Losing the VAPID keys invalidates every push
+  `VAPID_SUBJECT`. Later deploys never rewrite it; they check it (database path, `ORIGIN`, mode)
+  before building anything. Losing the VAPID keys invalidates every push
   subscription.
 - Images: `catchup:latest` (running) and `catchup:previous` (what ran before the last deploy).
 

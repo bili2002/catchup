@@ -7,7 +7,8 @@
 # In order:
 #   1. clones origin/<branch> into a temporary directory and builds the image from that clone,
 #      never from the working tree;
-#   2. on the first run creates ~/.config/catchup.env (mode 600); on later runs checks it;
+#   2. on the first run creates ~/.config/catchup.env (mode 600); on later runs it only checks
+#      the file, before building;
 #   3. stops the running container, copies the database to ~/catchup-data/backups/<time>/
 #      (the newest 7 are kept) and starts the new container on 127.0.0.1:8083 only;
 #   4. waits for /health, checks that form posts are accepted from the public address and from
@@ -188,6 +189,17 @@ fail_deploy() {
 	die "the deploy failed, and the previous image (${PREVIOUS_IMAGE:7:12}) does not answer /health either. That container is left running for inspection: docker logs $CONTAINER"
 }
 
+# An existing env file is checked before anything is built or stopped.
+if [[ -e "$ENV_FILE" ]]; then
+	[[ -r "$ENV_FILE" ]] || die "$ENV_FILE exists but cannot be read"
+	[[ "$(env_value DATABASE_URL)" == "$DB_IN_CONTAINER" ]] || die "$ENV_FILE must contain DATABASE_URL=$DB_IN_CONTAINER (that is where $DATA_DIR is mounted and what gets backed up). Nothing was changed."
+	if [[ "$(stat -c %a "$ENV_FILE")" != 600 ]]; then
+		chmod 600 "$ENV_FILE"
+		say "Tightened $ENV_FILE to mode 600"
+	fi
+	[[ -n "$(env_value ORIGIN)" ]] || die "$ENV_FILE has no ORIGIN=: without it the server cannot tell its own forms from another site's. Nothing else was changed."
+fi
+
 # --- 1. build from a clean clone ---
 WORK="$(mktemp -d -t catchup-deploy.XXXXXX)"
 # umask 022: files copied into the image must be readable by its non-root user.
@@ -199,20 +211,12 @@ say "Building origin/$BRANCH @ $(git -C "$WORK/src" log -1 --format='%h — %s')
 docker build -t "$IMAGE:candidate" \
 	--label "catchup.revision=$(git -C "$WORK/src" rev-parse HEAD)" "$WORK/src"
 
-# --- 2. env file ---
+# --- 2. env file (first run only; an existing one was checked above) ---
 if [[ ! -e "$ENV_FILE" ]]; then
 	create_env_file
 	say "Created $ENV_FILE (mode 600) with a new SETUP_TOKEN and VAPID key pair. Keep it: push subscriptions depend on those keys."
-else
-	[[ -r "$ENV_FILE" ]] || die "$ENV_FILE exists but cannot be read"
-	[[ "$(env_value DATABASE_URL)" == "$DB_IN_CONTAINER" ]] || die "$ENV_FILE must contain DATABASE_URL=$DB_IN_CONTAINER (that is where $DATA_DIR is mounted and what gets backed up). The running container was not touched."
-	if [[ "$(stat -c %a "$ENV_FILE")" != 600 ]]; then
-		chmod 600 "$ENV_FILE"
-		say "Tightened $ENV_FILE to mode 600"
-	fi
 fi
 ORIGIN="$(env_value ORIGIN)"
-[[ -n "$ORIGIN" ]] || die "$ENV_FILE has no ORIGIN=: without it the server cannot tell its own forms from another site's. The running container was not touched."
 
 # --- 3. swap the container ---
 PREVIOUS_IMAGE=""
