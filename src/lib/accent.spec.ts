@@ -1,13 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import {
-	ACCENTS,
-	DEFAULT_ACCENT,
-	accentFromCookie,
-	accentStyle,
-	findAccent,
-	type AccentColours
-} from '#lib/accent.ts';
+import { ACCENTS, DEFAULT_ACCENT, accentFromCookie, accentStyle, findAccent } from '#lib/accent.ts';
 
 // Contrast as WCAG 2 defines it: https://www.w3.org/TR/WCAG22/#dfn-contrast-ratio
 
@@ -45,7 +38,7 @@ const SCHEMES = [
 const CASES = ACCENTS.flatMap((preset) =>
 	SCHEMES.map(({ scheme, css }) => ({
 		name: `${preset.label}, ${scheme}`,
-		colours: preset[scheme] as AccentColours,
+		colours: preset[scheme],
 		surface: inCss(css, 'surface'),
 		background: inCss(css, 'bg'),
 		text: inCss(css, 'text')

@@ -76,7 +76,13 @@ test('a friend claims and sees the call buttons; the owner sees who is calling',
 	context,
 	browser
 }) => {
-	const ana = seedUser({ displayName: 'Ana', phone: '+15550100', reachNote: 'WhatsApp is best' });
+	// Ana's reach note is from before the phone number was the only contact detail: it is stored
+	// still, and goes to nobody.
+	const ana = seedUser({
+		displayName: 'Ana',
+		phone: '+15550100',
+		reachNote: 'a-reach-note-nobody-is-sent'
+	});
 	const bob = seedUser({ displayName: 'Bob', phone: '+15550101' });
 	befriend(ana, bob);
 	const slot = seedSlot(ana, { note: 'walking the dog' });
@@ -85,10 +91,12 @@ test('a friend claims and sees the call buttons; the owner sees who is calling',
 	await hydrated(page);
 
 	await expect(title(page)).toHaveText(`Ana is free ${rangeAndDay(slot)}`);
-	await expect(page.getByText('“walking the dog”')).toBeVisible();
+	// The note, in italics and without quotation marks.
+	const note = page.getByText('walking the dog', { exact: true });
+	await expect(note).toBeVisible();
+	await expect(note).toHaveCSS('font-style', 'italic');
 	// How to reach Ana is not in the page, seen or unseen, until the call is Bob's.
 	expect(await page.content()).not.toContain('15550100');
-	expect(await page.content()).not.toContain('WhatsApp is best');
 
 	await page.getByRole('button', { name: 'Claim this call' }).click();
 
@@ -105,8 +113,11 @@ test('a friend claims and sees the call buttons; the owner sees who is calling',
 		'href',
 		'tel:+15550100'
 	);
-	await expect(page.getByText('Ana says: “WhatsApp is best”')).toBeVisible();
-	await expect(page.getByText('“walking the dog”')).toBeVisible();
+	// The number is the whole of it: no line of Ana's own, and none standing in for a number.
+	await expect(page.getByText('Ana says')).toHaveCount(0);
+	await expect(page.getByText('the way you usually do')).toHaveCount(0);
+	expect(await page.content()).not.toContain('a-reach-note-nobody-is-sent');
+	await expect(page.getByText('walking the dog', { exact: true })).toBeVisible();
 	expect(stored(slot)).toMatchObject({ status: 'claimed', claimedBy: bob.id });
 
 	const anaPage = await openAs(browser, ana, `/slots/${slot.id}`);
@@ -194,12 +205,14 @@ test('the friend who taps a moment too late gets the kind message, not an error'
 	await expect(title(page)).toHaveText('Taken');
 });
 
-test('a claimer sees the fallback line when the owner left no way to reach them', async ({
+test('with no phone number to go by, the claimer and the owner are each told to message the other as usual', async ({
 	page,
-	context
+	context,
+	browser
 }) => {
 	const ana = seedUser({ displayName: 'Ana' });
-	const mira = seedUser({ displayName: 'Mira', reachNote: 'Signal, any time' });
+	// A reach note stored from before the phone number was the only contact detail.
+	const mira = seedUser({ displayName: 'Mira', reachNote: 'a-reach-note-nobody-is-sent' });
 	const bob = seedUser({ displayName: 'Bob' });
 	befriend(ana, bob);
 	befriend(mira, bob);
@@ -213,11 +226,18 @@ test('a claimer sees the fallback line when the owner left no way to reach them'
 	await expect(page.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveCount(0);
 	await expect(page.getByRole('link', { name: 'Call', exact: true })).toHaveCount(0);
 
-	// A note alone is the way to reach them: it is shown, without buttons and without the fallback.
+	// An old note is no way to reach anyone any more: the same line, and the note is not sent.
 	await page.goto(`/slots/${noteOnly.id}`);
-	await expect(page.getByText('Mira says: “Signal, any time”')).toBeVisible();
-	await expect(page.getByText('the way you usually do')).toHaveCount(0);
+	await expect(page.getByText('Message Mira the way you usually do')).toBeVisible();
 	await expect(page.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveCount(0);
+	expect(await page.content()).not.toContain('a-reach-note-nobody-is-sent');
+
+	// The owner, of the friend who will call.
+	const anaPage = await openAs(browser, ana, `/slots/${bare.id}`);
+	await expect(title(anaPage)).toHaveText(`Bob will call you ${betweenAndDay(bare)}`);
+	await expect(anaPage.getByText('Message Bob the way you usually do')).toBeVisible();
+	await expect(anaPage.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveCount(0);
+	await anaPage.context().close();
 });
 
 test('the owner cancels after a confirm, and the friend who had it sees "had to cancel"', async ({
@@ -731,7 +751,7 @@ test('what one slot page remembers does not move on to the next slot', async ({
 		link.click();
 	}, `/slots/${second.id}`);
 
-	await expect(page.getByText('“second”')).toBeVisible();
+	await expect(page.getByText('second', { exact: true })).toBeVisible();
 	expect(loads).toBe(0);
 	// An open confirm here would cancel the second slot on one tap.
 	await expect(page.getByRole('button', { name: 'Yes, cancel it' })).toBeHidden();
@@ -757,11 +777,11 @@ test.describe('on a 375 px phone', () => {
 		context,
 		browser
 	}) => {
-		// 40 characters is the longest name; 80 the longest note of either kind.
+		// 40 characters is the longest name; 80 the longest note.
 		const longAna = `Ana${'a'.repeat(37)}`;
 		const longBob = `Bob${'b'.repeat(37)}`;
-		const ana = seedUser({ displayName: longAna, phone: '+15550100', reachNote: 'w'.repeat(80) });
-		const bob = seedUser({ displayName: longBob, phone: '+15550101', reachNote: 'x'.repeat(80) });
+		const ana = seedUser({ displayName: longAna, phone: '+15550100' });
+		const bob = seedUser({ displayName: longBob, phone: '+15550101' });
 		const niko = seedUser({ displayName: 'Niko' });
 		befriend(ana, bob);
 		befriend(ana, niko);

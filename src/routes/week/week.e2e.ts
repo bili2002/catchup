@@ -126,7 +126,7 @@ test("a friend's slot is in its day's column and opens its page; nothing else ab
 	await block(page, 'Bob', bobs, 'open').click();
 
 	await expect(page).toHaveURL(`/slots/${bobs.id}`);
-	await expect(page.getByText('“a-note-the-week-must-not-carry”')).toBeVisible();
+	await expect(page.getByText('a-note-the-week-must-not-carry', { exact: true })).toBeVisible();
 });
 
 test('the "+" on tomorrow opens the post screen with tomorrow picked', async ({
@@ -474,6 +474,71 @@ test.describe('on a wide screen', () => {
 
 		await expectFreeButtonClearAtPageEnd(page);
 	});
+
+	// 896 px is 56rem, where the grid first leaves the page column: the tightest fit beside the tabs.
+	for (const width of [1280, 896]) {
+		test(`at ${width} px the "I'm free" button sits in the bar beside the tabs and covers no day, wherever the page is scrolled`, async ({
+			page,
+			context
+		}) => {
+			await page.setViewportSize({ width, height: 800 });
+			const ana = seedUser({ displayName: 'Ana' });
+			const bob = seedUser({ displayName: 'Bob' });
+			befriend(ana, bob);
+			// Morning and evening, so the grid is taller than the screen.
+			seedSlot(bob, { startsAt: dayAt(6, 8) });
+			seedSlot(bob, { startsAt: dayAt(6, 20) });
+			await signIn(context, ana);
+			await page.goto('/week');
+
+			const free = page.getByRole('link', { name: "I'm free", exact: true });
+			const nav = page.getByRole('navigation', { name: 'Main' });
+			/** The bar at the bottom of the screen: the tabs' own box is only its middle. */
+			const bar = nav.locator('xpath=..');
+			const days = page.getByRole('region');
+			await expect(days).toHaveCount(7);
+			const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+			expect(pageHeight).toBeGreaterThan(800);
+
+			for (let top = 0; top < pageHeight; top += 100) {
+				await page.evaluate((y) => window.scrollTo(0, y), top);
+				const freeBox = await boxOf(free);
+				const barBox = await boxOf(bar);
+				// The bar runs the width of the screen along its bottom, and the button is inside it.
+				expect(barBox.width).toBeGreaterThanOrEqual(width - 20);
+				expect(barBox.y + barBox.height).toBeCloseTo(800, 0);
+				expect(freeBox.x).toBeGreaterThanOrEqual(barBox.x);
+				expect(freeBox.y).toBeGreaterThanOrEqual(barBox.y);
+				expect(freeBox.x + freeBox.width).toBeLessThanOrEqual(barBox.x + barBox.width);
+				expect(freeBox.y + freeBox.height).toBeLessThanOrEqual(barBox.y + barBox.height);
+				expect(freeBox.height).toBeGreaterThanOrEqual(44);
+				for (const tab of await nav.getByRole('link').all()) {
+					expect(overlap(await boxOf(tab), freeBox)).toBe(false);
+				}
+				// So it lies on no part of a day that shows above the bar.
+				for (const day of await days.all()) {
+					const box = await boxOf(day);
+					const showing = { ...box, height: Math.min(box.y + box.height, barBox.y) - box.y };
+					if (showing.height > 0) expect(overlap(showing, freeBox), `at ${top}`).toBe(false);
+				}
+				// And it is the thing a tap there lands on.
+				expect(
+					await free.evaluate((link) => {
+						const { x, y, width, height } = link.getBoundingClientRect();
+						return link.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+					}),
+					`at ${top}`
+				).toBe(true);
+			}
+
+			// On the other pages it floats above the bar as before, over the page column.
+			await page.goto('/');
+			const freeBox = await boxOf(free);
+			const barBox = await boxOf(bar);
+			expect(freeBox.y + freeBox.height).toBeLessThan(barBox.y);
+			expect(freeBox.x + freeBox.width).toBeLessThanOrEqual(width / 2 + 256);
+		});
+	}
 });
 
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
