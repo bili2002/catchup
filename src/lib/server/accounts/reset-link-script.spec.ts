@@ -4,7 +4,7 @@
 // the owner prints when locked out would not work.
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,13 +34,15 @@ const SCRIPT = path.join(process.cwd(), 'scripts', 'reset-link.mjs');
 const ORIGIN = 'https://catchup.example';
 const NOW = Date.UTC(2026, 10, 27, 12, 0);
 
-let folder: string;
+let folder: string | undefined;
 let file: string;
-let client: Database.Database;
+let client: Database.Database | undefined;
 let db: Db;
 
 beforeEach(() => {
 	resetRateLimits();
+	// Under the OS temp directory, in a folder of this test's own, removed in `afterEach` below.
+	client = undefined;
 	folder = mkdtempSync(path.join(tmpdir(), 'catchup-reset-link-'));
 	file = path.join(folder, 'scratch.db');
 	// Opened as the server opens it (`openDb`), but keeping the handle so the file can be closed.
@@ -53,8 +55,14 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	client.close();
-	rmSync(folder, { recursive: true });
+	// Also after a test that failed, a setup that stopped halfway, or a close that throws: the
+	// scratch database never outlives its test. (Only a run killed outright can leave one.)
+	try {
+		client?.close();
+	} finally {
+		if (folder) rmSync(folder, { recursive: true, force: true });
+		folder = undefined;
+	}
 });
 
 /** Runs the script as the README says to, with only the two variables it reads. */
@@ -195,7 +203,7 @@ describe('scripts/reset-link.mjs', () => {
 
 	it('fails, in plain words and changing nothing, for nobody, a missing setting or a missing database', () => {
 		insertUser(db, { displayName: 'Ana', username: 'ana.m' }, NOW);
-		const missing = path.join(folder, 'missing.db');
+		const missing = path.join(path.dirname(file), 'missing.db');
 
 		const failures = [
 			run(['nobody.here']),
@@ -225,5 +233,83 @@ describe('scripts/reset-link.mjs', () => {
 		expect(ran.status).toBe(0);
 		expect(ran.stdout).not.toContain('example//reset');
 		tokenIn(ran.stdout);
+	});
+
+	it('prints a name that holds line breaks or terminal codes as one harmless line', () => {
+		// 36 characters, which the name rules accept: a line break, "clear the screen", and then
+		// what would read as a second row with an id of its choosing.
+		const hostile = 'M\n\u001b[2Jzzzzzzzzzzzzzzzzzzzz | - | Ana';
+		const mira = insertUser(db, { displayName: hostile }, NOW);
+		const teo = insertUser(db, { displayName: 'Te\u202eo\u2028\u0007', username: 'teo' }, NOW + 1);
+
+		const listed = run([], { DATABASE_URL: file });
+		const linked = run([mira.id]);
+
+		// One row per person, and no control character reaches the terminal.
+		expect(listed.stdout.split('\n')).toEqual([
+			'Usage: node scripts/reset-link.mjs <username or id>',
+			'id | username | name',
+			`${mira.id} | - | M??[2Jzzzzzzzzzzzzzzzzzzzz | - | Ana`,
+			`${teo.id} | teo | Te?o??`,
+			''
+		]);
+		expect(linked.status).toBe(0);
+		const lines = linked.stdout.split('\n');
+		expect(lines).toHaveLength(3);
+		expect(lines[0]).toMatch(
+			/^Reset link for M\?\?\[2Jz+ \| - \| Ana \(no username yet\)\. Works once, until /
+		);
+		expect(lines[1]).toBe(`${ORIGIN}/reset/${tokenIn(linked.stdout)}`);
+		// Everything but the line ends themselves is printable.
+		expect(`${listed.stdout}${linked.stdout}`.replaceAll('\n', '')).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+	});
+
+	it('says what to do about a database it cannot use, giving SQLite’s code and never its message', () => {
+		insertUser(db, { displayName: 'Ana', username: 'ana.m' }, NOW);
+		const dir = path.dirname(file);
+		// A database no server has ever started on: it has no tables.
+		const neverStarted = path.join(dir, 'never-started.db');
+		new Database(neverStarted).close();
+		// A file that is not a database at all.
+		const notOne = path.join(dir, 'not-a-database.db');
+		writeFileSync(notOne, 'These are notes, not a database. '.repeat(40));
+
+		const failures = [
+			run(['ana.m'], { DATABASE_URL: neverStarted, ORIGIN }),
+			run([], { DATABASE_URL: neverStarted }),
+			run(['ana.m'], { DATABASE_URL: notOne, ORIGIN })
+		];
+
+		expect(failures.map(({ status }) => status)).toEqual([1, 1, 1]);
+		expect(failures.map(({ stdout }) => stdout)).toEqual(['', '', '']);
+		expect(failures.map(({ stderr }) => stderr)).toEqual([
+			'The database refused (SQLITE_ERROR). If the server has never started on this database, start it once first. No link was made.\n',
+			'The database refused (SQLITE_ERROR). If the server has never started on this database, start it once first. No link was made.\n',
+			'The database refused (SQLITE_NOTADB). The file at DATABASE_URL is not a database this server can read. No link was made.\n'
+		]);
+		// What SQLite itself says stays out of the terminal: only its code is printed.
+		const said = failures.map(({ stderr }) => stderr).join('');
+		expect(said).not.toMatch(/no such table|file is not a database/i);
+	});
+
+	it('says to try again, and makes no link, while something else is writing to the database', () => {
+		insertUser(db, { displayName: 'Ana', username: 'ana.m' }, NOW);
+		// Holds the write lock for longer than the script is prepared to wait (5 seconds).
+		client?.exec('BEGIN IMMEDIATE');
+		try {
+			const ran = run(['ana.m']);
+
+			expect(ran).toEqual({
+				status: 1,
+				stdout: '',
+				stderr:
+					'The database refused (SQLITE_BUSY). Something else is writing to the database. Wait a moment and run this again. No link was made.\n'
+			});
+		} finally {
+			client?.exec('ROLLBACK');
+		}
+		expect(db.select().from(passwordResets).all()).toEqual([]);
+		// Reading the list needs no lock, and works meanwhile and after.
+		expect(run([], { DATABASE_URL: file }).status).toBe(0);
 	});
 });

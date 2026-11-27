@@ -23,10 +23,15 @@ nothing a person can do in the app has changed: joining still asks for a name on
   `revokeAllSessions` and `deleteUnusedDeviceLinks`. `listFriends` carries each friend's
   `username`.
 - **Usernames:** NFKC, lower case, NFKC, trimmed; 3–20 characters; letters and digits of any
-  script, then also combining marks, dot, underscore and dash; Latin never mixed with another
-  script; `admin`, `support` and `catchup` answer "taken". Never changed once chosen.
+  script, then also combining marks, dot, underscore and dash; nothing Unicode calls
+  default-ignorable (variation selectors, joiners, Hangul fillers: characters drawn as nothing,
+  some of which count as letters or marks); Latin never mixed with another script; `admin`,
+  `support` and `catchup` answer "taken". Never changed once chosen.
 - **Passwords:** NFKC, never trimmed; 8–200 characters; not the person's own username or name; no
   rules about which characters.
+- **Typed length:** text of more than 256 UTF-16 units is never looked at as a username, nor more
+  than 2,048 as a password: it is refused (or, when signing in, wrong) before anything is
+  normalised.
 - **Locked out:** `scripts/reset-link.mjs`, run inside the container (README, "Locked out"),
   prints a reset link for anybody, the owner included.
 - **Routes:** `/reset/*` is public to the route guard (the page itself arrives with #33).
@@ -108,11 +113,11 @@ decision.
 What: Per username, whoever tries and from wherever: 5 wrong in 10 minutes (key
 `sign-in:<username>`) and 30 in 24 hours (`sign-in-day:<username>`), counted the same for a
 username nobody has. Per client address: 20 in 10 minutes (`sign-in-address:<address>`), not
-applied when the address is `'unknown'`. Read before anything is hashed, and again after waiting
-for a slot; counted only for wrong tries; cleared by nothing. Text that could not be a username
-is wrong without a hash and counts against the address only. A wrong current password in
-`changePassword` has its own limit, 5 in 10 minutes per person (`change-password:<userId>`).
-Redeeming a reset link is behind none of them.
+applied when the address is `'unknown'` (`UNKNOWN_ADDRESS`, exported by `client-address.ts`).
+Read before anything is hashed, and again after waiting for a slot; counted only for wrong tries;
+cleared by nothing. Text that could not be a username is wrong without a hash and counts against
+the address only. A wrong current password in `changePassword` has its own limit, 5 in 10 minutes
+per person (`change-password:<userId>`). Redeeming a reset link is behind none of them.
 Why: A guesser changes address freely, so the username's limit cannot be keyed on it; and it must
 not tell whether a username exists. `'unknown'` is what every visitor shares when the proxy sends
 no address: limiting it would let twenty wrong tries by anyone lock everybody out. Arbitrary text
@@ -128,6 +133,48 @@ bounds wrong tries spread over many different usernames, so somebody rotating us
 keep sign-in answering "busy" for everyone while they do. The log line "Could not read the
 visitor's address" is the sign to look for.
 
+**[2026-11-27] Typed text is measured before it is normalised**
+What: A username of more than 256 UTF-16 units as typed, or a password of more than 2,048, is
+refused with the ordinary "too long" answer by `checkUsername` and `checkPassword` before
+`normalize` is called on it. `verifySignIn` answers `wrong` for either, with no hash, counted
+against the address only (as for text that cannot be a username); `changePassword` answers
+`wrong_current` for such a current password, without a hash, and counts it.
+Why: Normalising and counting is work on the server's one thread, outside the hashing gate. One
+request body at the size limit (512 KiB) filled with U+FDFA, which becomes 18 characters under
+NFKC, held it for about a second in review. Measured over all of Unicode, 20 normalised
+characters never need more than 120 units of input and 200 never more than 1,200, so the caps
+refuse nothing that could have been accepted.
+
+**[2026-11-27] The limiter sweeps expired keys at most once a minute**
+What: `rate-limit.ts` still sweeps only above 5,000 keys, but no more than once a minute; an
+expired window counts as absent whether or not it has been swept, so no answer changes.
+Why: `sign-in-day:<username>` is the first key that lives 24 hours and is chosen by the visitor.
+With the map held above the mark by such keys, every `allow()` read all of it (3.3 ms per call at
+60,000 keys in review, three calls per wrong sign-in).
+
+**[2026-11-27] Accepted as they are**
+What: Five behaviours that were looked at in review and left.
+
+- A known username can be kept locked by five wrong tries every ten minutes (thirty a day), and
+  an empty or over-long password is a wrong try that costs the guesser nothing. A redeemed reset
+  link gets the person in on that browser; their other devices stay refused until the window
+  ends, because nothing clears a count.
+- A signed-in member can keep the hashing gate busy with their own correct password (sign-in, or
+  `changePassword`, two hashes each): right tries are never counted. Everyone else then gets
+  "busy" while it lasts.
+- Turkish dotted and dotless i give different usernames: `İstanbul` is stored as `i` + U+0307 +
+  `stanbul`, which is not `istanbul`, and `ISIK` is not `ısık`. Lower-casing here follows no
+  locale. The sign-in field's `autocapitalize="none"` (issue #33) makes it unlikely to matter.
+- Eight spaces are a valid password: a password is never trimmed and has no composition rules.
+- After a future change of cost, an account whose hash is still at the old cost answers a wrong
+  password faster than a username nobody has (which is hashed at the current cost), until its
+  owner has signed in once and the hash is replaced. Whoever raises N should know that sign-in
+  tells such accounts from nobody for that while.
+  Why: The first two are the price of limits that cannot be reset by a guesser and of not limiting
+  people who know their password; the lockout's way out is a reset link. The others follow from
+  rules the owner chose (no locale, no composition rules) or cannot arise while every hash has one
+  cost.
+
 **[2026-11-27] The owner is whoever joined first; reset links are the only recovery**
 What: `users.is_admin`, set once by the migration for the earliest person and at join for the
 first account of a fresh install. `createPasswordReset` and `listPeopleForAdmin` read it from the
@@ -138,7 +185,9 @@ Changing a password does the same for every session but the one asking.
 Why: No email, by design, so somebody has to hand the link over. For the owner there is
 `scripts/reset-link.mjs`: a shell on the box already owns the database, so it is no new secret.
 It runs where only `build/` exists, so it repeats how a token and its row are made;
-`reset-link-script.spec.ts` redeems its link through the app to keep the two from drifting.
+`reset-link-script.spec.ts` redeems its link through the app to keep the two from drifting. It
+prints names with control and format characters replaced by `?` (a display name may hold
+anything), and of a database failure only SQLite's code.
 
 **[2026-11-27] Nothing secret in an error: query builder only in the accounts module**
 What: `src/lib/server/accounts/` never logs and never builds a query with raw `sql` holding a
