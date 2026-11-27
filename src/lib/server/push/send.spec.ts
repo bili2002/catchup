@@ -1,15 +1,20 @@
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import type { PushPayload } from '#lib/push/payload.ts';
 import { insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb, type Db } from '#lib/server/db/open.ts';
 import { pushSubscriptions, type PushSubscription } from '#lib/server/db/schema.ts';
 import { fakeSender, insertSubscription, refusal } from '#lib/server/push/fixtures.ts';
-import { testMessage } from '#lib/server/push/messages.ts';
 import { deliver } from '#lib/server/push/send.ts';
 
 const NOW = Date.UTC(2026, 10, 27, 12, 0);
 const OPTIONS = { label: 'test', ttlSeconds: 60 };
-const MESSAGE = testMessage('UTC', NOW);
+const MESSAGE: PushPayload = {
+	title: 'Ana is free 18:00–19:00',
+	body: 'Tap to claim it.',
+	tag: 'slot-abc',
+	url: '/slots/abc'
+};
 
 describe('deliver', () => {
 	let db: Db;

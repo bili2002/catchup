@@ -62,14 +62,15 @@ A device can turn notifications on, and slot changes are pushed to the people wh
 
 **What to check on a real phone after a deploy** (none of it could be checked while building):
 
-1. Android: Settings → Notifications → Turn on → allow → "Send a test notification". Expect
-   "accepted: 201", the notification, and "It arrived and was shown on this device." A refusal
-   that names a host "not on Catchup's list" means that browser's push service must be added to
-   `PUSH_SERVICE_HOSTS`.
+1. Android: Settings → Notifications → Turn on → allow. A refusal that names a host "not on
+   Catchup's list" means that browser's push service must be added to `PUSH_SERVICE_HOSTS`. Then
+   post a slot from another account that is a friend: expect the "«Name» is free" notification
+   on this phone and, back on the notifications screen, "Last delivered to this device" with
+   that time. (The test button is gone: see `31-remove-test-push.md`.)
 2. Tap the notification with the app closed and with it open: it should land on the page it names.
 3. Have a friend claim and then give back a slot: the second notification should replace the first
    and still make a sound.
-4. iPhone, from the Home Screen: the same test. In Safari, not installed: the screen should say
+4. iPhone, from the Home Screen: the same check. In Safari, not installed: the screen should say
    to install first and show no button.
 5. Post a slot, let one friend claim it, and look at another friend's phone: their "«Name» is
    free" notification is still there, and tapping it opens "Taken". That is how web push works

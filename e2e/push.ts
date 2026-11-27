@@ -2,13 +2,12 @@
 //
 // NOTHING IN A BROWSER TEST MAY EVER REACH A PUSH SERVICE. The server under test has real keys
 // and the real sender (see `playwright.config.ts`), and the made-up subscriptions below name a
-// real push service's host. Three rules keep every send from happening, in every test file:
+// real push service's host. Two rules keep every send from happening, in every test file:
 // - a person who has a subscription ON THE SERVER never has a friend or a slot (make them with
 //   `person()`; never `befriend` or `seedSlot` on them), so no slot change can be addressed to
 //   them;
 // - every subscription a test made is deleted when it ends: `test.afterEach(deleteSubscriptions)`
-//   in each file that uses `person()`, so a later test in the same run cannot inherit one;
-// - no test taps "Send a test notification".
+//   in each file that uses `person()`, so a later test in the same run cannot inherit one.
 // A test about people who do have friends and slots (the slot page's nudge) may only ever hold a
 // subscription in the browser (`fakePush` with `holds`), with the server's answer to it played by
 // the test (`page.route`), so that no row is made.

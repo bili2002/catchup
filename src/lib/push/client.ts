@@ -1,5 +1,5 @@
 // Notifications as the browser sees them: whether this device can have them, turning them on
-// and off, keeping the server's copy of the subscription fresh, and the test button's report.
+// and off, and keeping the server's copy of the subscription fresh.
 //
 // Everything here works on a `PushBrowser`, the few browser features push needs. The app uses
 // `thisBrowser()`; tests hand in their own, so every path runs without a phone.
@@ -14,13 +14,7 @@
 
 import { isInstalled } from '#lib/installed.ts';
 import { platformOf, type Platform } from '#lib/platform.ts';
-import {
-	isPushAck,
-	TEST_TAG,
-	type Delivery,
-	type PushAck,
-	type SubscriptionState
-} from '#lib/push/payload.ts';
+import type { SubscriptionState } from '#lib/push/payload.ts';
 import { dayLabel, formatTime } from '#lib/time.ts';
 
 /** Whether this browser can have notifications at all, and if not, why. */
@@ -94,8 +88,6 @@ export type PushBrowser = {
 	online(): boolean;
 	/** Null when the browser refuses storage (private windows do). */
 	storage(): Store | null;
-	/** Calls `listener` for each push the service worker reports. Returns the way to stop. */
-	onAck(listener: (ack: PushAck) => void): () => void;
 };
 
 /** How long to wait for the service worker before saying it did not start. */
@@ -152,13 +144,6 @@ function realBrowser(): PushBrowser {
 			} catch {
 				return null;
 			}
-		},
-		onAck: (listener) => {
-			const onMessage = (event: MessageEvent) => {
-				if (isPushAck(event.data)) listener(event.data);
-			};
-			navigator.serviceWorker.addEventListener('message', onMessage);
-			return () => navigator.serviceWorker.removeEventListener('message', onMessage);
 		}
 	};
 }
@@ -400,8 +385,7 @@ export async function turnOn(
  *
  * `chosenBy` is the id of the person who tapped "Turn off on this device". Their choice is
  * remembered on the device, so that slot pages stop offering them notifications (`couldTurnOn`).
- * Leave it out when the subscription is dropped for another reason (the push service called it
- * expired): nobody said no then.
+ * Leave it out when the subscription is dropped for another reason: nobody said no then.
  */
 export function turnOff(browser: PushBrowser, chosenBy?: string): Promise<Answer<null>> {
 	return inTurn(browser, async () => {
@@ -556,113 +540,6 @@ export async function couldTurnOn(browser: PushBrowser, userId: string): Promise
 		return (await (await browser.pushManager()).getSubscription()) === null;
 	} catch {
 		return false;
-	}
-}
-
-// --- The test button -----------------------------------------------------------------------
-
-/** What `/api/push/test` answers: how the push service took the message. */
-export type TestAnswer = Delivery & { lastSuccessAt?: number };
-
-/** What became of an accepted test on this device. */
-export type Arrival =
-	| { kind: 'waiting' }
-	| { kind: 'shown' }
-	| { kind: 'not-shown'; reason: string }
-	/** Nothing after `TEST_WAIT_MS`. */
-	| { kind: 'late' };
-
-/** How long the screen waits for an accepted test to arrive before saying it has not. */
-export const TEST_WAIT_MS = 15_000;
-
-export type TestReport = { text: string; failed: boolean };
-
-/**
- * The test's outcome in words. Whenever a push service was asked, its host and its answer are in
- * the text: this line is what the owner reads to find out where a notification got stuck.
- */
-export function testReport(
-	answer: Answer<TestAnswer>,
-	arrival: Arrival = { kind: 'waiting' }
-): TestReport {
-	if (!answer.ok) return { text: `The test wasn't sent: ${answer.message}.`, failed: true };
-	const sent = answer.value;
-	const service = `The push service (${sent.host})`;
-
-	if (sent.ok) {
-		const accepted = `${service} accepted it: ${sent.status}`;
-		switch (arrival.kind) {
-			case 'waiting':
-				return { text: `${accepted}. Waiting for it to arrive on this device…`, failed: false };
-			case 'shown':
-				return { text: `${accepted}. It arrived and was shown on this device.`, failed: false };
-			case 'not-shown':
-				return {
-					text: `${accepted}. It arrived, but this device refused to show it: ${arrival.reason}.`,
-					failed: true
-				};
-			case 'late':
-				return {
-					text:
-						`${accepted}, but nothing has arrived on this device after ` +
-						`${TEST_WAIT_MS / 1000} seconds. Check that notifications are allowed for Catchup ` +
-						"in this device's settings, and that Do Not Disturb and battery saver are off.",
-					failed: true
-				};
-		}
-	}
-
-	if (sent.status === null) {
-		return {
-			text: `Catchup's server couldn't reach the push service (${sent.host}): ${sent.reason}.`,
-			failed: true
-		};
-	}
-	const refused = `${service} refused it: ${sent.status}${sent.reason ? ` ${sent.reason}` : ''}.`;
-	if (sent.removed) {
-		return {
-			text: `${refused} This device's subscription had expired, so it was removed. Turn notifications on again.`,
-			failed: true
-		};
-	}
-	if (sent.status === 401 || sent.status === 403) {
-		return {
-			text: `${refused} If the server's keys were changed, turn notifications off and on again.`,
-			failed: true
-		};
-	}
-	return { text: refused, failed: true };
-}
-
-/**
- * Sends a test notification to this device and follows it all the way: `report` is called with
- * what the push service answered, and again when the service worker says the notification was
- * shown (or refused), or when nothing has arrived after `TEST_WAIT_MS`. Resolves with the
- * server's answer once the last report is made.
- */
-export async function runTest(
-	browser: PushBrowser,
-	endpoint: string,
-	report: (report: TestReport) => void
-): Promise<Answer<TestAnswer>> {
-	// Listening starts before the request: the notification can beat the server's answer back.
-	let arrived: (arrival: Arrival) => void = () => {};
-	const arrival = new Promise<Arrival>((resolve) => (arrived = resolve));
-	const stop = browser.onAck((ack) => {
-		if (ack.tag !== TEST_TAG) return;
-		arrived(ack.shown ? { kind: 'shown' } : { kind: 'not-shown', reason: ack.reason });
-	});
-	try {
-		const answer = await call<TestAnswer>(browser, 'test', { endpoint });
-		report(testReport(answer));
-		if (answer.ok && answer.value.ok) {
-			const timer = setTimeout(() => arrived({ kind: 'late' }), TEST_WAIT_MS);
-			report(testReport(answer, await arrival));
-			clearTimeout(timer);
-		}
-		return answer;
-	} finally {
-		stop();
 	}
 }
 
