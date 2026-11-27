@@ -1,27 +1,26 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { clearSessionCookie, createDeviceLink, revokeSession } from '#lib/server/auth/index.ts';
 import { getDb } from '#lib/server/db/index.ts';
-import { REACH_NOTE_MAX_LENGTH, updateProfile } from '#lib/server/users/index.ts';
+import { updateProfile } from '#lib/server/users/index.ts';
+import { ACCENT_COOKIE, ACCENT_COOKIE_MAX_AGE_S, findAccent } from '#lib/accent.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 const DEVICE_LINK_TTL_MS = 15 * 60 * 1000;
-const PROFILE_FIELDS = ['displayName', 'phone', 'reachNote'] as const;
+const PROFILE_FIELDS = ['displayName', 'phone'] as const;
 type ProfileField = (typeof PROFILE_FIELDS)[number];
 
 export const load: PageServerLoad = ({ locals }) => {
 	const me = locals.user;
 	if (!me) redirect(303, '/welcome');
-	return {
-		profile: { displayName: me.displayName, phone: me.phone ?? '', reachNote: me.reachNote ?? '' },
-		reachNoteMaxLength: REACH_NOTE_MAX_LENGTH
-	};
+	return { profile: { displayName: me.displayName, phone: me.phone ?? '' } };
 };
 
 export const actions: Actions = {
 	/**
-	 * Saves name, phone and note one at a time, so one refused field (a phone number without a
-	 * country code) never stops the others being saved. Refused fields come back as typed, each
-	 * with its reason. A field that was not posted at all is left as it is.
+	 * Saves the name and the phone number one at a time, so one refused field (a phone number
+	 * without a country code) never stops the other being saved. Refused fields come back as
+	 * typed, each with its reason. A field that was not posted at all is left as it is, and so is
+	 * anything else a post carries.
 	 */
 	profile: async ({ locals, request }) => {
 		if (!locals.user) redirect(303, '/welcome');
@@ -44,6 +43,24 @@ export const actions: Actions = {
 		}
 		if (Object.keys(errors).length > 0) return fail(400, { typed, errors });
 		return { saved: true };
+	},
+
+	/**
+	 * Picks the accent colour for this device. Field: `accent`, the id of one of the presets in
+	 * `#lib/accent.ts`; anything else is refused and changes nothing. The choice is a cookie, kept
+	 * for a year (HttpOnly, SameSite=Lax and Secure come from SvelteKit's defaults), which the
+	 * layout's load reads.
+	 *
+	 * The answer is a redirect back to the page: without scripts the browser then shows Settings
+	 * in the new colour at its own address, and a reload posts nothing again. With scripts the
+	 * page takes the redirect as its cue to reload its data where it stands (see `pickColour`).
+	 */
+	colour: async ({ locals, cookies, request }) => {
+		if (!locals.user) redirect(303, '/welcome');
+		const picked = findAccent((await request.formData()).get('accent'));
+		if (!picked) return fail(400, { colourError: 'Pick one of the colours on offer' });
+		cookies.set(ACCENT_COOKIE, picked.id, { path: '/', maxAge: ACCENT_COOKIE_MAX_AGE_S });
+		redirect(303, '/settings');
 	},
 
 	/** Makes a one-time link that signs another phone or browser in as me. */

@@ -14,10 +14,19 @@
 	--color-text: #1d1c1a;
 	--color-muted: #66635d;
 	--color-border: #e2dfd8;
-	--color-accent: #2c6e5c;
-	--color-accent-soft: #e3efea;
-	--color-on-accent: #ffffff;
 	--color-danger: #b3261e;
+
+	/*
+	 * The accent, for light and for dark: the colour of buttons, links and focus rings. These are
+	 * the default preset's values (`accent.spec.ts` holds the two together). The layout's wrapper
+	 * sets the six again, to the preset picked for this device: see the rule after this one.
+	 */
+	--accent-light: #2c6e5c;
+	--accent-soft-light: #e3efea;
+	--on-accent-light: #ffffff;
+	--accent-dark: #74d1b5;
+	--accent-soft-dark: #1d3029;
+	--on-accent-dark: #0b2a21;
 
 	/* Spacing */
 	--space-1: 0.25rem;
@@ -44,6 +53,19 @@
 	--shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 6px 20px rgb(0 0 0 / 0.08);
 }
 
+/*
+ * The three properties everything accent-coloured uses, worked out from the six above. Once for
+ * the document, and once more on the layout's wrapper (`.app`, around every page), whose `style`
+ * carries the six values of the colour picked in Settings → Colour (see `#lib/accent.ts`): a
+ * property that reads another is settled where it is declared, so it is declared again there.
+ */
+:root,
+.app {
+	--color-accent: var(--accent-light);
+	--color-accent-soft: var(--accent-soft-light);
+	--color-on-accent: var(--on-accent-light);
+}
+
 @media (prefers-color-scheme: dark) {
 	:root {
 		--color-bg: #131312;
@@ -51,11 +73,15 @@
 		--color-text: #f0eee9;
 		--color-muted: #a5a198;
 		--color-border: #34322e;
-		--color-accent: #74d1b5;
-		--color-accent-soft: #1d3029;
-		--color-on-accent: #0b2a21;
 		--color-danger: #f2b8b5;
 		--shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 6px 20px rgb(0 0 0 / 0.5);
+	}
+
+	:root,
+	.app {
+		--color-accent: var(--accent-dark);
+		--color-accent-soft: var(--accent-soft-dark);
+		--color-on-accent: var(--on-accent-dark);
 	}
 }
 
@@ -121,6 +147,32 @@ textarea {
 	background: var(--color-surface);
 	/* 16 px or more, or iOS zooms the page when the field is focused */
 	font-size: var(--text-md);
+}
+
+/*
+ * The browser's own arrow hugs the border, so every select draws its own: a small triangle, the
+ * same distance in from the right edge as the text is from the left.
+ */
+select {
+	padding-right: calc(2 * var(--space-3) + 0.75rem);
+	background-image:
+		linear-gradient(45deg, transparent 50%, var(--color-muted) 50%),
+		linear-gradient(135deg, var(--color-muted) 50%, transparent 50%);
+	background-position:
+		right calc(var(--space-3) + 0.375rem) center,
+		right var(--space-3) center;
+	background-size: 0.375rem 0.375rem;
+	background-repeat: no-repeat;
+	appearance: none;
+}
+
+/* Forced colours drop background images, and the drawn arrow with them: the browser's own is back. */
+@media (forced-colors: active) {
+	select {
+		padding-right: var(--space-3);
+		background-image: none;
+		appearance: auto;
+	}
 }
 
 /* ---- Shared classes ---------------------------------------------------- */

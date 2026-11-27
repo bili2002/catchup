@@ -271,7 +271,7 @@ test('a signed-out visitor opens a shared link, joins, lands on the slot and cla
 	// On the slot, ready to claim; the token is no longer in the address.
 	await expect(page).toHaveURL(`/slots/${slot.id}`);
 	await expect(title(page)).toHaveText(`Ana is free ${when(slot)}`);
-	await expect(page.getByText(`“${NOTE}”`)).toBeVisible();
+	await expect(page.getByText(NOTE, { exact: true })).toBeVisible();
 	const [mira] = listFriends(seedDb(), ana.id);
 	expect(mira.displayName).toBe('Mira');
 
@@ -591,15 +591,10 @@ test.describe('the owner shares an open slot', () => {
 
 		const link = `${baseURL}/slots/${slot.id}?via=${ana.inviteToken}`;
 		const share = page.getByRole('button', { name: 'Share' });
-		await expect(page.getByText('Anyone who opens this link can connect with you.')).toBeVisible();
-		// A screen reader hears that line as what the share group is about.
-		const group = page.getByRole('group', { name: 'Share this slot' });
-		await expect(group).toHaveAccessibleDescription(
-			'Anyone who opens this link can connect with you.'
-		);
-		await expect(group.getByRole('button', { name: 'Share' })).toBeVisible();
-		// The link is printed too, to copy by hand.
-		await expect(group.getByText(link, { exact: true })).toBeVisible();
+		// The button is all there is: the link is not printed, and no line explains it.
+		await expect(share).toBeVisible();
+		await expect(page.getByText(ana.inviteToken)).toHaveCount(0);
+		await expect(page.getByText('Anyone who opens this link')).toHaveCount(0);
 		await expect(share).not.toHaveClass(/btn-primary/);
 
 		await share.click();
@@ -668,23 +663,6 @@ test.describe('the owner shares an open slot', () => {
 
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
 	test.use({ javaScriptEnabled: false });
-
-	test('the owner’s page has the link in plain sight, where the Share button cannot work', async ({
-		page,
-		context,
-		baseURL
-	}) => {
-		const ana = seedUser({ displayName: 'Ana' });
-		const slot = seedOpenSlot(ana);
-		await signIn(context, ana);
-
-		await page.goto(`/slots/${slot.id}?posted=1`);
-
-		await expect(title(page)).toHaveText(`You're free ${when(slot)}`);
-		await expect(
-			page.getByText(`${baseURL}/slots/${slot.id}?via=${ana.inviteToken}`, { exact: true })
-		).toBeVisible();
-	});
 
 	test('"Connect and view" posts the form and comes back to the slot', async ({
 		page,

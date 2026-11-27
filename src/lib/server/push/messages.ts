@@ -51,7 +51,7 @@ export function claimedMessage(
 	return forSlot(
 		slot,
 		`${slot.claimerName} will call you ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
-		`Tap to see how to reach ${slot.claimerName}.`
+		'Tap to open it.'
 	);
 }
 

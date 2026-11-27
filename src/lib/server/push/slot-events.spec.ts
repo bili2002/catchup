@@ -233,7 +233,7 @@ describe('announceClaimed', () => {
 				endpoint: anas.endpoint,
 				payload: {
 					title: 'Bob will call you 18:00–19:00',
-					body: 'Tap to see how to reach Bob.',
+					body: 'Tap to open it.',
 					tag: `slot-${slot.id}`,
 					url: `/slots/${slot.id}`
 				},

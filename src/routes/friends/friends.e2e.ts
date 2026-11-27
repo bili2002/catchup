@@ -5,6 +5,8 @@ import { areFriends } from '#lib/server/friends/index.ts';
 import { hydrated } from '../../../e2e/hydration.ts';
 import { befriend, seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
 
+const NEW_LINK = 'You have a new link. The old one has stopped working.';
+
 test('with no friends yet, the page explains and offers the invite link', async ({
 	page,
 	context
@@ -16,8 +18,13 @@ test('with no friends yet, the page explains and offers the invite link', async 
 	await expect(page.getByRole('heading', { name: 'Friends', level: 1 })).toBeVisible();
 	await expect(page.getByText('Only your friends see the times you post')).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Share your invite link' })).toBeVisible();
-	await expect(page.getByText(`/join/${ana.inviteToken}`)).toBeVisible();
-	await expect(page.getByText('Anyone who opens this link can connect with you.')).toBeVisible();
+	// Under "Your invite link" there is the Share button and the way to get a new link. The link
+	// itself is not printed, and no line explains it.
+	const invite = page.getByRole('region', { name: 'Your invite link' });
+	await expect(invite.getByRole('button', { name: 'Share', exact: true })).toBeVisible();
+	await expect(invite.getByText('Get a new link', { exact: true })).toBeVisible();
+	await expect(page.getByText(ana.inviteToken)).toHaveCount(0);
+	await expect(page.getByText('Anyone who opens this link')).toHaveCount(0);
 });
 
 test('friends are listed by name and one can be removed after a confirm', async ({
@@ -105,9 +112,15 @@ test('where sharing and copying are unavailable, the link is shown to copy by ha
 	await expect(page.getByRole('status').filter({ hasText: 'copy it by hand' })).toHaveCount(1);
 });
 
-test('getting a new link shows it and stops the old one working', async ({ page, context }) => {
+test('getting a new link says so, the Share button sends the new one, and the old one stops working', async ({
+	page,
+	context
+}) => {
 	const ana = seedUser({ displayName: 'Ana' });
 	await signIn(context, ana);
+	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+	// No share sheet, as on a desktop browser: the clipboard is next in line.
+	await page.addInitScript(() => Object.defineProperty(navigator, 'share', { value: undefined }));
 	await page.goto('/friends');
 	await hydrated(page);
 
@@ -119,11 +132,19 @@ test('getting a new link shows it and stops the old one working', async ({ page,
 
 	await page.getByRole('button', { name: 'Yes, get a new link' }).click();
 
-	await expect(page.getByRole('status').filter({ hasText: 'This is your new link' })).toBeVisible();
+	await expect(page.getByRole('status').filter({ hasText: NEW_LINK })).toBeVisible();
 	const fresh = seedDb().select().from(users).where(eq(users.id, ana.id)).get()!.inviteToken;
 	expect(fresh).not.toBe(ana.inviteToken);
-	await expect(page.getByText(`/join/${fresh}`)).toBeVisible();
-	await expect(page.getByText(`/join/${ana.inviteToken}`)).toHaveCount(0);
+	// Neither link is printed. What the button sends is the new one.
+	await expect(page.getByText(fresh)).toHaveCount(0);
+	await expect(page.getByText(ana.inviteToken)).toHaveCount(0);
+	await page.getByRole('button', { name: 'Share', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
+	expect(
+		(await page.evaluate(() => navigator.clipboard.readText())).endsWith(
+			`http://localhost:4173/join/${fresh}`
+		)
+	).toBe(true);
 
 	await page.goto(`/join/${ana.inviteToken}`);
 	await expect(page.getByText('This invite link is no longer valid')).toBeVisible();
@@ -134,7 +155,7 @@ test('getting a new link shows it and stops the old one working', async ({ page,
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
 	test.use({ javaScriptEnabled: false });
 
-	test('getting a new link shows the new one, not the one just replaced', async ({
+	test('getting a new link says so, and the page holds the new one, not the one just replaced', async ({
 		page,
 		context
 	}) => {
@@ -145,15 +166,14 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await page.getByText('Get a new link', { exact: true }).click();
 		await page.getByRole('button', { name: 'Yes, get a new link' }).click();
 
-		await expect(
-			page.getByRole('status').filter({ hasText: 'This is your new link' })
-		).toBeVisible();
+		await expect(page.getByRole('status').filter({ hasText: NEW_LINK })).toBeVisible();
 		const fresh = seedDb().select().from(users).where(eq(users.id, ana.id)).get()!.inviteToken;
 		expect(fresh).not.toBe(ana.inviteToken);
-		await expect(page.getByText(`/join/${fresh}`)).toBeVisible();
-		await expect(page.getByText(`/join/${ana.inviteToken}`)).toHaveCount(0);
-		// What the share button will send once the scripts do start is in the page's data too.
-		expect(await page.content()).not.toContain(ana.inviteToken);
+		// What the Share button will send once the scripts do start is in the page's data: the
+		// new link, and nothing of the old one.
+		const source = await page.content();
+		expect(source).toContain(`/join/${fresh}`);
+		expect(source).not.toContain(ana.inviteToken);
 	});
 
 	test('removing a friend takes them off the list', async ({ page, context }) => {

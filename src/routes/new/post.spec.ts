@@ -5,16 +5,8 @@ import { createTestDb, type Db } from '#lib/server/db/open.ts';
 import { slots, type Slot, type User } from '#lib/server/db/schema.ts';
 import { addFriendship } from '#lib/server/friends/index.ts';
 import { claimSlot, createSlot } from '#lib/server/slots/index.ts';
-import { updateProfile } from '#lib/server/users/index.ts';
 import { customWindow } from '#lib/presets.ts';
-import {
-	CONTACT_FIELD_FOR,
-	FIELD_FOR,
-	hasContact,
-	postSlot,
-	refusalText,
-	type PostOutcome
-} from './post.ts';
+import { FIELD_FOR, postSlot, refusalText, type PostOutcome } from './post.ts';
 
 const SOFIA = 'Europe/Sofia';
 const NEW_YORK = 'America/New_York';
@@ -25,13 +17,16 @@ const NOW = Date.UTC(2026, 10, 26, 12, 0);
 /** 18:00–19:00 that day in Sofia. */
 const EVENING = { startsAt: NOW + 4 * HOUR, endsAt: NOW + 5 * HOUR };
 
-/** A database, Ana who can be reached, and a `postSlot` for her that records who was told. */
-function setUp(contact: { phone?: string; reachNote?: string } = { phone: '+15550100' }) {
+/**
+ * A database, Ana, and a `postSlot` for her that records who was told. Ana has given no phone
+ * number: nobody needs one to post.
+ */
+function setUp() {
 	const db = createTestDb();
-	const ana = insertUser(db, { displayName: 'Ana', ...contact }, NOW);
+	const ana = insertUser(db, { displayName: 'Ana' }, NOW);
 	const told: string[] = [];
 	const post = (input: Parameters<typeof postSlot>[2], owner: User = ana): PostOutcome =>
-		postSlot(db, owner, input, NOW, (slotId) => told.push(slotId));
+		postSlot(db, owner.id, input, NOW, (slotId) => told.push(slotId));
 	return { db, ana, told, post };
 }
 
@@ -55,21 +50,12 @@ describe('postSlot', () => {
 		expect(told).toEqual([slot.id]);
 	});
 
-	it.each([{ phone: '+15550100' }, { reachNote: 'WhatsApp is best' }])(
-		'lets someone with %o post',
-		(contact) => {
-			const { post } = setUp(contact);
-			expect(post(EVENING).kind).toBe('posted');
-		}
-	);
+	it('lets someone with a phone number post just the same', () => {
+		const { db, told, post } = setUp();
+		const bob = insertUser(db, { displayName: 'Bob', phone: '+15550101' }, NOW);
 
-	it('refuses someone friends could not reach, and posts and tells nothing', () => {
-		const { db, ana, told, post } = setUp({});
-
-		expect(post(EVENING)).toEqual({ kind: 'needs-contact' });
-
-		expect(slotsOf(db, ana)).toEqual([]);
-		expect(told).toEqual([]);
+		expect(post(EVENING, bob).kind).toBe('posted');
+		expect(told).toHaveLength(1);
 	});
 
 	it('passes a refusal on and tells nobody', () => {
@@ -167,14 +153,6 @@ describe('postSlot', () => {
 	});
 });
 
-describe('hasContact', () => {
-	it('needs a phone number or a reach note', () => {
-		expect(hasContact({ phone: '+15550100', reachNote: null })).toBe(true);
-		expect(hasContact({ phone: null, reachNote: 'WhatsApp is best' })).toBe(true);
-		expect(hasContact({ phone: null, reachNote: null })).toBe(false);
-	});
-});
-
 describe('refusalText', () => {
 	/** The refusal `createSlot` gives Ana for `input`, with one evening slot already there. */
 	function refusal(input: Parameters<typeof createSlot>[2]) {
@@ -240,18 +218,5 @@ describe('where a refusal is shown', () => {
 			'length'
 		]);
 		expect(fieldFor({ ...later, note: 'x'.repeat(81) })).toEqual(['note_too_long', 'note']);
-	});
-
-	it('puts a contact refusal by the field that caused it', () => {
-		const { db, ana } = setUp({});
-		const fieldFor = (input: Parameters<typeof updateProfile>[2]) => {
-			const saved = updateProfile(db, ana.id, input);
-			if (saved.ok) throw new Error('expected a refusal');
-			return CONTACT_FIELD_FOR[saved.error.code];
-		};
-
-		expect(fieldFor({ phone: '555 0100' })).toBe('phone');
-		expect(fieldFor({ phone: 'call me' })).toBe('phone');
-		expect(fieldFor({ reachNote: 'x'.repeat(81) })).toBe('reachNote');
 	});
 });
