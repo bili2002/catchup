@@ -83,14 +83,35 @@ describe('listFriends', () => {
 		addFriendship(db, bob.id, niko.id, NOW + 2);
 
 		expect(listFriends(db, ana.id)).toEqual([
-			{ id: bob.id, displayName: 'bob', tz: null, since: NOW + 1 },
-			{ id: mira.id, displayName: 'Mira', tz: null, since: NOW }
+			{ id: bob.id, displayName: 'bob', username: null, tz: null, since: NOW + 1 },
+			{ id: mira.id, displayName: 'Mira', username: null, tz: null, since: NOW }
 		]);
 		expect(listFriends(db, mira.id)).toEqual([
-			{ id: ana.id, displayName: 'Ana', tz: 'Europe/Sofia', since: NOW }
+			{ id: ana.id, displayName: 'Ana', username: null, tz: 'Europe/Sofia', since: NOW }
 		]);
 		expect(listFriends(db, niko.id).map((friend) => friend.displayName)).toEqual(['bob']);
 		expect(listFriends(db, insertUser(db, { displayName: 'Teo' }, NOW).id)).toEqual([]);
+	});
+});
+
+describe('listFriends usernames', () => {
+	it("carries each friend's username, null for one who has none, and nobody else's", () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana', username: 'ana.m' }, NOW);
+		const bob = insertUser(db, { displayName: 'Bob', username: 'bob.b' }, NOW);
+		const mira = insertUser(db, { displayName: 'Mira' }, NOW);
+		insertUser(db, { displayName: 'Niko', username: 'niko.n' }, NOW);
+		addFriendship(db, ana.id, bob.id, NOW);
+		addFriendship(db, ana.id, mira.id, NOW);
+
+		// A friend may see it, to tell you yours when you forget. A stranger's is not listed.
+		expect(
+			listFriends(db, ana.id).map(({ displayName, username }) => [displayName, username])
+		).toEqual([
+			['Bob', 'bob.b'],
+			['Mira', null]
+		]);
+		expect(JSON.stringify(listFriends(db, ana.id))).not.toContain('niko.n');
 	});
 });
 

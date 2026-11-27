@@ -10,7 +10,13 @@ import {
 import { cleanUp } from '#lib/server/db/cleanup.ts';
 import { insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb } from '#lib/server/db/open.ts';
-import { deviceLinks, pushSubscriptions, sessions, slots } from '#lib/server/db/schema.ts';
+import {
+	deviceLinks,
+	passwordResets,
+	pushSubscriptions,
+	sessions,
+	slots
+} from '#lib/server/db/schema.ts';
 import { newId } from '#lib/server/ids.ts';
 
 const NOW = Date.UTC(2026, 10, 26, 12, 0);
@@ -69,6 +75,40 @@ describe('cleanUp', () => {
 		expect(cleanUp(db, NOW + DAY).deviceLinks).toBe(0);
 		expect(cleanUp(db, NOW + DAY + HOUR + 1).deviceLinks).toBe(2);
 		expect(db.select().from(deviceLinks).all()).toHaveLength(1);
+	});
+
+	it('deletes password reset links a day after they expired or were used', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const reset = (id: string, expiresAt: number, usedAt: number | null) =>
+			db
+				.insert(passwordResets)
+				.values({
+					id,
+					userId: ana.id,
+					tokenHash: `hash of ${id}`,
+					createdAt: NOW,
+					expiresAt,
+					usedAt
+				})
+				.run();
+		reset('expired', NOW + HOUR, null);
+		reset('used', NOW + DAY, NOW + HOUR);
+		reset('unused', NOW + 3 * DAY, null);
+		const left = () =>
+			db
+				.select({ id: passwordResets.id })
+				.from(passwordResets)
+				.all()
+				.map((row) => row.id)
+				.sort();
+
+		// Exactly a day after the earliest expiry or use: nothing yet.
+		expect(cleanUp(db, NOW + HOUR + DAY).passwordResets).toBe(0);
+		expect(cleanUp(db, NOW + HOUR + DAY + 1).passwordResets).toBe(2);
+		expect(left()).toEqual(['unused']);
+		expect(cleanUp(db, NOW + 4 * DAY + 1).passwordResets).toBe(1);
+		expect(left()).toEqual([]);
 	});
 
 	it('deletes sessions 30 days after they were revoked, never live ones', () => {

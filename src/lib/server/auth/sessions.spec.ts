@@ -7,6 +7,7 @@ import {
 import {
 	createSession,
 	getUserBySessionToken,
+	revokeAllSessions,
 	revokeSession,
 	SESSION_TOUCH_INTERVAL_MS,
 	touchSession
@@ -151,5 +152,102 @@ describe('sessions', () => {
 		const { id } = getUserBySessionToken(db, createSession(db, ana.id, NOW))!.session;
 		revokeSession(db, id, NOW);
 		expect(touchSession(db, id, NOW + 2 * SESSION_TOUCH_INTERVAL_MS)).toBe(false);
+	});
+});
+
+describe('revokeAllSessions', () => {
+	const day = 24 * 60 * 60 * 1000;
+
+	it('signs a person out everywhere, and nobody else', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		const anas = [createSession(db, ana.id, NOW), createSession(db, ana.id, NOW)];
+		const bobs = createSession(db, bob.id, NOW);
+
+		expect(revokeAllSessions(db, ana.id, NOW + 5)).toBe(2);
+
+		expect(anas.map((token) => getUserBySessionToken(db, token))).toEqual([null, null]);
+		expect(getUserBySessionToken(db, bobs)?.user.id).toBe(bob.id);
+		const rows = db.select().from(sessions).all();
+		expect(rows.filter((row) => row.userId === ana.id).map((row) => row.revokedAt)).toEqual([
+			NOW + 5,
+			NOW + 5
+		]);
+	});
+
+	it('keeps the one session named, with its notifications and its install code', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const here = createSession(db, ana.id, NOW);
+		const phone = createSession(db, ana.id, NOW);
+		const hereId = getUserBySessionToken(db, here)!.session.id;
+		const phoneId = getUserBySessionToken(db, phone)!.session.id;
+		subscribe(db, ana.id, hereId);
+		subscribe(db, ana.id, phoneId);
+		const fromHere = createDeviceLink(db, ana.id, { ttlMs: day, sessionId: hereId }, NOW);
+		const fromPhone = createDeviceLink(db, ana.id, { ttlMs: day, sessionId: phoneId }, NOW);
+		const usedFromPhone = createDeviceLink(db, ana.id, { ttlMs: day, sessionId: phoneId }, NOW);
+		redeemDeviceLink(db, usedFromPhone, NOW);
+		const fromSettings = createDeviceLink(db, ana.id, { ttlMs: day }, NOW);
+
+		expect(revokeAllSessions(db, ana.id, NOW + 1, { except: hereId })).toBe(1);
+
+		expect(getUserBySessionToken(db, here)?.session.id).toBe(hereId);
+		expect(getUserBySessionToken(db, phone)).toBeNull();
+		// As `revokeSession` does for one: the ended session's subscriptions and unused links go.
+		const left = db.select().from(pushSubscriptions).all();
+		expect(left.map((row) => row.sessionId)).toEqual([hereId]);
+		expect(peekDeviceLink(db, fromPhone, NOW + 2)).toBeNull();
+		expect(peekDeviceLink(db, fromHere, NOW + 2)).toBe('Ana');
+		// A link no session made is not this function's to delete.
+		expect(peekDeviceLink(db, fromSettings, NOW + 2)).toBe('Ana');
+		expect(db.select().from(deviceLinks).all()).toHaveLength(3);
+	});
+
+	it('keeps the first time for a session that was revoked already, and counts only what it ended', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const gone = getUserBySessionToken(db, createSession(db, ana.id, NOW))!.session;
+		createSession(db, ana.id, NOW);
+		revokeSession(db, gone.id, NOW + 1);
+
+		expect(revokeAllSessions(db, ana.id, NOW + 9)).toBe(1);
+		expect(revokeAllSessions(db, ana.id, NOW + 10)).toBe(0);
+		expect(revokeAllSessions(db, 'nobody', NOW + 10)).toBe(0);
+
+		const rows = db.select().from(sessions).all();
+		expect(rows.find((row) => row.id === gone.id)?.revokedAt).toBe(NOW + 1);
+	});
+
+	it('treats "keep no session" and a session of somebody else as nothing to keep', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		const bobs = createSession(db, bob.id, NOW);
+		const bobsId = getUserBySessionToken(db, bobs)!.session.id;
+		createSession(db, ana.id, NOW);
+		createSession(db, ana.id, NOW);
+
+		expect(revokeAllSessions(db, ana.id, NOW, { except: bobsId })).toBe(2);
+		createSession(db, ana.id, NOW);
+		expect(revokeAllSessions(db, ana.id, NOW, { except: null })).toBe(1);
+
+		expect(getUserBySessionToken(db, bobs)?.user.id).toBe(bob.id);
+	});
+
+	it('is undone with the transaction it was called in', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const token = createSession(db, ana.id, NOW);
+
+		expect(() =>
+			db.transaction((tx) => {
+				revokeAllSessions(tx, ana.id, NOW);
+				throw new Error('the rest of it failed');
+			})
+		).toThrow('the rest of it failed');
+
+		expect(getUserBySessionToken(db, token)?.user.id).toBe(ana.id);
 	});
 });
