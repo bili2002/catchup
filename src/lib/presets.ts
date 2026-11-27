@@ -168,6 +168,28 @@ export function dayOptions(now: number, tz: string): DayOption[] {
 	return days;
 }
 
+/**
+ * The day the custom row shows: the first of `wanted` that is one of `days`, else the first day
+ * on offer. `wanted` is in order of say: what the person picked on this screen, then what a
+ * refused post sent back, then what the address asked for (`/new?day=2026-11-28`). A value that
+ * is not on offer (a past date, a date too far ahead, anything else) is passed over.
+ */
+export function chosenDay(
+	days: readonly DayOption[],
+	wanted: readonly (string | null | undefined)[]
+): DayOption {
+	for (const value of wanted) {
+		const day = days.find((option) => option.value === value);
+		if (day) return day;
+	}
+	return days[0];
+}
+
+/** `value` if it is a day the custom row offers at `now` in the zone, else `null`. */
+export function offeredDay(value: string | null, now: number, tz: string): string | null {
+	return dayOptions(now, tz).some((option) => option.value === value) ? value : null;
+}
+
 /** Start times as "HH:MM", every 15 minutes from `fromMinute` after midnight up to 23:45. */
 export function startOptions(fromMinute = 0): string[] {
 	const options: string[] = [];

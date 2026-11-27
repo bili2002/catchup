@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+	chosenDay,
 	customWindow,
 	dayOptions,
 	nextStart,
 	nowWindow,
+	offeredDay,
 	presets,
 	presetWindow,
 	startOptions,
@@ -234,6 +236,50 @@ describe('dayOptions', () => {
 			'Wednesday 2027-03-31',
 			'Thursday 2027-04-01'
 		]);
+	});
+});
+
+describe('chosenDay and offeredDay', () => {
+	const noon = sofia(12, 0);
+	const days = dayOptions(noon, SOFIA);
+	const picked = (...wanted: (string | null | undefined)[]) => chosenDay(days, wanted).value;
+
+	it('takes what the person picked before what a refused post sent back, and that before the address', () => {
+		expect(picked('2026-11-30', '2026-11-29', '2026-11-28')).toBe('2026-11-30');
+		expect(picked(undefined, '2026-11-29', '2026-11-28')).toBe('2026-11-29');
+		expect(picked(undefined, undefined, '2026-11-28')).toBe('2026-11-28');
+	});
+
+	it('falls back to the first day on offer', () => {
+		expect(picked()).toBe('2026-11-26');
+		expect(picked(undefined, undefined, null)).toBe('2026-11-26');
+	});
+
+	it('passes over a value that is not on offer and takes the next', () => {
+		// Yesterday, the eighth day, a date that does not exist, and not a date at all.
+		for (const refused of ['2026-11-25', '2026-12-03', '2026-11-31', 'tomorrow', '']) {
+			expect(picked(refused, undefined, '2026-11-28')).toBe('2026-11-28');
+			expect(picked(undefined, undefined, refused)).toBe('2026-11-26');
+		}
+	});
+
+	it('gives today up once the list no longer has it', () => {
+		expect(chosenDay(dayOptions(LATE, SOFIA), ['2026-11-26', undefined, '2026-11-28']).value).toBe(
+			'2026-11-28'
+		);
+		expect(chosenDay(dayOptions(LATE, SOFIA), ['2026-11-26']).value).toBe('2026-11-27');
+	});
+
+	it('offeredDay keeps a day on offer in the zone and refuses the rest', () => {
+		expect(offeredDay('2026-11-26', noon, SOFIA)).toBe('2026-11-26');
+		expect(offeredDay('2026-12-02', noon, SOFIA)).toBe('2026-12-02');
+		expect(offeredDay('2026-12-03', noon, SOFIA)).toBeNull();
+		expect(offeredDay('2026-11-25', noon, SOFIA)).toBeNull();
+		expect(offeredDay('<script>', noon, SOFIA)).toBeNull();
+		expect(offeredDay(null, noon, SOFIA)).toBeNull();
+		// 23:50 in Sofia: today has no start time left there, and is still on offer in New York.
+		expect(offeredDay('2026-11-26', LATE, SOFIA)).toBeNull();
+		expect(offeredDay('2026-11-26', LATE, NEW_YORK)).toBe('2026-11-26');
 	});
 });
 

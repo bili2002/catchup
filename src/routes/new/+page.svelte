@@ -5,6 +5,7 @@
 	import { resolve } from '$app/paths';
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 	import {
+		chosenDay,
 		dayOptions,
 		DEFAULT_LENGTH_MINUTES,
 		LENGTHS,
@@ -58,6 +59,8 @@
 		for (const name of ['contact', 'custom']) {
 			const fields = document.querySelector<HTMLFormElement>(`form[action="?/${name}"]`);
 			for (const [field, value] of fields ? new FormData(fields) : []) {
+				// The contact step's `day` is its hidden field: carried along, not entered.
+				if (name === 'contact' && field === 'day') continue;
 				if (typeof value === 'string') early[field] = value;
 			}
 		}
@@ -80,10 +83,11 @@
 
 	const days = $derived(dayOptions(now, data.tz));
 	const custom = $derived(form?.custom);
-	const day = $derived.by(() => {
-		const wanted = entered.day ?? custom?.values.day;
-		return days.find((option) => option.value === wanted) ?? days[0];
-	});
+	// The day the address asked for. The answer to a post is a page at the action's address, with
+	// or without scripts, and the day is not in that one: so the contact step, which leads on to
+	// the custom row, carries the day in a hidden field and its action hands it back.
+	const askedDay = $derived(form?.day ?? data.day);
+	const day = $derived(chosenDay(days, [entered.day, custom?.values.day, askedDay]));
 	// Past times today are left out once scripts run. Before that the list cannot follow the day
 	// field, so it holds the whole day and the server refuses a time that has passed.
 	const starts = $derived(startOptions(scripted ? day.firstStart : 0));
@@ -181,6 +185,7 @@
 			bind:this={forms.contact}
 			use:enhance={inPlace('contact', 'nothing was saved')}
 		>
+			{#if askedDay}<input type="hidden" name="day" value={askedDay} />{/if}
 			<div class="field">
 				<label for="phone">Phone number</label>
 				<input
