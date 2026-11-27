@@ -33,6 +33,19 @@ function title(page: Page) {
 	return page.getByRole('heading', { level: 1 });
 }
 
+/**
+ * Opens `path` with the page's clock stopped from before it loads: time on the page moves only
+ * when the test calls `page.clock.fastForward`. So the page never refreshes by itself while the
+ * test is busy, however slow the machine, and its 15-second timer starts at exactly zero.
+ */
+async function openWithClockStopped(page: Page, path: string): Promise<void> {
+	const start = new Date();
+	await page.clock.install({ time: start });
+	await page.clock.pauseAt(start);
+	await page.goto(path);
+	await hydrated(page);
+}
+
 /** A second person's browser, signed in and on `path`. Close its context when done. */
 async function openAs(browser: Browser, user: User, path: string): Promise<Page> {
 	const context = await browser.newContext({ timezoneId: 'UTC' });
@@ -140,8 +153,8 @@ test('the friend who taps a moment too late gets the kind message, not an error'
 	befriend(ana, niko);
 	const slot = seedSlot(ana);
 	await signIn(context, niko);
-	await page.goto(`/slots/${slot.id}`);
-	await hydrated(page);
+	// Stopped, so Niko's page cannot learn of Bob's claim by refreshing before Niko taps.
+	await openWithClockStopped(page, `/slots/${slot.id}`);
 	const bobPage = await openAs(browser, bob, `/slots/${slot.id}`);
 
 	// Both have the button in front of them. Bob is first.
@@ -387,9 +400,7 @@ test.describe('staying fresh', () => {
 		befriend(ana, bob);
 		const slot = seedSlot(ana);
 		await signIn(context, ana);
-		await page.clock.install();
-		await page.goto(`/slots/${slot.id}`);
-		await hydrated(page);
+		await openWithClockStopped(page, `/slots/${slot.id}`);
 		await expect(page.getByText('Open to your friends')).toBeVisible();
 		let loads = 0;
 		page.on('load', () => loads++);
@@ -398,11 +409,11 @@ test.describe('staying fresh', () => {
 
 		expect(claimSlot(seedDb(), slot.id, bob.id, Date.now()).ok).toBe(true);
 		// Not yet: the page asks every 15 seconds, not more often.
-		await page.clock.fastForward(14_000);
+		await page.clock.fastForward(14_999);
 		expect(requests).toEqual([]);
 		await expect(page.getByText('Open to your friends')).toBeVisible();
 
-		await page.clock.fastForward(1_000);
+		await page.clock.fastForward(1);
 
 		await expect(title(page)).toHaveText(`Bob will call you ${betweenAndDay(slot)}`);
 		await expect(page.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveAttribute(
@@ -421,10 +432,8 @@ test.describe('staying fresh', () => {
 		befriend(ana, bob);
 		const slot = seedSlot(ana);
 		await signIn(context, ana);
-		await page.clock.install();
 		const setVisible = await controlVisibility(page);
-		await page.goto(`/slots/${slot.id}`);
-		await hydrated(page);
+		await openWithClockStopped(page, `/slots/${slot.id}`);
 		await expect(page.getByText('Open to your friends')).toBeVisible();
 		const requests: string[] = [];
 		page.on('request', (request) => requests.push(new URL(request.url()).pathname));
@@ -441,15 +450,38 @@ test.describe('staying fresh', () => {
 		await expect(title(page)).toHaveText(`Bob will call you ${betweenAndDay(slot)}`);
 	});
 
+	test('coming back to the window brings the news at once, without waiting for the timer', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		const bob = seedUser({ displayName: 'Bob' });
+		befriend(ana, bob);
+		const slot = seedSlot(ana);
+		await signIn(context, ana);
+		await openWithClockStopped(page, `/slots/${slot.id}`);
+		await expect(page.getByText('Open to your friends')).toBeVisible();
+		const requests: string[] = [];
+		page.on('request', (request) => requests.push(new URL(request.url()).pathname));
+
+		expect(claimSlot(seedDb(), slot.id, bob.id, Date.now()).ok).toBe(true);
+		// What a browser fires when its window is clicked back into: often both, one refresh.
+		await page.evaluate(() => {
+			window.dispatchEvent(new Event('focus'));
+			window.dispatchEvent(new Event('pageshow'));
+		});
+
+		await expect(title(page)).toHaveText(`Bob will call you ${betweenAndDay(slot)}`);
+		expect(requests.filter((path) => path === '/health')).toHaveLength(1);
+	});
+
 	test('losing the connection leaves the call buttons on screen', async ({ page, context }) => {
 		const ana = seedUser({ displayName: 'Ana', phone: '+15550100' });
 		const bob = seedUser({ displayName: 'Bob' });
 		befriend(ana, bob);
 		const slot = seedSlot(ana, { claimedBy: bob.id });
 		await signIn(context, bob);
-		await page.clock.install();
-		await page.goto(`/slots/${slot.id}`);
-		await hydrated(page);
+		await openWithClockStopped(page, `/slots/${slot.id}`);
 		const whatsApp = page.getByRole('link', { name: 'WhatsApp', exact: true });
 		await expect(whatsApp).toBeVisible();
 		let loads = 0;
@@ -505,6 +537,114 @@ test('a claim tapped while offline says so and can be tapped again', async ({ pa
 
 	await expect(title(page)).toContainText("It's yours — call Ana");
 	expect(stored(slot)).toMatchObject({ status: 'claimed', claimedBy: bob.id });
+});
+
+test('a confirm tapped while offline keeps the call buttons, says so, and works when back', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana', phone: '+15550100' });
+	const bob = seedUser({ displayName: 'Bob' });
+	befriend(ana, bob);
+	const slot = seedSlot(ana, { claimedBy: bob.id });
+	await signIn(context, bob);
+	await page.goto(`/slots/${slot.id}`);
+	await hydrated(page);
+	const whatsApp = page.getByRole('link', { name: 'WhatsApp', exact: true });
+	const giveBack = page.getByRole('button', { name: 'Yes, give it back' });
+	await page.getByText("Can't make it", { exact: true }).click();
+
+	await context.setOffline(true);
+	await giveBack.click();
+
+	await expect(
+		page.getByRole('status').filter({
+			hasText: "You're offline, so nothing was changed. Tap again in a moment."
+		})
+	).toBeVisible();
+	// Still the same page: the way to start the call is not lost to an error page.
+	await expect(page).toHaveURL(`/slots/${slot.id}`);
+	await expect(whatsApp).toBeVisible();
+	await expect(giveBack).toBeEnabled();
+	expect(stored(slot)).toMatchObject({ status: 'claimed', claimedBy: bob.id });
+
+	await context.setOffline(false);
+	await giveBack.click();
+
+	await expect(page.getByRole('status').filter({ hasText: 'You gave it back.' })).toBeVisible();
+	expect(stored(slot)).toMatchObject({ status: 'open', claimedBy: null, releasedBy: bob.id });
+});
+
+test('a claim the server refuses before the action runs shows the server’s reason', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	const bob = seedUser({ displayName: 'Bob' });
+	befriend(ana, bob);
+	const slot = seedSlot(ana);
+	await signIn(context, bob);
+	await page.goto(`/slots/${slot.id}`);
+	await hydrated(page);
+	// What SvelteKit answers when the Origin header is not the site's own.
+	await page.route(
+		(url) => url.search.startsWith('?/claim'),
+		(route) =>
+			route.fulfill({
+				status: 403,
+				contentType: 'application/json',
+				body: JSON.stringify({ message: 'Cross-site POST form submissions are forbidden' })
+			})
+	);
+
+	await page.getByRole('button', { name: 'Claim this call' }).click();
+
+	await expect(
+		page.getByRole('status').filter({
+			hasText: "Cross-site POST form submissions are forbidden, so the call isn't yours yet."
+		})
+	).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Claim this call' })).toBeEnabled();
+	expect(stored(slot).status).toBe('open');
+});
+
+test('the confirm button is off while its post is under way, so a double tap is one post', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	const bob = seedUser({ displayName: 'Bob' });
+	befriend(ana, bob);
+	const slot = seedSlot(ana, { claimedBy: bob.id });
+	await signIn(context, bob);
+	await page.goto(`/slots/${slot.id}`);
+	await hydrated(page);
+	let posts = 0;
+	let letThrough: () => void = () => {};
+	const held = new Promise<void>((resolve) => (letThrough = resolve));
+	await page.route(
+		(url) => url.search.startsWith('?/release'),
+		async (route) => {
+			posts++;
+			await held;
+			await route.continue();
+		}
+	);
+	const giveBack = page.getByRole('button', { name: 'Yes, give it back' });
+	await page.getByText("Can't make it", { exact: true }).click();
+
+	await giveBack.click();
+	await expect(giveBack).toBeDisabled();
+	// The second tap of a double tap lands on a button that is off.
+	await giveBack.click({ force: true });
+	letThrough();
+
+	// With two posts the second would answer without the acknowledgement and win.
+	await expect(
+		page.getByRole('status').filter({ hasText: "You gave it back. Ana sees it's open again." })
+	).toBeVisible();
+	await expect(page).toHaveURL(`/slots/${slot.id}?released=1`);
+	expect(posts).toBe(1);
 });
 
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {

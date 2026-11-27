@@ -1,17 +1,19 @@
 <!--
 	@component
 	A friend's slot the viewer can take (`open`): who is free and when, and the one button this app
-	is for. The form posts `?/claim`, also before the page's scripts have loaded.
+	is for. The form posts `?/claim`, also before the page's scripts have loaded. With scripts, a
+	tap that never reached the server (no signal) keeps the page and says so under the button.
 -->
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 
 	type Props = { heading: string; note: string | null };
 
 	let { heading, note }: Props = $props();
 
 	let sending = $state(false);
-	/** Why the last tap changed nothing, when the request never got an answer. */
+	/** Why the last tap changed nothing, when the post never reached the claim action. */
 	let failure = $state('');
 </script>
 
@@ -22,21 +24,11 @@
 	<form
 		method="POST"
 		action="?/claim"
-		use:enhance={() => {
-			sending = true;
-			failure = '';
-			return async ({ result, update }) => {
-				// No status: the request got no answer at all, so nothing was claimed. Say so here,
-				// with the button still in reach, instead of replacing the page with an error.
-				if (result.type === 'error' && result.status === undefined) {
-					const cause = navigator.onLine ? "Catchup didn't answer" : "You're offline";
-					failure = `${cause}, so the call isn't yours yet. Tap again in a moment.`;
-				} else {
-					await update();
-				}
-				sending = false;
-			};
-		}}
+		use:enhance={enhanceInPlace({
+			onfailure: (message) => (failure = message),
+			onsending: (now) => (sending = now),
+			unchanged: "the call isn't yours yet"
+		})}
 	>
 		<button class="btn btn-primary btn-block claim" type="submit" disabled={sending}>
 			Claim this call

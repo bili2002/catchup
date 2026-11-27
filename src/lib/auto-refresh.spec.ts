@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { autoRefresh, type RefreshEnvironment } from './auto-refresh.ts';
+import {
+	autoRefresh,
+	isServerReachable,
+	onPageReturn,
+	type RefreshEnvironment
+} from './auto-refresh.ts';
 
 // The helper's own browser wiring (document, fetch, SvelteKit's router) is covered by the slot
 // page's browser tests. Here: when it refreshes and when it must not.
@@ -133,6 +138,58 @@ describe('autoRefresh', () => {
 		stop();
 	});
 
+	it('asks the server once while that question hangs, and carries on when it is answered', async () => {
+		const page = fakePage();
+		let answer: (reachable: boolean) => void = () => {};
+		page.isReachable.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+		const stop = autoRefresh(INTERVAL, page.env);
+
+		// Three turns of the timer and a return to the page, all while the first is unanswered.
+		await vi.advanceTimersByTimeAsync(3 * INTERVAL);
+		page.show(true);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(page.isReachable).toHaveBeenCalledTimes(1);
+		expect(page.refresh).not.toHaveBeenCalled();
+
+		// The real check gives up after 5 seconds and answers "no".
+		answer(false);
+		await vi.advanceTimersByTimeAsync(INTERVAL);
+		expect(page.isReachable).toHaveBeenCalledTimes(2);
+		expect(page.refresh).toHaveBeenCalledTimes(1);
+		stop();
+	});
+
+	it('makes one refresh of the several events that one return to the page fires', async () => {
+		const document = new EventTarget();
+		const window = new EventTarget();
+		const page = fakePage();
+		const stop = autoRefresh(INTERVAL, {
+			...page.env,
+			onVisibilityChange: (listener) => onPageReturn(listener, { document, window })
+		});
+
+		document.dispatchEvent(new Event('visibilitychange'));
+		window.dispatchEvent(new Event('focus'));
+		window.dispatchEvent(new Event('pageshow'));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(page.refresh).toHaveBeenCalledTimes(1);
+
+		// Each of them is enough by itself.
+		window.dispatchEvent(new Event('focus'));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(page.refresh).toHaveBeenCalledTimes(2);
+		window.dispatchEvent(new Event('pageshow'));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(page.refresh).toHaveBeenCalledTimes(3);
+
+		// A window that gets the focus while its page is not on screen refreshes nothing.
+		page.state.visible = false;
+		window.dispatchEvent(new Event('focus'));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(page.refresh).toHaveBeenCalledTimes(3);
+		stop();
+	});
+
 	it('keeps going after a refresh that failed, and says why in the console', async () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const page = fakePage();
@@ -163,5 +220,73 @@ describe('autoRefresh', () => {
 		expect(page.listening()).toBe(0);
 		expect(vi.getTimerCount()).toBe(0);
 		expect(page.refresh).not.toHaveBeenCalled();
+	});
+});
+
+describe('onPageReturn', () => {
+	it('listens for the page being shown, the window getting the focus and a return from the cache', () => {
+		const document = new EventTarget();
+		const window = new EventTarget();
+		const listener = vi.fn();
+
+		const stop = onPageReturn(listener, { document, window });
+		document.dispatchEvent(new Event('visibilitychange'));
+		window.dispatchEvent(new Event('focus'));
+		window.dispatchEvent(new Event('pageshow'));
+		expect(listener).toHaveBeenCalledTimes(3);
+
+		stop();
+		document.dispatchEvent(new Event('visibilitychange'));
+		window.dispatchEvent(new Event('focus'));
+		window.dispatchEvent(new Event('pageshow'));
+		expect(listener).toHaveBeenCalledTimes(3);
+	});
+});
+
+describe('isServerReachable', () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	it('is true when /health answers with a success, asked afresh each time', async () => {
+		const fetch = vi.fn((url: string, init: RequestInit) => {
+			void url;
+			void init;
+			return Promise.resolve(new Response('{"ok":true}'));
+		});
+		vi.stubGlobal('fetch', fetch);
+
+		expect(await isServerReachable()).toBe(true);
+		expect(fetch).toHaveBeenCalledTimes(1);
+		const [url, init] = fetch.mock.calls[0];
+		expect(url).toBe('/health');
+		expect(init.cache).toBe('no-store');
+		expect(init.signal).toBeInstanceOf(AbortSignal);
+	});
+
+	it('is false when the server answers that it is not well', async () => {
+		vi.stubGlobal('fetch', () => Promise.resolve(new Response('{"ok":false}', { status: 503 })));
+
+		expect(await isServerReachable()).toBe(false);
+	});
+
+	it('is false, not an error, when the request fails', async () => {
+		vi.stubGlobal('fetch', () => Promise.reject(new TypeError('Failed to fetch')));
+
+		expect(await isServerReachable()).toBe(false);
+	});
+
+	it('gives up on a request that stalls, and answers false', async () => {
+		// A connection that accepts the request and then says nothing, until it is called off.
+		vi.stubGlobal(
+			'fetch',
+			(url: string, init: RequestInit) =>
+				new Promise((resolve, reject) => {
+					void resolve;
+					init.signal?.addEventListener('abort', () => reject(init.signal?.reason as Error));
+				})
+		);
+		const started = Date.now();
+
+		expect(await isServerReachable(30)).toBe(false);
+		expect(Date.now() - started).toBeLessThan(2000);
 	});
 });
