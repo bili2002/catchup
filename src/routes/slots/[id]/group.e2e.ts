@@ -1,6 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { Slot, User } from '#lib/server/db/schema.ts';
-import { claimSlot, joinSlot, leaveSlot, releaseSlot } from '#lib/server/slots/index.ts';
+import { removeFriendship } from '#lib/server/friends/index.ts';
+import {
+	claimSlot,
+	closeToMutuals,
+	joinSlot,
+	leaveSlot,
+	releaseSlot
+} from '#lib/server/slots/index.ts';
 import { joinersOf } from '#lib/server/slots/seats.ts';
 import { formatTime, formatTimeRange } from '#lib/time.ts';
 import { hydrated } from '../../../../e2e/hydration.ts';
@@ -364,6 +371,44 @@ test('a friend who joined leaves after a confirm, and may join again', async ({
 		`/slots/${slot.id}`
 	);
 	expect(joined(slot)).toEqual(['Mira']);
+});
+
+test('a Join from a page gone stale, and a seat lost to unfriending, land on the ordinary page', async ({
+	page,
+	context,
+	browser
+}) => {
+	const { ana, bob } = anaAndBob();
+	const mira = mutualFriend(ana, bob, 'Mira');
+	const teo = mutualFriend(ana, bob, 'Teo');
+	const slot = seedCall(ana, bob, { openedAt: Date.now() });
+	const joinedByTeo = seedCall(ana, bob, { startsAt: tomorrowAt(20), joiners: [teo.id] });
+	await signIn(context, mira);
+	// Stopped, so Mira's page cannot learn of the closing by refreshing before she taps.
+	await openWithClockStopped(page, `/slots/${slot.id}`);
+	await expect(page.getByRole('button', { name: 'Join', exact: true })).toBeVisible();
+
+	// Ana closes it again while Mira still has the button.
+	expect(closeToMutuals(seedDb(), slot.id, ana.id, Date.now()).ok).toBe(true);
+	await page.getByRole('button', { name: 'Join', exact: true }).click();
+
+	// What any friend of Ana's sees of a call someone holds: no error, and no reason given.
+	await expect(title(page)).toHaveText('Taken');
+	await expect(page).toHaveURL(`/slots/${slot.id}`);
+	await expect(page.getByRole('link', { name: FEED_LINK })).toBeVisible();
+	await expect(page.getByRole('status').filter({ hasText: /\S/ })).toHaveCount(0);
+	expect(joined(slot)).toEqual([]);
+
+	// Teo joined the other call, and then he and Ana stopped being friends: his seat is gone,
+	// and the call is to him what it is to anyone who is not Ana's friend.
+	const teoPage = await openAs(browser, teo, `/slots/${joinedByTeo.id}`);
+	await expect(title(teoPage)).toContainText("You're in");
+	removeFriendship(seedDb(), ana.id, teo.id, Date.now());
+	await teoPage.reload();
+	await expect(title(teoPage)).toHaveText("That one's gone");
+	expect(await teoPage.content()).not.toContain('15550100');
+	expect(joined(joinedByTeo)).toEqual([]);
+	await teoPage.context().close();
 });
 
 test('the claimer gives a group call back: the others carry on, and the next friend has the call without a word', async ({
