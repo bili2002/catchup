@@ -564,6 +564,8 @@ test.describe('the owner shares an open slot', () => {
 		await page.goto(`/slots/${claimed.id}?posted=1`);
 		await expect(title(page)).toContainText('Bob will call you');
 		await expect(page.getByRole('button', { name: 'Share' })).toHaveCount(0);
+		// With nothing to share, Ana's own token is not sent to her page either.
+		expect(await page.content()).not.toContain(ana.inviteToken);
 
 		const bobContext = await browser.newContext({ timezoneId: 'UTC' });
 		await signIn(bobContext, bob);
