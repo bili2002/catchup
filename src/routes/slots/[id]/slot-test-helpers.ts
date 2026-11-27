@@ -4,8 +4,41 @@
 import { expect, type APIRequestContext, type Browser, type Page } from '@playwright/test';
 import { eq } from 'drizzle-orm';
 import { slots, type Slot, type User } from '#lib/server/db/schema.ts';
+import { formatTime, formatTimeRange } from '#lib/time.ts';
 import { hydrated } from '../../../../e2e/hydration.ts';
 import { seedDb, signIn } from '../../../../e2e/seed.ts';
+import { dayPhrase } from './slot-page.ts';
+
+// The helpers that word a time expect the test's browser to be on UTC (`timezoneId: 'UTC'`).
+
+/**
+ * That hour of tomorrow's date (UTC). Slots that are still to come are seeded at fixed hours of
+ * tomorrow, never some hours from now, so what the page says of them does not depend on the hour
+ * the tests run at.
+ */
+export function tomorrowAt(hour: number): number {
+	const today = new Date();
+	return Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1, hour);
+}
+
+/**
+ * "today", "tomorrow" or "on Friday", as the page words the slot's day. Worked out when the test
+ * asks, so that a run across midnight (when "tomorrow" becomes "today") expects what the page
+ * then says.
+ */
+function day(slot: Slot): string {
+	return dayPhrase(slot.startsAt, 'UTC', Date.now());
+}
+
+/** "18:00–19:00 tomorrow" */
+export function rangeAndDay(slot: Slot): string {
+	return `${formatTimeRange(slot.startsAt, slot.endsAt, 'UTC')} ${day(slot)}`;
+}
+
+/** "between 18:00 and 19:00 tomorrow" */
+export function betweenAndDay(slot: Slot): string {
+	return `between ${formatTime(slot.startsAt, 'UTC')} and ${formatTime(slot.endsAt, 'UTC')} ${day(slot)}`;
+}
 
 /** The slot's row as the database has it now. */
 export function stored(slot: Slot): Slot {

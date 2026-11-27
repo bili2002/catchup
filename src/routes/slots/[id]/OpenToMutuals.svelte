@@ -19,6 +19,7 @@
 	import { enhance } from '$app/forms';
 	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
+	import { OPENED_LINE } from './slot-page.ts';
 
 	type Props = { opened: boolean; canClose: boolean; otherName: string; expected?: string };
 
@@ -31,7 +32,7 @@
 
 {#if opened}
 	<div class="opened">
-		<p class="muted">Open to mutual friends</p>
+		<p class="muted">{OPENED_LINE}</p>
 		{#if canClose}
 			<form
 				method="POST"

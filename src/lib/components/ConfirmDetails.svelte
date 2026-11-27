@@ -7,7 +7,8 @@
 	them. With scripts, the post goes through `enhance`: the page's data is refreshed in place and
 	the warning closes again when the action succeeded. The button is off while a post is under
 	way, and a post that never reached the server (no signal) leaves the page as it is and says so
-	under the buttons.
+	under the buttons. With scripts it is also scrolled into view when it opens: at the end of a
+	long page its buttons would otherwise open under the bar at the bottom of the screen.
 
 	Props:
 	- `label` — the opener's text, e.g. "Remove".
@@ -64,12 +65,23 @@
 	}: Props = $props();
 
 	let open = $state(false);
+	let details: HTMLDetailsElement;
 	let sending = $state(false);
 	/** Why the last tap on the confirm button changed nothing. */
 	let failure = $state('');
+
+	/**
+	 * Brings the opened warning and its buttons into view, by as little as it takes (nothing when
+	 * they are in view already). Glides there unless the person asked for less motion.
+	 */
+	function reveal(): void {
+		if (!open) return;
+		const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+		details.scrollIntoView({ block: 'nearest', behavior: still ? 'instant' : 'smooth' });
+	}
 </script>
 
-<details bind:open>
+<details bind:open bind:this={details} ontoggle={reveal}>
 	<summary>
 		{#if lead}<span class="lead">{@render lead()}</span>{/if}
 		<span class={button ? 'btn' : 'opener'}>{label}</span>
@@ -103,6 +115,17 @@
 </details>
 
 <style>
+	/*
+	 * How far above the bottom of the screen `reveal` stops: clear of the bar there and of the
+	 * "I'm free" button floating over it. Their sizes are the layout's (`.app-nav a`,
+	 * `.free-button` in `src/routes/+layout.svelte`): 3.5rem, and 3.25rem with a gap above the bar.
+	 */
+	details {
+		scroll-margin-bottom: calc(
+			3.5rem + 3.25rem + var(--space-4) + var(--space-2) + env(safe-area-inset-bottom)
+		);
+	}
+
 	summary {
 		display: flex;
 		align-items: center;

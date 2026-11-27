@@ -8,6 +8,7 @@
 -->
 <script lang="ts">
 	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
+	import type { Contact, PersonOnCall } from '#lib/server/slots/index.ts';
 	import ContactLinks from './ContactLinks.svelte';
 	import OpenToMutuals from './OpenToMutuals.svelte';
 	import People from './People.svelte';
@@ -18,9 +19,9 @@
 		heading: string;
 		ownerName: string;
 		note: string | null;
-		contact: { phone: string | null };
+		contact: Contact;
 		opened: boolean;
-		others: { name: string; contact: { phone: string | null } | null }[];
+		others: PersonOnCall[];
 	};
 
 	let { heading, ownerName, note, contact, opened, others }: Props = $props();

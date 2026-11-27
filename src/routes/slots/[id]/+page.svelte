@@ -11,7 +11,15 @@
 	import OpenSlot from './OpenSlot.svelte';
 	import PushNudge from './PushNudge.svelte';
 	import SharedWithYou from './SharedWithYou.svelte';
-	import { detailFor, headingFor, joiningLine, sharedHeading, statusFor } from './slot-page.ts';
+	import {
+		CLOSED_LINE,
+		detailFor,
+		headingFor,
+		joiningLine,
+		OPENED_LINE,
+		sharedHeading,
+		statusFor
+	} from './slot-page.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -26,14 +34,23 @@
 	);
 	const acknowledgement = $derived(statusFor(slot, data.notice));
 
+	/** Whether the call is open to mutual friends; `null` on a view that is not told. */
+	const opened = $derived(slot && 'opened' in slot ? slot.opened : null);
+
 	// When the slot changes under the viewer (a refresh brought "Bob will call you", "Ana had to
 	// cancel this one", or, once a friend joined, "You start the call"), only the heading changes,
 	// and a screen reader says nothing. The new heading is then put in the status region as well.
 	// After a navigation (the viewer's own action, or opening the page) SvelteKit announces the
 	// page's title, which is the heading, so nothing is added then.
+	//
+	// With one exception: opening a call to mutual friends, and closing it again, leave the
+	// heading as it was, so after the viewer's own tap the title says nothing new. What changed
+	// is then put in the status region: the line now on screen, or that it is closed.
 	let arrived = $state('');
 	let navigating = false;
 	let seenHeading = untrack(() => heading);
+	let seenSlot = untrack(() => slot?.id);
+	let seenOpened = untrack(() => opened);
 
 	onNavigate(() => {
 		navigating = true;
@@ -41,14 +58,23 @@
 	afterNavigate(() => {
 		navigating = false;
 		seenHeading = heading;
-		arrived = '';
+		const flipped =
+			slot?.id === seenSlot && opened !== null && seenOpened !== null && opened !== seenOpened;
+		arrived = flipped ? (opened ? OPENED_LINE : CLOSED_LINE) : '';
+		seenSlot = slot?.id;
+		seenOpened = opened;
 	});
 	$effect(() => {
 		const said = heading;
+		const open = opened;
 		untrack(() => {
+			// Under way to another page or back from an action: `afterNavigate` has the last word.
+			if (navigating) return;
+			// The other of the two opening or closing the call is noted, not announced.
+			seenOpened = open;
 			if (said === seenHeading) return;
 			seenHeading = said;
-			if (!navigating) arrived = said;
+			arrived = said;
 		});
 	});
 

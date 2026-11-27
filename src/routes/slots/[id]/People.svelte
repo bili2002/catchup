@@ -9,10 +9,10 @@
 	  either: the name is the whole row.
 -->
 <script lang="ts">
+	import type { PersonOnCall } from '#lib/server/slots/index.ts';
 	import { whatsAppNumber } from './slot-page.ts';
 
-	type Person = { name: string; contact: { phone: string | null } | null };
-	type Props = { people: Person[] };
+	type Props = { people: PersonOnCall[] };
 
 	let { people }: Props = $props();
 </script>

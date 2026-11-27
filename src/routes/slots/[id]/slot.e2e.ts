@@ -1,14 +1,14 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { Slot } from '#lib/server/db/schema.ts';
 import { cancelSlot, claimSlot } from '#lib/server/slots/index.ts';
-import { dayLabel, formatTime, formatTimeRange } from '#lib/time.ts';
 import { hydrated } from '../../../../e2e/hydration.ts';
 import { befriend, seedDb, seedSlot, seedUser, signIn } from '../../../../e2e/seed.ts';
 import {
+	betweenAndDay,
 	openAs,
 	openWithClockStopped,
 	overflowing,
 	postAction,
+	rangeAndDay,
 	stored,
 	title
 } from './slot-test-helpers.ts';
@@ -20,17 +20,6 @@ const HOUR_MS = 60 * 60 * 1000;
 const GONE = "That one's gone";
 const FEED_LINK = 'See who else is free';
 const LOST = 'Someone got there a moment before you';
-
-/** "18:00–19:00 today": a seeded slot starts in an hour, so the day is today or tomorrow. */
-function rangeAndDay(slot: Slot): string {
-	return `${formatTimeRange(slot.startsAt, slot.endsAt, 'UTC')} ${dayLabel(slot.startsAt, 'UTC', Date.now())}`;
-}
-
-/** "between 18:00 and 19:00 today" */
-function betweenAndDay(slot: Slot): string {
-	const day = dayLabel(slot.startsAt, 'UTC', Date.now());
-	return `between ${formatTime(slot.startsAt, 'UTC')} and ${formatTime(slot.endsAt, 'UTC')} ${day}`;
-}
 
 test('a friend claims and sees the call buttons; the owner sees who is calling', async ({
 	page,
@@ -66,11 +55,11 @@ test('a friend claims and sees the call buttons; the owner sees who is calling',
 	// Bob's own action: a screen reader hears the new title once, not a status line as well.
 	await expect(page).toHaveTitle(`It's yours — call Ana ${betweenAndDay(slot)} · Catchup`);
 	await expect(page.getByRole('status').filter({ hasText: "It's yours" })).toHaveCount(0);
-	await expect(page.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveAttribute(
+	await expect(page.getByRole('link', { name: 'WhatsApp Ana', exact: true })).toHaveAttribute(
 		'href',
 		'https://wa.me/15550100'
 	);
-	await expect(page.getByRole('link', { name: 'Call', exact: true })).toHaveAttribute(
+	await expect(page.getByRole('link', { name: 'Call Ana', exact: true })).toHaveAttribute(
 		'href',
 		'tel:+15550100'
 	);
@@ -83,11 +72,11 @@ test('a friend claims and sees the call buttons; the owner sees who is calling',
 
 	const anaPage = await openAs(browser, ana, `/slots/${slot.id}`);
 	await expect(title(anaPage)).toHaveText(`Bob will call you ${betweenAndDay(slot)}`);
-	await expect(anaPage.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveAttribute(
+	await expect(anaPage.getByRole('link', { name: 'WhatsApp Bob', exact: true })).toHaveAttribute(
 		'href',
 		'https://wa.me/15550101'
 	);
-	await expect(anaPage.getByRole('link', { name: 'Call', exact: true })).toHaveAttribute(
+	await expect(anaPage.getByRole('link', { name: 'Call Bob', exact: true })).toHaveAttribute(
 		'href',
 		'tel:+15550101'
 	);
@@ -184,20 +173,20 @@ test('with no phone number to go by, the claimer and the owner are each told to 
 	await page.goto(`/slots/${bare.id}`);
 	await expect(title(page)).toHaveText(`It's yours — call Ana ${betweenAndDay(bare)}`);
 	await expect(page.getByText('Message Ana the way you usually do')).toBeVisible();
-	await expect(page.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveCount(0);
-	await expect(page.getByRole('link', { name: 'Call', exact: true })).toHaveCount(0);
+	await expect(page.getByRole('link', { name: /^WhatsApp / })).toHaveCount(0);
+	await expect(page.getByRole('link', { name: /^Call / })).toHaveCount(0);
 
 	// An old note is no way to reach anyone any more: the same line, and the note is not sent.
 	await page.goto(`/slots/${noteOnly.id}`);
 	await expect(page.getByText('Message Mira the way you usually do')).toBeVisible();
-	await expect(page.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveCount(0);
+	await expect(page.getByRole('link', { name: /^WhatsApp / })).toHaveCount(0);
 	expect(await page.content()).not.toContain('a-reach-note-nobody-is-sent');
 
 	// The owner, of the friend who will call.
 	const anaPage = await openAs(browser, ana, `/slots/${bare.id}`);
 	await expect(title(anaPage)).toHaveText(`Bob will call you ${betweenAndDay(bare)}`);
 	await expect(anaPage.getByText('Message Bob the way you usually do')).toBeVisible();
-	await expect(anaPage.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveCount(0);
+	await expect(anaPage.getByRole('link', { name: /^WhatsApp / })).toHaveCount(0);
 	await anaPage.context().close();
 });
 
@@ -273,7 +262,7 @@ test('"Can\'t make it" gives the call back after a confirm, and the owner sees w
 	).toBeVisible();
 	await expect(title(page)).toHaveText(`Ana is free ${rangeAndDay(slot)}`);
 	await expect(page.getByRole('button', { name: 'Claim this call' })).toBeVisible();
-	await expect(page.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveCount(0);
+	await expect(page.getByRole('link', { name: /^WhatsApp / })).toHaveCount(0);
 	expect(stored(slot)).toMatchObject({ status: 'open', claimedBy: null, releasedBy: bob.id });
 
 	// Loaded afresh, the page no longer carries how to reach Ana at all.
@@ -416,7 +405,7 @@ test.describe('staying fresh', () => {
 		await expect(
 			page.getByRole('status').filter({ hasText: `Bob will call you ${betweenAndDay(slot)}` })
 		).toHaveCount(1);
-		await expect(page.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveAttribute(
+		await expect(page.getByRole('link', { name: 'WhatsApp Bob', exact: true })).toHaveAttribute(
 			'href',
 			'https://wa.me/15550101'
 		);
@@ -482,7 +471,7 @@ test.describe('staying fresh', () => {
 		const slot = seedSlot(ana, { claimedBy: bob.id });
 		await signIn(context, bob);
 		await openWithClockStopped(page, `/slots/${slot.id}`);
-		const whatsApp = page.getByRole('link', { name: 'WhatsApp', exact: true });
+		const whatsApp = page.getByRole('link', { name: 'WhatsApp Ana', exact: true });
 		await expect(whatsApp).toBeVisible();
 		let loads = 0;
 		page.on('load', () => loads++);
@@ -553,7 +542,7 @@ test('a confirm tapped while offline keeps the call buttons, says so, and works 
 	await signIn(context, bob);
 	await page.goto(`/slots/${slot.id}`);
 	await hydrated(page);
-	const whatsApp = page.getByRole('link', { name: 'WhatsApp', exact: true });
+	const whatsApp = page.getByRole('link', { name: 'WhatsApp Ana', exact: true });
 	const giveBack = page.getByRole('button', { name: 'Yes, give it back' });
 	await page.getByText("Can't make it", { exact: true }).click();
 
@@ -796,7 +785,7 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await expect(title(page)).toHaveText(`It's yours — call Ana ${betweenAndDay(slot)}`);
 		// A redirect after the post: reloading this address cannot post the claim again.
 		await expect(page).toHaveURL(`/slots/${slot.id}`);
-		await expect(page.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveAttribute(
+		await expect(page.getByRole('link', { name: 'WhatsApp Ana', exact: true })).toHaveAttribute(
 			'href',
 			'https://wa.me/15550100'
 		);

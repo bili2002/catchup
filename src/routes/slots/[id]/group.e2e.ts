@@ -9,17 +9,18 @@ import {
 	releaseSlot
 } from '#lib/server/slots/index.ts';
 import { joinersOf } from '#lib/server/slots/seats.ts';
-import { formatTime, formatTimeRange } from '#lib/time.ts';
 import { hydrated } from '../../../../e2e/hydration.ts';
 import { befriend, seedDb, seedSlot, seedUser, signIn } from '../../../../e2e/seed.ts';
-import { dayPhrase } from './slot-page.ts';
 import {
+	betweenAndDay,
 	openAs,
 	openWithClockStopped,
 	overflowing,
 	postAction,
+	rangeAndDay,
 	stored,
-	title
+	title,
+	tomorrowAt
 } from './slot-test-helpers.ts';
 
 // A claimed call that its two people open to the friends they both have: opening, closing,
@@ -37,30 +38,6 @@ const OPENED = 'Open to mutual friends';
 const CLOSE = 'Close it again';
 const NUMBERS = 'On WhatsApp, everyone on the call sees your number.';
 const FULL = 'This one filled up a moment ago';
-
-/**
- * That hour of tomorrow's date (UTC). Slots are seeded at fixed hours of tomorrow, never some
- * hours from now, so what the page says of them does not depend on the hour the tests run at.
- */
-function tomorrowAt(hour: number): number {
-	const today = new Date();
-	return Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1, hour);
-}
-
-/** "tomorrow", worked out when the test asks: a run across midnight then expects "today". */
-function day(slot: Slot): string {
-	return dayPhrase(slot.startsAt, 'UTC', Date.now());
-}
-
-/** "18:00–19:00 tomorrow" */
-function rangeAndDay(slot: Slot): string {
-	return `${formatTimeRange(slot.startsAt, slot.endsAt, 'UTC')} ${day(slot)}`;
-}
-
-/** "between 18:00 and 19:00 tomorrow" */
-function betweenAndDay(slot: Slot): string {
-	return `between ${formatTime(slot.startsAt, 'UTC')} and ${formatTime(slot.endsAt, 'UTC')} ${day(slot)}`;
-}
 
 /** Ana, who posts the slots here, and Bob, her friend who claims them. */
 function anaAndBob(): { ana: User; bob: User } {
@@ -124,12 +101,17 @@ test('the owner opens a call after a confirm, a mutual friend joins, and both se
 	await expect(page).toHaveURL(`/slots/${slot.id}`);
 	expect(await page.getByRole('main').innerText()).not.toMatch(/nobody|no one|yet|\b0\b/i);
 	expect(stored(slot).openedAt).not.toBeNull();
+	// Her own tap changed neither the heading nor the title, so a screen reader is told what did
+	// change through the status region: the line that is now on screen.
+	await expect(status(page, OPENED)).toHaveCount(1);
 
 	// Bob sees the same line on his page, and may close it too.
 	const bobPage = await openAs(browser, bob, `/slots/${slot.id}`);
 	await expect(title(bobPage)).toHaveText(`It's yours — call Ana ${betweenAndDay(slot)}`);
 	await expect(bobPage.getByText(OPENED, { exact: true })).toBeVisible();
 	await expect(bobPage.getByRole('button', { name: CLOSE })).toBeVisible();
+	// He opened the page, he did not open the call: nothing is announced beyond the title.
+	await expect(status(bobPage, OPENED)).toHaveCount(0);
 
 	// Mira is a friend of both: who is catching up, who will call, and the one caveat.
 	const miraPage = await openAs(browser, mira, `/slots/${slot.id}`);
@@ -162,10 +144,17 @@ test('the owner opens a call after a confirm, a mutual friend joins, and both se
 	await page.reload();
 	await expect(title(page)).toHaveText(`You start the call ${betweenAndDay(slot)}`);
 	await expect(page.getByText('Call Bob, then add the others.', { exact: true })).toBeVisible();
-	await expect(page.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveAttribute(
+	await expect(page.getByRole('link', { name: 'WhatsApp Bob', exact: true })).toHaveAttribute(
 		'href',
 		'https://wa.me/15550101'
 	);
+	// Every button on the page says whose it is: Bob's big ones as much as the ones on the list.
+	expect(
+		await page
+			.getByRole('main')
+			.getByRole('link')
+			.evaluateAll((links) => links.map((link) => link.getAttribute('aria-label')))
+	).toEqual(['WhatsApp Bob', 'Call Bob', 'WhatsApp Mira', 'Call Mira']);
 	await expect(page.getByRole('link', { name: 'WhatsApp Mira' })).toHaveAttribute(
 		'href',
 		'https://wa.me/15550102'
@@ -210,10 +199,14 @@ test('a call open to mutual friends can be closed again while nobody has joined,
 	await expect(page.getByText(OPENED, { exact: true })).toHaveCount(0);
 	await expect(page).toHaveURL(`/slots/${slot.id}`);
 	expect(stored(slot).openedAt).toBeNull();
+	// Said to a screen reader only: on screen the line is simply gone.
+	await expect(status(page, 'Closed to mutual friends')).toHaveCount(1);
+	await expect(page.getByText('Closed to mutual friends')).not.toBeInViewport();
 
 	await page.getByText(OPEN_IT, { exact: true }).click();
 	await page.getByRole('button', { name: 'Yes, open it' }).click();
 	await expect(page.getByRole('button', { name: CLOSE })).toBeVisible();
+	await expect(status(page, OPENED)).toHaveCount(1);
 
 	// Mira joins while Ana's page still offers to close.
 	expect(joinSlot(seedDb(), slot.id, mira.id, Date.now()).ok).toBe(true);
@@ -287,9 +280,9 @@ test('the last seat goes to whoever taps first, and the other is told it filled 
 	browser
 }) => {
 	const { ana, bob } = anaAndBob();
-	const seated = ['Teo', 'Teo the second', 'Teo the third'].map((name) =>
-		mutualFriend(ana, bob, name)
-	);
+	// Long names, to look for in what Niko's browser is sent: three letters turn up by chance.
+	const names = ['Teodora-already-in-one', 'Teodora-already-in-two', 'Teodora-already-in-three'];
+	const seated = names.map((name) => mutualFriend(ana, bob, name));
 	const mira = mutualFriend(ana, bob, 'Mira');
 	const niko = mutualFriend(ana, bob, 'Niko');
 	// Five of six on the call: one seat left.
@@ -303,7 +296,12 @@ test('the last seat goes to whoever taps first, and the other is told it filled 
 	// how many they are, and no name.
 	await expect(page.getByRole('button', { name: 'Join', exact: true })).toBeVisible();
 	await expect(page.getByText('With 3 others', { exact: true })).toBeVisible();
-	await expect(page.getByText('Teo')).toHaveCount(0);
+	const data = await (await page.request.get(`/slots/${slot.id}/__data.json`)).text();
+	expect(data).toContain('moreCount');
+	for (const name of names) {
+		expect(await page.content(), name).not.toContain(name);
+		expect(data, name).not.toContain(name);
+	}
 	await miraPage.getByRole('button', { name: 'Join', exact: true }).click();
 	await expect(title(miraPage)).toContainText("You're in");
 	await miraPage.context().close();
@@ -315,7 +313,7 @@ test('the last seat goes to whoever taps first, and the other is told it filled 
 	await expect(page.getByText(`Ana · ${rangeAndDay(slot)}`)).toBeVisible();
 	await expect(page.getByRole('link', { name: FEED_LINK })).toHaveAttribute('href', '/');
 	await expect(page.getByRole('button', { name: 'Join', exact: true })).toHaveCount(0);
-	expect(joined(slot)).toEqual(['Teo', 'Teo the second', 'Teo the third', 'Mira']);
+	expect(joined(slot)).toEqual([...names, 'Mira']);
 
 	// Opened again later, it is simply taken, in the feed as well: no Join anywhere.
 	await page.goto(`/slots/${slot.id}`);
@@ -452,7 +450,7 @@ test('the claimer gives a group call back: the others carry on, and the next fri
 	expect(leaveSlot(seedDb(), slot.id, teo.id, Date.now()).ok).toBe(true);
 	await miraPage.reload();
 	await expect(title(miraPage)).toHaveText(`It's yours — call Ana ${betweenAndDay(slot)}`);
-	await expect(miraPage.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveAttribute(
+	await expect(miraPage.getByRole('link', { name: 'WhatsApp Ana', exact: true })).toHaveAttribute(
 		'href',
 		'https://wa.me/15550100'
 	);
@@ -711,8 +709,165 @@ test.describe('on a 375 px phone', () => {
 	});
 });
 
+test.describe('on a call with five others listed, on a phone', () => {
+	/**
+	 * Whether a tap on the button would reach it: at its middle and near two of its corners, the
+	 * button is what is there, and not the bar at the bottom of the screen or the button floating
+	 * over it. Asked of the page as it stands: nothing here scrolls the button into view.
+	 */
+	function reachable(page: Page, name: string): Promise<boolean> {
+		return page.getByRole('button', { name, exact: true }).evaluate((button) => {
+			const box = button.getBoundingClientRect();
+			return [
+				[box.left + box.width / 2, box.top + box.height / 2],
+				[box.left + 3, box.top + 3],
+				[box.right - 3, box.bottom - 3]
+			].every(([x, y]) => button.contains(document.elementFromPoint(x, y)));
+		});
+	}
+
+	for (const [width, height] of [
+		[375, 740],
+		[320, 568]
+	]) {
+		test(`a confirm that opens at the end of the page comes clear of the bottom bar (${width} px)`, async ({
+			browser
+		}) => {
+			const { ana, bob } = anaAndBob();
+			const mira = mutualFriend(ana, bob, 'Mira', '+15550102');
+			const others = ['Teo', 'Teo the second', 'Teo the third'].map((name, at) =>
+				mutualFriend(ana, bob, name, `+1555011${at}`)
+			);
+			for (const friend of others) befriend(mira, friend);
+			const slot = seedCall(ana, bob, {
+				note: 'walking the dog',
+				joiners: [mira.id, ...others.map((friend) => friend.id)]
+			});
+			const closed = seedCall(ana, bob, { note: 'walking the dog', startsAt: tomorrowAt(20) });
+			const open = async (user: User, path: string) => {
+				const context = await browser.newContext({
+					timezoneId: 'UTC',
+					viewport: { width, height }
+				});
+				await signIn(context, user);
+				const page = await context.newPage();
+				await page.goto(path);
+				await hydrated(page);
+				return page;
+			};
+
+			// A friend who joined: five others listed, and "Can't make it" at the very end.
+			const miraPage = await open(mira, `/slots/${slot.id}`);
+			await expect(miraPage.getByRole('listitem').filter({ hasText: 'Teo' })).toHaveCount(3);
+			await miraPage.getByText("Can't make it", { exact: true }).click();
+			for (const name of ['Yes, leave', 'Stay']) {
+				await expect.poll(() => reachable(miraPage, name), name).toBe(true);
+			}
+			await miraPage.context().close();
+
+			// The owner: "Cancel" under the whole list.
+			const anaPage = await open(ana, `/slots/${slot.id}`);
+			await anaPage.getByText('Cancel', { exact: true }).click();
+			for (const name of ['Yes, cancel it', 'Keep it']) {
+				await expect.poll(() => reachable(anaPage, name), name).toBe(true);
+			}
+
+			// And the confirm inside the card of a call that is not opened yet.
+			await anaPage.goto(`/slots/${closed.id}`);
+			await anaPage.getByText(OPEN_IT, { exact: true }).click();
+			for (const name of ['Yes, open it', 'Not now']) {
+				await expect.poll(() => reachable(anaPage, name), name).toBe(true);
+			}
+			await anaPage.context().close();
+		});
+	}
+
+	test('the confirm glides into view, and jumps there for someone who asked for less motion', async ({
+		browser
+	}) => {
+		const { ana, bob } = anaAndBob();
+		const mira = mutualFriend(ana, bob, 'Mira');
+		const others = ['Teo', 'Teo the second', 'Teo the third'].map((name) =>
+			mutualFriend(ana, bob, name)
+		);
+		const slot = seedCall(ana, bob, { joiners: [mira.id, ...others.map((friend) => friend.id)] });
+
+		for (const [reducedMotion, behaviour] of [
+			['no-preference', 'smooth'],
+			['reduce', 'instant']
+		] as const) {
+			const context = await browser.newContext({
+				timezoneId: 'UTC',
+				viewport: { width: 375, height: 500 },
+				reducedMotion
+			});
+			await signIn(context, mira);
+			// Notes how each scroll into view was asked for.
+			await context.addInitScript(() => {
+				const asked: unknown[] = [];
+				Object.assign(window, { scrollsAskedFor: asked });
+				type Scroll = (this: Element, options?: boolean | ScrollIntoViewOptions) => void;
+				const scroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')!
+					.value as Scroll;
+				Element.prototype.scrollIntoView = function (options) {
+					asked.push(typeof options === 'object' ? options.behavior : options);
+					scroll.call(this, options);
+				};
+			});
+			const page = await context.newPage();
+			await page.goto(`/slots/${slot.id}`);
+			await hydrated(page);
+
+			// Opened from the keyboard: a click would first scroll the opener into view itself.
+			await page.locator('summary').filter({ hasText: "Can't make it" }).focus();
+			await page.keyboard.press('Enter');
+
+			await expect.poll(() => reachable(page, 'Yes, leave'), reducedMotion).toBe(true);
+			await expect.poll(() => reachable(page, 'Stay'), reducedMotion).toBe(true);
+			expect(
+				await page.evaluate(
+					() => (window as unknown as { scrollsAskedFor: unknown[] }).scrollsAskedFor
+				),
+				reducedMotion
+			).toEqual([behaviour]);
+
+			// Closing it again scrolls nothing.
+			await page.getByRole('button', { name: 'Stay' }).click();
+			await expect(page.getByRole('button', { name: 'Yes, leave' })).toBeHidden();
+			expect(
+				await page.evaluate(
+					() => (window as unknown as { scrollsAskedFor: unknown[] }).scrollsAskedFor
+				)
+			).toHaveLength(1);
+			await context.close();
+		}
+	});
+});
+
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
 	test.use({ javaScriptEnabled: false });
+
+	test('the owner opens a call with a friend whose name has a line break in it', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		// No screen lets a name like this through; one stored some other way must still match. A
+		// browser posts the form's line break as CR LF, not as it stands in the page.
+		const bob = seedUser({ displayName: 'Bob\nwith a second line' });
+		befriend(ana, bob);
+		const slot = seedSlot(ana, { startsAt: tomorrowAt(18), claimedBy: bob.id });
+		expect(bob.displayName).toContain('\n');
+		await signIn(context, ana);
+		await page.goto(`/slots/${slot.id}`);
+
+		await page.getByText(OPEN_IT, { exact: true }).click();
+		await page.getByRole('button', { name: 'Yes, open it' }).click();
+
+		await expect(page.getByText(OPENED, { exact: true })).toBeVisible();
+		await expect(page).toHaveURL(`/slots/${slot.id}`);
+		expect(stored(slot).openedAt).not.toBeNull();
+	});
 
 	test('opening, closing, joining and leaving all work as plain form posts', async ({
 		page,

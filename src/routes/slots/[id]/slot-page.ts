@@ -136,6 +136,26 @@ export function whatsAppNumber(phone: string): string {
 	return phone.replace(/\D/g, '');
 }
 
+/** What the two people of a call read on it once it is open to the friends they both have. */
+export const OPENED_LINE = 'Open to mutual friends';
+
+/**
+ * What a screen reader is told when one of the two closed the call again. It is on no screen:
+ * there the line above simply goes, and the way to open the call is back.
+ */
+export const CLOSED_LINE = 'Closed to mutual friends';
+
+/**
+ * Whether the name a form posted (`shown`, the claimer's name as the owner's open confirm had it)
+ * is the name of the person who holds the slot now. Line breaks are compared as one kind and
+ * whitespace around the name is left out, on both sides: a browser posts a form's line breaks as
+ * CR LF, whatever they were in the page. Anything that is not text matches nothing.
+ */
+export function sameName(shown: unknown, current: string): boolean {
+	const plain = (name: string) => name.replace(/\r\n?/g, '\n').trim();
+	return typeof shown === 'string' && plain(shown) === plain(current);
+}
+
 /**
  * The people of a call besides its owner and its claimer, for a sentence that reads on after the
  * two: "With Mira", "With Mira, Teo and 2 more", "With 2 others". `others` are the joiners the

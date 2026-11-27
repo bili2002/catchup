@@ -18,7 +18,14 @@ import {
 	releaseSlot
 } from '#lib/server/slots/index.ts';
 import { connectByShare, resolveShare } from '#lib/server/slots/share.ts';
-import { describeWhen, noticeFor, onAnotherClock, shareText, wantsNudge } from './slot-page.ts';
+import {
+	describeWhen,
+	noticeFor,
+	onAnotherClock,
+	sameName,
+	shareText,
+	wantsNudge
+} from './slot-page.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 // This folder is public to the route guard: the load and every action check `locals.user`.
@@ -184,7 +191,7 @@ export const actions: Actions = {
 		const opened = db.transaction(
 			() => {
 				const seen = getSlotForViewer(db, params.id, me.id, now);
-				if (seen?.view === 'mine-claimed' && seen.claimerName !== expected) return null;
+				if (seen?.view === 'mine-claimed' && !sameName(expected, seen.claimerName)) return null;
 				return openToMutuals(db, params.id, me.id, now);
 			},
 			{ behavior: 'immediate' }

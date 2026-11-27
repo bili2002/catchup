@@ -8,6 +8,7 @@
 -->
 <script lang="ts">
 	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
+	import type { PersonOnCall } from '#lib/server/slots/index.ts';
 	import People from './People.svelte';
 	import SlotNote from './SlotNote.svelte';
 	import Tick from './Tick.svelte';
@@ -15,7 +16,7 @@
 	type Props = {
 		heading: string;
 		note: string | null;
-		people: { name: string; contact: { phone: string | null } | null }[];
+		people: PersonOnCall[];
 	};
 
 	let { heading, note, people }: Props = $props();

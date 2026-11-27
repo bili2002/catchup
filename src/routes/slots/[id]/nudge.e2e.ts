@@ -5,6 +5,7 @@ import { TZ_COOKIE } from '#lib/time.ts';
 import { hydrated } from '../../../../e2e/hydration.ts';
 import { asked, fakePush, subscriptionsOf } from '../../../../e2e/push.ts';
 import { befriend, seedSlot, seedUser, signIn } from '../../../../e2e/seed.ts';
+import { tomorrowAt } from './slot-test-helpers.ts';
 
 // The one quiet line under a slot: "Want to hear about this straight away? Turn on notifications".
 //
@@ -161,9 +162,16 @@ test('a friend who may join a call, and one who joined it, get no line and no ke
 	befriend(ana, bob);
 	befriend(ana, mira);
 	befriend(bob, mira);
-	const hours = (n: number) => Date.now() + n * 60 * 60 * 1000;
-	const toJoin = seedSlot(ana, { claimedBy: bob.id, openedAt: Date.now() });
-	const joined = seedSlot(ana, { startsAt: hours(3), claimedBy: bob.id, joiners: [mira.id] });
+	const toJoin = seedSlot(ana, {
+		startsAt: tomorrowAt(18),
+		claimedBy: bob.id,
+		openedAt: Date.now()
+	});
+	const joined = seedSlot(ana, {
+		startsAt: tomorrowAt(20),
+		claimedBy: bob.id,
+		joiners: [mira.id]
+	});
 
 	const miras = await browser.newContext();
 	await signIn(miras, mira);

@@ -15,6 +15,7 @@ import {
 	noticeFor,
 	onAnotherClock,
 	sameClockAt,
+	sameName,
 	sharedHeading,
 	shareText,
 	statusFor,
@@ -466,6 +467,30 @@ describe('statusFor and detailFor', () => {
 		expect(detailFor({ ...core, view: 'open' }, when, 'released')).toBe('');
 		expect(detailFor(mineClaimed, when, 'claimed')).toBe('');
 		expect(detailFor({ ...core, view: 'mine-open' }, when, null)).toBe('');
+	});
+});
+
+describe('sameName', () => {
+	it('is true for the name as the page showed it', () => {
+		expect(sameName('Bob', 'Bob')).toBe(true);
+		expect(sameName('Bob  the  Second', 'Bob  the  Second')).toBe(true);
+	});
+
+	it('takes a line break as posted by a browser for the one in the name, and leaves out the edges', () => {
+		expect(sameName('Bob\r\nwith a second line', 'Bob\nwith a second line')).toBe(true);
+		expect(sameName('Bob\rwith a second line', 'Bob\r\nwith a second line')).toBe(true);
+		expect(sameName(' Bob\r\n', 'Bob')).toBe(true);
+		expect(sameName('Bob', '\tBob ')).toBe(true);
+	});
+
+	it('is false for another name, for none, and for anything that is not text', () => {
+		expect(sameName('Mira', 'Bob')).toBe(false);
+		expect(sameName('bob', 'Bob')).toBe(false);
+		expect(sameName('Bob with a second line', 'Bob\nwith a second line')).toBe(false);
+		expect(sameName('', 'Bob')).toBe(false);
+		expect(sameName(null, 'Bob')).toBe(false);
+		expect(sameName(undefined, 'Bob')).toBe(false);
+		expect(sameName(new Blob(['Bob']), 'Bob')).toBe(false);
 	});
 });
 
