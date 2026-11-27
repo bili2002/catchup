@@ -23,8 +23,8 @@ export type Accent = {
 
 /**
  * In the order the swatches are shown. `accent.spec.ts` holds every one of them to a contrast of
- * 4.5:1 or more for button text, in light and in dark. There is no red: it would read as the
- * colour of a warning.
+ * 4.5:1 or more for button text, in light and in dark, and to a distance from the colour of a
+ * warning (`--color-danger`). There is no red for that reason, and Pink leans to magenta.
  */
 export const ACCENTS = [
 	{
@@ -55,7 +55,7 @@ export const ACCENTS = [
 		id: 'pink',
 		label: 'Pink',
 		light: { accent: '#b0305c', soft: '#fae5ec', on: '#ffffff' },
-		dark: { accent: '#f29bb8', soft: '#3b1e28', on: '#47091f' }
+		dark: { accent: '#fa85d4', soft: '#3a1c33', on: '#45073a' }
 	},
 	{
 		id: 'orange',
@@ -79,7 +79,7 @@ export const ACCENTS = [
 
 export type AccentId = (typeof ACCENTS)[number]['id'];
 
-/** The colour the app had before there was a choice; its values are also `app.css`'s own. */
+/** The colour the app had before there was a choice. `app.css` starts from the same six values. */
 export const DEFAULT_ACCENT: AccentId = 'teal';
 
 /** The preset with that id, or `undefined` for anything else a form or a cookie may hold. */

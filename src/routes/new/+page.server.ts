@@ -36,7 +36,7 @@ export const actions: Actions = {
 				preset: { id: null, message: 'Pick one of the times on offer', clashId: null }
 			});
 		}
-		const outcome = postSlot(getDb(), me, window, now, notifySlotPosted);
+		const outcome = postSlot(getDb(), me.id, window, now, notifySlotPosted);
 		if (outcome.kind === 'posted') redirect(303, `/slots/${outcome.slotId}?posted=1`);
 		const { error } = outcome;
 		return fail(400, {
@@ -73,7 +73,7 @@ export const actions: Actions = {
 		if (!window) return refused('when', 'Pick a day, a start time and a length from the lists');
 		const outcome = postSlot(
 			getDb(),
-			me,
+			me.id,
 			{ ...window, note: values.note },
 			Date.now(),
 			notifySlotPosted

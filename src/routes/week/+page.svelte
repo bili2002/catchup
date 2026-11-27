@@ -439,6 +439,10 @@
 	/*
 	 * A wide screen has room for all seven days, in a wider column than the rest of the app.
 	 * From the width at which a day is no narrower than it is on a phone.
+	 *
+	 * The layout (`src/routes/+layout.svelte`, `.free-button.beside-grid`) repeats this breakpoint
+	 * and the value of `--wide` to put the "I'm free" button in the bar, in line with the last
+	 * day. Change them in both places; `week.e2e.ts` checks that the two edges meet.
 	 */
 	@media (min-width: 56rem) {
 		.week {

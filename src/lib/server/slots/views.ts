@@ -8,7 +8,8 @@
 //   the claimer's name and may join, and nobody else learns anything new;
 // - a mutual friend who has not joined learns the names of the joiners who are their own friends
 //   and only how many others there are; the people on the call see every name on it;
-// - phone numbers and reach notes pass only between people on the same call who are friends.
+// - phone numbers pass only between people on the same call who are friends. Reach notes pass to
+//   nobody: `reachNote` is always `null` (see `contactOf`).
 
 import { and, asc, eq, gt, inArray, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
@@ -63,7 +64,7 @@ export type FeedRow = SlotCore &
 
 export type SlotView = FeedRow['view'];
 
-/** How to reach another person on a call. Either part may be missing. */
+/** How to reach another person on a call. `phone` may be missing; `reachNote` is always `null`. */
 export type Contact = { phone: string | null; reachNote: string | null };
 
 /** Someone else on the call. `contact` is theirs only when they are the viewer's friend. */

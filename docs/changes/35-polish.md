@@ -37,12 +37,19 @@ default, the colour the app had), Blue, Indigo, Purple, Pink, Orange, Gold, Slat
   4.5:1) and holds the default to the values in `app.css`.
 - The choice is the `accent` cookie (a preset's id, one year, HttpOnly), set by the `?/colour`
   action on `/settings` (field `accent`; an unknown value is refused with 400 and changes
-  nothing). The action returns without a redirect.
+  nothing). The action answers a pick with a 303 back to `/settings`. Without scripts the
+  browser follows it; with scripts the page reloads its data where it stands instead.
 - The layout's load returns `accent`: the id of a preset, never the cookie's own text; a missing
-  or unknown cookie is the default. The layout puts the preset's six values on its `.app`
-  wrapper and `app.css` maps them onto `--color-accent`, `--color-accent-soft` and
-  `--color-on-accent`. It is in the server's HTML, so there is no flash, and signed-out pages
-  are in the device's colour too. The manifest and `theme-color` do not follow.
+  or unknown cookie is the default. `app.css` holds the default preset's six values
+  (`--accent-light` … `--on-accent-dark`) on `:root` and works `--color-accent`,
+  `--color-accent-soft` and `--color-on-accent` out from them. The layout puts the picked
+  preset's six on its `.app` wrapper, over the defaults. It is in the server's HTML, so there is
+  no flash, and signed-out pages are in the device's colour too. The manifest and `theme-color`
+  do not follow.
+- The spec also holds every accent, in both schemes, at least 22 (CIE76) from `--color-danger`.
+- In forced-colours mode the selects get the browser's own arrow back, and the swatches keep
+  their colours and an outline ring.
+- The notification to an owner whose slot was claimed now ends "Tap to open it.".
 
 **Week on a wide screen.** From 56rem on `/week` the "I'm free" button sits inside the bottom
 bar, right of the tabs and in line with the grid's right edge, instead of floating over the
@@ -83,7 +90,11 @@ What: Eight presets, picked per device, no database change. The page gets a pres
 colours come from the table in `accent.ts`.
 Why: A cookie lets the server draw the first byte in the right colour. A fixed table keeps
 anything a person sent out of the page's styles and lets a unit test prove every choice is
-readable. No red preset: it would read as the colour of a warning.
+readable. No red preset, and a Pink that leans to magenta: either would read as the colour of a
+warning.
+Accepted knowingly: the colour is per device. On an iPhone it does not carry from Safari into
+the app on the Home Screen, which starts with storage of its own: someone who picks a colour and
+then installs picks it again.
 
 **[2026-11-27] On a wide Week screen the "I'm free" button is in the bar**
 What: See Status. Not anchored to the screen's right edge.

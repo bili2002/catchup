@@ -34,13 +34,14 @@
 	let colourUndelivered = $state('');
 	const colourStatus = $derived(colourUndelivered || form?.colourError || '');
 
-	// With scripts running, a picked colour is drawn by reloading the page's data (the layout's
-	// `accent`) and nothing else: `form` is left alone, so a refused field above keeps what was
-	// typed and its reason. A tap with no signal keeps the page and says so.
+	// The action answers a pick with a redirect back to this page. With scripts running that is
+	// not followed: the page is already here, so its data is reloaded (the layout's `accent`) and
+	// nothing else. The page does not jump to its top, and `form` is left alone, so a refused field
+	// above keeps what was typed and its reason. A tap with no signal keeps the page and says so.
 	const pickColour: SubmitFunction = () => {
 		colourUndelivered = '';
 		return async ({ result, update }) => {
-			if (result.type === 'success') await refreshAll();
+			if (result.type === 'redirect') await refreshAll();
 			else if (result.type === 'error' && result.status === undefined) {
 				colourUndelivered = undeliveredMessage(
 					result.error,
@@ -117,8 +118,8 @@
 
 	<!--
 		The colour of buttons and links on this device (see `#lib/accent.ts`). Each swatch is a
-		submit button, so a tap works before the page's scripts have loaded: the answer is this
-		page, already in the new colour.
+		submit button, so a tap works before the page's scripts have loaded: the answer leads back
+		to this page, in the new colour.
 	-->
 	<section class="card stack" aria-labelledby="colour-heading">
 		<h2 id="colour-heading">Colour</h2>
@@ -244,19 +245,26 @@
 		-webkit-tap-highlight-color: transparent;
 	}
 
+	/* The disc is what the button is for: forced colours must not blank it. */
 	.swatch::before {
 		width: 2rem;
 		height: 2rem;
 		border-radius: 50%;
 		background: var(--swatch-light);
 		content: '';
+		forced-color-adjust: none;
 	}
 
-	/* The colour in use: a ring around its disc. */
+	/* The colour in use: a ring around its disc. An outline, which forced colours keep. */
 	.swatch[aria-pressed='true']::before {
-		box-shadow:
-			0 0 0 2px var(--color-surface),
-			0 0 0 4px var(--color-text);
+		outline: 2px solid var(--color-text);
+		outline-offset: 2px;
+	}
+
+	@media (forced-colors: active) {
+		.swatch[aria-pressed='true']::before {
+			outline-color: CanvasText;
+		}
 	}
 
 	@media (prefers-color-scheme: dark) {

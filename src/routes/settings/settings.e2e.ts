@@ -173,6 +173,14 @@ test('a colour cookie that names no preset gives the default colour and is not p
 	);
 	expect(await page.content()).not.toContain('no-such-colour-anywhere');
 
+	// The stylesheet starts from the same colour: with the layout's own values taken away, the
+	// button is still the default's, not blank.
+	await page.evaluate(() => document.querySelector('.app')?.removeAttribute('style'));
+	await expect(page.getByRole('button', { name: 'Save' })).toHaveCSS(
+		'background-color',
+		rgb(TEAL.light.accent)
+	);
+
 	const response = await page.request.post('/settings?/colour', {
 		form: { accent: 'no-such-colour-anywhere' },
 		headers: { origin: baseURL! }
@@ -282,6 +290,8 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 
 		await purple.click();
 
+		// The answer led back to the page's own address: a reload posts nothing again.
+		await expect(page).toHaveURL('/settings');
 		await expect(page.getByRole('button', { name: 'Save' })).toHaveCSS(
 			'background-color',
 			rgb(PURPLE.light.accent)

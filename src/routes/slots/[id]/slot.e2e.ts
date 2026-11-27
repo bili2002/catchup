@@ -39,8 +39,11 @@ function title(page: Page) {
  * test is busy, however slow the machine, and its 15-second timer starts at exactly zero.
  */
 async function openWithClockStopped(page: Page, path: string): Promise<void> {
-	const start = new Date();
-	await page.clock.install({ time: start });
+	// The clock runs from the moment it is installed, so it is installed a minute back and then
+	// stopped at this moment. Stopping it at the time it was installed with fails ("Cannot
+	// fast-forward to the past") whenever a tick gets in between, as on a busy machine.
+	const start = Date.now();
+	await page.clock.install({ time: start - 60_000 });
 	await page.clock.pauseAt(start);
 	await page.goto(path);
 	await hydrated(page);

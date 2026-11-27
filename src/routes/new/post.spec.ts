@@ -26,7 +26,7 @@ function setUp() {
 	const ana = insertUser(db, { displayName: 'Ana' }, NOW);
 	const told: string[] = [];
 	const post = (input: Parameters<typeof postSlot>[2], owner: User = ana): PostOutcome =>
-		postSlot(db, owner, input, NOW, (slotId) => told.push(slotId));
+		postSlot(db, owner.id, input, NOW, (slotId) => told.push(slotId));
 	return { db, ana, told, post };
 }
 

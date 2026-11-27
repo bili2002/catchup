@@ -4,7 +4,6 @@
 // and writes slots).
 
 import type { Db } from '#lib/server/db/open.ts';
-import type { User } from '#lib/server/db/schema.ts';
 import {
 	createSlot,
 	getSlotForViewer,
@@ -53,8 +52,8 @@ export type PostOutcome =
 	{ kind: 'posted'; slotId: string } | { kind: 'refused'; error: CreateSlotError };
 
 /**
- * Posts "I'm free" for `owner` and tells their friends through `notify`, exactly once per slot
- * made. `notify` is `notifySlotPosted`; it is passed in so a test can count the calls.
+ * Posts "I'm free" for the person with id `ownerId` and tells their friends through `notify`,
+ * exactly once per slot made. `notify` is `notifySlotPosted`; it is passed in so a test can count the calls.
  *
  * Asking again for exactly the slot that is already there (same start, same end, same note: a
  * second tap before the first answer arrived) is not a refusal. The outcome is that slot, and
@@ -63,12 +62,12 @@ export type PostOutcome =
  */
 export function postSlot(
 	db: Db,
-	owner: User,
+	ownerId: string,
 	input: SlotWindow & { note?: string | null },
 	now: number,
 	notify: (slotId: string) => void
 ): PostOutcome {
-	const created = createSlot(db, owner.id, input, now);
+	const created = createSlot(db, ownerId, input, now);
 	if (created.ok) {
 		notify(created.value.id);
 		return { kind: 'posted', slotId: created.value.id };
@@ -81,7 +80,7 @@ export function postSlot(
 	) {
 		// The note as `createSlot` would have stored it: trimmed, and nothing for an empty one.
 		const note = input.note?.trim() || null;
-		const existing = getSlotForViewer(db, error.clash.id, owner.id, now);
+		const existing = getSlotForViewer(db, error.clash.id, ownerId, now);
 		if (existing && existing.note === note) return { kind: 'posted', slotId: existing.id };
 	}
 	return { kind: 'refused', error };

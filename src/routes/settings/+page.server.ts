@@ -48,14 +48,19 @@ export const actions: Actions = {
 	/**
 	 * Picks the accent colour for this device. Field: `accent`, the id of one of the presets in
 	 * `#lib/accent.ts`; anything else is refused and changes nothing. The choice is a cookie, kept
-	 * for a year (HttpOnly, SameSite=Lax and Secure come from SvelteKit's defaults). The layout's
-	 * load reads it, also when it runs straight after this action for a post without scripts.
+	 * for a year (HttpOnly, SameSite=Lax and Secure come from SvelteKit's defaults), which the
+	 * layout's load reads.
+	 *
+	 * The answer is a redirect back to the page: without scripts the browser then shows Settings
+	 * in the new colour at its own address, and a reload posts nothing again. With scripts the
+	 * page takes the redirect as its cue to reload its data where it stands (see `pickColour`).
 	 */
 	colour: async ({ locals, cookies, request }) => {
 		if (!locals.user) redirect(303, '/welcome');
 		const picked = findAccent((await request.formData()).get('accent'));
 		if (!picked) return fail(400, { colourError: 'Pick one of the colours on offer' });
 		cookies.set(ACCENT_COOKIE, picked.id, { path: '/', maxAge: ACCENT_COOKIE_MAX_AGE_S });
+		redirect(303, '/settings');
 	},
 
 	/** Makes a one-time link that signs another phone or browser in as me. */

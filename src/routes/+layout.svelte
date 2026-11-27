@@ -176,11 +176,15 @@
 	 * button floating over the column would lie on the days while they scroll under it. There the
 	 * button sits in the bar instead, right of the tabs and in line with the grid's right edge:
 	 * the bar is already in front of the page, so the button covers nothing more.
+	 *
+	 * The breakpoint and the grid's width (`min(100vw - 4rem, 70rem)`, its `--wide`) are the week
+	 * screen's own, from the media block at the end of `src/routes/week/+page.svelte`: change
+	 * them in both places. `week.e2e.ts` checks that the two edges meet.
 	 */
 	@media (min-width: 56rem) {
 		.free-button.beside-grid {
 			top: 0.375rem;
-			right: max(2rem, env(safe-area-inset-right), calc(50% - 35rem));
+			right: max(env(safe-area-inset-right), calc((100% - min(100vw - 4rem, 70rem)) / 2));
 			bottom: calc(0.375rem + env(safe-area-inset-bottom));
 			min-height: var(--tap);
 			font-size: var(--text-md);

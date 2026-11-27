@@ -67,8 +67,11 @@ function dateOf(ms: number): string {
  * when the test calls `page.clock.fastForward`, so its 30-second timer starts at exactly zero.
  */
 async function openWithClockStopped(page: Page, path: string): Promise<void> {
-	const start = new Date();
-	await page.clock.install({ time: start });
+	// The clock runs from the moment it is installed, so it is installed a minute back and then
+	// stopped at this moment. Stopping it at the time it was installed with fails ("Cannot
+	// fast-forward to the past") whenever a tick gets in between, as on a busy machine.
+	const start = Date.now();
+	await page.clock.install({ time: start - 60_000 });
 	await page.clock.pauseAt(start);
 	await page.goto(path);
 	await hydrated(page);
@@ -499,6 +502,12 @@ test.describe('on a wide screen', () => {
 			await expect(days).toHaveCount(7);
 			const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight);
 			expect(pageHeight).toBeGreaterThan(800);
+
+			// In line with the grid: the button ends where the last day does. The layout and the
+			// week screen each work that edge out; this is what holds the two together.
+			const lastDay = await boxOf(days.last());
+			const resting = await boxOf(free);
+			expect(resting.x + resting.width).toBeCloseTo(lastDay.x + lastDay.width, 0);
 
 			for (let top = 0; top < pageHeight; top += 100) {
 				await page.evaluate((y) => window.scrollTo(0, y), top);
