@@ -507,6 +507,114 @@ test('a claim tapped while offline says so and can be tapped again', async ({ pa
 	expect(stored(slot)).toMatchObject({ status: 'claimed', claimedBy: bob.id });
 });
 
+test('a confirm tapped while offline keeps the call buttons, says so, and works when back', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana', phone: '+15550100' });
+	const bob = seedUser({ displayName: 'Bob' });
+	befriend(ana, bob);
+	const slot = seedSlot(ana, { claimedBy: bob.id });
+	await signIn(context, bob);
+	await page.goto(`/slots/${slot.id}`);
+	await hydrated(page);
+	const whatsApp = page.getByRole('link', { name: 'WhatsApp', exact: true });
+	const giveBack = page.getByRole('button', { name: 'Yes, give it back' });
+	await page.getByText("Can't make it", { exact: true }).click();
+
+	await context.setOffline(true);
+	await giveBack.click();
+
+	await expect(
+		page.getByRole('status').filter({
+			hasText: "You're offline, so nothing was changed. Tap again in a moment."
+		})
+	).toBeVisible();
+	// Still the same page: the way to start the call is not lost to an error page.
+	await expect(page).toHaveURL(`/slots/${slot.id}`);
+	await expect(whatsApp).toBeVisible();
+	await expect(giveBack).toBeEnabled();
+	expect(stored(slot)).toMatchObject({ status: 'claimed', claimedBy: bob.id });
+
+	await context.setOffline(false);
+	await giveBack.click();
+
+	await expect(page.getByRole('status').filter({ hasText: 'You gave it back.' })).toBeVisible();
+	expect(stored(slot)).toMatchObject({ status: 'open', claimedBy: null, releasedBy: bob.id });
+});
+
+test('a claim the server refuses before the action runs shows the server’s reason', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	const bob = seedUser({ displayName: 'Bob' });
+	befriend(ana, bob);
+	const slot = seedSlot(ana);
+	await signIn(context, bob);
+	await page.goto(`/slots/${slot.id}`);
+	await hydrated(page);
+	// What SvelteKit answers when the Origin header is not the site's own.
+	await page.route(
+		(url) => url.search.startsWith('?/claim'),
+		(route) =>
+			route.fulfill({
+				status: 403,
+				contentType: 'application/json',
+				body: JSON.stringify({ message: 'Cross-site POST form submissions are forbidden' })
+			})
+	);
+
+	await page.getByRole('button', { name: 'Claim this call' }).click();
+
+	await expect(
+		page.getByRole('status').filter({
+			hasText: "Cross-site POST form submissions are forbidden, so the call isn't yours yet."
+		})
+	).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Claim this call' })).toBeEnabled();
+	expect(stored(slot).status).toBe('open');
+});
+
+test('the confirm button is off while its post is under way, so a double tap is one post', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	const bob = seedUser({ displayName: 'Bob' });
+	befriend(ana, bob);
+	const slot = seedSlot(ana, { claimedBy: bob.id });
+	await signIn(context, bob);
+	await page.goto(`/slots/${slot.id}`);
+	await hydrated(page);
+	let posts = 0;
+	let letThrough: () => void = () => {};
+	const held = new Promise<void>((resolve) => (letThrough = resolve));
+	await page.route(
+		(url) => url.search.startsWith('?/release'),
+		async (route) => {
+			posts++;
+			await held;
+			await route.continue();
+		}
+	);
+	const giveBack = page.getByRole('button', { name: 'Yes, give it back' });
+	await page.getByText("Can't make it", { exact: true }).click();
+
+	await giveBack.click();
+	await expect(giveBack).toBeDisabled();
+	// The second tap of a double tap lands on a button that is off.
+	await giveBack.click({ force: true });
+	letThrough();
+
+	// With two posts the second would answer without the acknowledgement and win.
+	await expect(
+		page.getByRole('status').filter({ hasText: "You gave it back. Ana sees it's open again." })
+	).toBeVisible();
+	await expect(page).toHaveURL(`/slots/${slot.id}?released=1`);
+	expect(posts).toBe(1);
+});
+
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
 	test.use({ javaScriptEnabled: false });
 

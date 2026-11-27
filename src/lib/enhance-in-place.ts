@@ -1,0 +1,92 @@
+// For forms posted by the page's scripts (`use:enhance`): a post that never reached its action
+// leaves the page as it is and says why, instead of replacing it with the error page.
+
+import type { ActionResult, SubmitFunction } from '$app/forms';
+
+/** What SvelteKit's client calls a failure it knows nothing about, such as a request that failed. */
+const NO_CAUSE = 'Internal Error';
+
+export type InPlaceOptions = {
+	/**
+	 * Told why the last post changed nothing, and `''` when a new post starts. Show the text in a
+	 * `role="status"` line that is always in the page, near the button.
+	 */
+	onfailure: (message: string) => void;
+	/** Told `true` when a post starts and `false` when it is over: disable the button meanwhile. */
+	onsending?: (sending: boolean) => void;
+	/**
+	 * What is still the case because the post did not happen, to follow "so": "the call isn't
+	 * yours yet". Default "nothing was changed".
+	 */
+	unchanged?: string;
+	/** Called with the result once it has been applied to the page (not after a failed post). */
+	ondone?: (result: ActionResult) => void;
+};
+
+/**
+ * Why a post did not reach its action, in words for the person who tapped. `error` is the
+ * `error` of the action result; `online` is `navigator.onLine`.
+ *
+ * - offline → "You're offline, so «unchanged». Tap again in a moment."
+ * - the request failed or nothing useful came back → "Catchup didn't answer, so «unchanged». …"
+ * - the server refused it before the action ran (the origin check, a proxy's 429 or 502) → the
+ *   reason it gave, then ", so «unchanged»."
+ */
+export function undeliveredMessage(
+	error: unknown,
+	online: boolean,
+	unchanged = 'nothing was changed'
+): string {
+	if (!online) return `You're offline, so ${unchanged}. Tap again in a moment.`;
+	const cause =
+		typeof error === 'object' &&
+		error !== null &&
+		'message' in error &&
+		typeof error.message === 'string'
+			? error.message
+			: '';
+	if (!cause || cause === NO_CAUSE) {
+		return `Catchup didn't answer, so ${unchanged}. Tap again in a moment.`;
+	}
+	return `${cause}, so ${unchanged}.`;
+}
+
+/**
+ * A submit function for `use:enhance` that behaves as `enhance` does by itself, except when the
+ * post never reached its action: the phone is offline, the request failed, or the server refused
+ * it first. `enhance` alone then replaces the page with the error page, whose "Try again" reloads
+ * and, offline, lands on the browser's "no connection" page. Here the page stays, `onfailure` is
+ * told why, and the button can be tapped again.
+ *
+ * An error the action itself raised still goes to the error page, with its real cause.
+ *
+ * ```svelte
+ * <form method="POST" action="?/claim"
+ *   use:enhance={enhanceInPlace({
+ *     onfailure: (message) => (failure = message),
+ *     onsending: (now) => (sending = now)
+ *   })}>
+ *   <button disabled={sending}>Claim</button>
+ * </form>
+ * <p role="status">{failure}</p>
+ * ```
+ */
+export function enhanceInPlace(options: InPlaceOptions): SubmitFunction {
+	return () => {
+		options.onsending?.(true);
+		options.onfailure('');
+		return async ({ result, update }) => {
+			try {
+				// `status` is there only on a result the action produced. Without it, no action ran.
+				if (result.type === 'error' && result.status === undefined) {
+					options.onfailure(undeliveredMessage(result.error, navigator.onLine, options.unchanged));
+					return;
+				}
+				await update();
+				options.ondone?.(result);
+			} finally {
+				options.onsending?.(false);
+			}
+		};
+	};
+}
