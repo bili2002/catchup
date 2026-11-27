@@ -6,6 +6,7 @@
 <script lang="ts">
 	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
 	import ContactLinks from './ContactLinks.svelte';
+	import SlotNote from './SlotNote.svelte';
 
 	type Props = {
 		heading: string;
@@ -17,13 +18,13 @@
 	let { heading, ownerName, note, contact }: Props = $props();
 </script>
 
-<div class="card stack yours">
+<div class="card stack settled">
 	<svg class="tick" viewBox="0 0 24 24" width="40" height="40" aria-hidden="true">
 		<circle cx="12" cy="12" r="11" />
 		<path d="m7 12.5 3.2 3.2L17 9" />
 	</svg>
 	<h1 class="page-title">{heading}</h1>
-	{#if note}<p class="note">“{note}”</p>{/if}
+	<SlotNote {note} />
 	<ContactLinks name={ownerName} {contact} primary fallback />
 </div>
 
@@ -39,11 +40,6 @@
 </ConfirmDetails>
 
 <style>
-	.yours {
-		border-color: var(--color-accent);
-		background: var(--color-accent-soft);
-	}
-
 	.tick circle {
 		fill: var(--color-accent);
 	}
@@ -54,10 +50,6 @@
 		stroke-width: 2.2;
 		stroke-linecap: round;
 		stroke-linejoin: round;
-	}
-
-	.note {
-		overflow-wrap: anywhere;
 	}
 
 	@media (prefers-reduced-motion: no-preference) {
