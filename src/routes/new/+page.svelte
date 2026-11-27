@@ -77,10 +77,17 @@
 	<title>I'm free · Catchup</title>
 </svelte:head>
 
-{#snippet clashLink(id: string | null | undefined)}
-	{#if id}
-		<a href={resolve('/slots/[id]', { id })}>See that slot</a>
-	{/if}
+<!--
+	Why a slot was not posted. When one of the person's own slots is in the way, there is a link to
+	it: cancelling that one is how its time is changed.
+-->
+{#snippet refusal(message: string, clashId?: string | null, id?: string)}
+	<div class="refusal" role="alert">
+		<p class="error-text" {id}>{message}</p>
+		{#if clashId}
+			<a class="see-slot" href={resolve('/slots/[id]', { id: clashId })}>See that slot</a>
+		{/if}
+	</div>
 {/snippet}
 
 <section class="stack">
@@ -154,12 +161,12 @@
 					<span>{preset.time}</span>
 				</button>
 				{#if presetError?.id === preset.id}
-					<p class="error-text">{presetError.message} {@render clashLink(presetError.clashId)}</p>
+					{@render refusal(presetError.message, presetError.clashId)}
 				{/if}
 			{/each}
 			<!-- A refusal about a preset that is no longer on offer (tonight's, late in the evening). -->
 			{#if presetError && !offered.some((preset) => preset.id === presetError.id)}
-				<p class="error-text">{presetError.message}</p>
+				{@render refusal(presetError.message)}
 			{/if}
 		</form>
 
@@ -213,10 +220,7 @@
 				</div>
 
 				{#if custom?.errors.when}
-					<p class="error-text" id="when-error">
-						{custom.errors.when}
-						{@render clashLink(custom.clashId)}
-					</p>
+					{@render refusal(custom.errors.when, custom.clashId, 'when-error')}
 				{/if}
 				{#if custom?.errors.length}
 					<p class="error-text" id="length-error">{custom.errors.length}</p>
@@ -290,7 +294,15 @@
 	}
 
 	.when .day,
-	.when .error-text {
+	.when .refusal,
+	.when > .error-text {
 		grid-column: 1 / -1;
+	}
+
+	.see-slot {
+		display: inline-flex;
+		align-items: center;
+		min-height: var(--tap);
+		font-weight: 600;
 	}
 </style>
