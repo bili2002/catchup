@@ -10,8 +10,11 @@
 
 	let { data, form }: PageProps = $props();
 
-	// A refused field shows what was typed, with its reason; the others show what is stored.
-	const shown = $derived({ ...data.profile, ...form?.typed });
+	// A refused field shows what was typed, with its reason; the others show what is stored. Each
+	// is a text of its own: when the page's data is reloaded and the text is the same (a colour was
+	// picked), the field is not written again, and something typed in it and not yet saved stays.
+	const shownName = $derived(form?.typed?.displayName ?? data.profile.displayName);
+	const shownPhone = $derived(form?.typed?.phone ?? data.profile.phone);
 	const errors = $derived(form?.errors ?? {});
 	const saveStatus = $derived(
 		form?.saved
@@ -32,8 +35,8 @@
 	const colourStatus = $derived(colourUndelivered || form?.colourError || '');
 
 	// With scripts running, a picked colour is drawn by reloading the page's data (the layout's
-	// `accent`) and nothing else: `form` is left alone, so the fields above keep what was typed
-	// and a refused one its reason. A tap with no signal keeps the page and says so.
+	// `accent`) and nothing else: `form` is left alone, so a refused field above keeps what was
+	// typed and its reason. A tap with no signal keeps the page and says so.
 	const pickColour: SubmitFunction = () => {
 		colourUndelivered = '';
 		return async ({ result, update }) => {
@@ -78,7 +81,7 @@
 				required
 				autocomplete="given-name"
 				autocapitalize="words"
-				value={shown.displayName}
+				value={shownName}
 				aria-invalid={errors.displayName ? 'true' : undefined}
 				aria-describedby={errors.displayName ? 'displayName-error' : undefined}
 			/>
@@ -95,7 +98,7 @@
 				type="tel"
 				autocomplete="tel"
 				placeholder="+15550100"
-				value={shown.phone}
+				value={shownPhone}
 				aria-invalid={errors.phone ? 'true' : undefined}
 				aria-describedby={errors.phone ? 'phone-error phone-hint' : 'phone-hint'}
 			/>
