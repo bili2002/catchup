@@ -22,7 +22,8 @@ const BOB_NOTE = 'call the landline';
 
 /**
  * Ana is friends with Bob, Mira and Teo; Bob and Mira are friends too. Niko knows nobody.
- * Ana and Bob have contact details.
+ * Ana and Bob have a phone number, and a reach note stored from before the number was the only
+ * contact detail: no view carries that note any more.
  */
 function people(db: Db) {
 	const ana = insertUser(db, { displayName: 'Ana', phone: ANA_PHONE, reachNote: ANA_NOTE }, NOW);
@@ -310,15 +311,21 @@ describe('getSlotForViewer', () => {
 			...core(slot, 'Ana'),
 			view: 'mine-claimed',
 			claimerName: 'Bob',
-			contact: { phone: BOB_PHONE, reachNote: BOB_NOTE },
+			contact: { phone: BOB_PHONE, reachNote: null },
 			...alone
 		});
 		expect(getSlotForViewer(db, slot.id, bob.id, NOW)).toEqual({
 			...core(slot, 'Ana'),
 			view: 'claimed-by-me',
-			contact: { phone: ANA_PHONE, reachNote: ANA_NOTE },
+			contact: { phone: ANA_PHONE, reachNote: null },
 			...alone
 		});
+		// The notes are stored, and stay on the server.
+		for (const viewer of [ana, bob]) {
+			const seen = JSON.stringify(getSlotForViewer(db, slot.id, viewer.id, NOW));
+			expect(seen).not.toContain(ANA_NOTE);
+			expect(seen).not.toContain(BOB_NOTE);
+		}
 
 		const third = getSlotForViewer(db, slot.id, mira.id, NOW);
 		expect(third).toEqual({ ...core(slot, 'Ana'), view: 'taken' });

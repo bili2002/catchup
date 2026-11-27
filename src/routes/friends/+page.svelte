@@ -57,11 +57,9 @@
 
 	<section class="card stack" aria-labelledby="invite-heading">
 		<h2 id="invite-heading">Your invite link</h2>
-		<p class="link">{data.inviteUrl}</p>
+		<!-- The link is not printed: the Share button is the way to get it out. -->
 		<p class="status new-link" class:idle={!form?.rotated} role="status">
-			{form?.rotated
-				? 'This is your new link, and the Share button now sends it. Links you shared before have stopped working.'
-				: ''}
+			{form?.rotated ? 'You have a new link. The old one has stopped working.' : ''}
 		</p>
 		<ShareButton
 			text={INVITE_TEXT}
@@ -69,7 +67,6 @@
 			label="Share"
 			primary={data.friends.length > 0}
 		/>
-		<p class="muted">Anyone who opens this link can connect with you.</p>
 
 		<ConfirmDetails
 			label="Get a new link"
@@ -103,12 +100,6 @@
 
 	.friends .card {
 		padding-block: var(--space-1);
-	}
-
-	.link {
-		color: var(--color-muted);
-		font-size: var(--text-sm);
-		overflow-wrap: anywhere;
 	}
 
 	.new-link {

@@ -29,13 +29,22 @@ const MIRA = 'Mira Joiner';
 const TEO = 'Teo Joiner';
 const KIM = 'Kim Mutual';
 
-const CONTACT = {
+/** What is stored for each of them. The notes are from before the phone number was the only detail. */
+const STORED = {
 	ana: { phone: '+15550100', reachNote: 'WhatsApp is best' },
 	bob: { phone: '+15550101', reachNote: 'call the landline' },
 	mira: { phone: '+15550102', reachNote: 'text me first' },
 	teo: { phone: '+15550103', reachNote: 'evenings only' }
 };
-const SECRETS = Object.values(CONTACT).flatMap((contact) => [contact.phone, contact.reachNote]);
+/** What a friend on the same call gets of it: the number. A stored note is never sent on. */
+const onCall = (stored: { phone: string }) => ({ phone: stored.phone, reachNote: null });
+const CONTACT = {
+	ana: onCall(STORED.ana),
+	bob: onCall(STORED.bob),
+	mira: onCall(STORED.mira),
+	teo: onCall(STORED.teo)
+};
+const SECRETS = Object.values(STORED).flatMap((contact) => [contact.phone, contact.reachNote]);
 
 /**
  * Ana (the owner) and Bob (the claimer) are friends. Mira, Teo and Kim are friends with both of
@@ -45,10 +54,10 @@ const SECRETS = Object.values(CONTACT).flatMap((contact) => [contact.phone, cont
 function people(db: Db) {
 	const person = (displayName: string, contact?: { phone: string; reachNote: string }) =>
 		insertUser(db, { displayName, ...contact }, NOW);
-	const ana = person(ANA, CONTACT.ana);
-	const bob = person(BOB, CONTACT.bob);
-	const mira = person(MIRA, CONTACT.mira);
-	const teo = person(TEO, CONTACT.teo);
+	const ana = person(ANA, STORED.ana);
+	const bob = person(BOB, STORED.bob);
+	const mira = person(MIRA, STORED.mira);
+	const teo = person(TEO, STORED.teo);
 	const kim = person(KIM);
 	const onlyAnas = person('Friend of Ana only');
 	const onlyBobs = person('Friend of Bob only');
@@ -161,14 +170,14 @@ describe('an opened catch-up with two joiners', () => {
 				others: [{ name: TEO, contact: null }]
 			}
 		});
-		expectNoneOf(mirasView, [CONTACT.teo.phone, CONTACT.teo.reachNote, teo.id]);
+		expectNoneOf(mirasView, [CONTACT.teo.phone, STORED.teo.reachNote, teo.id]);
 
 		const teosView = seenBy(db, slot, teo);
 		expect(teosView.page).toMatchObject({
 			view: 'joined',
 			others: [{ name: MIRA, contact: null }]
 		});
-		expectNoneOf(teosView, [CONTACT.mira.phone, CONTACT.mira.reachNote, mira.id]);
+		expectNoneOf(teosView, [CONTACT.mira.phone, STORED.mira.reachNote, mira.id]);
 	});
 
 	it('shows a mutual friend who has not joined the claimer, the joiners they know, and a number for the rest', () => {
@@ -301,7 +310,7 @@ describe('an opened catch-up with two joiners', () => {
 			contact: CONTACT.ana,
 			claimerContact: null
 		});
-		expectNoneOf(seen, [CONTACT.bob.phone, CONTACT.bob.reachNote]);
+		expectNoneOf(seen, [CONTACT.bob.phone, STORED.bob.reachNote]);
 		// And the claimer still sees her name, and no longer her details.
 		expect(seenBy(db, slot, bob).page).toMatchObject({
 			others: [
@@ -354,7 +363,7 @@ describe('a claimer who took over from the one who gave it back', () => {
 				others: [{ name: MIRA, contact: null }]
 			}
 		});
-		expectNoneOf(teosView, [CONTACT.mira.phone, CONTACT.mira.reachNote]);
+		expectNoneOf(teosView, [CONTACT.mira.phone, STORED.mira.reachNote]);
 
 		const mirasView = seenBy(db, slot, mira);
 		expect(mirasView.page).toEqual({
@@ -365,7 +374,7 @@ describe('a claimer who took over from the one who gave it back', () => {
 			claimerContact: null,
 			others: []
 		});
-		expectNoneOf(mirasView, [CONTACT.teo.phone, CONTACT.teo.reachNote, BOB]);
+		expectNoneOf(mirasView, [CONTACT.teo.phone, STORED.teo.reachNote, BOB]);
 
 		expect(seenBy(db, slot, ana).page).toEqual({
 			...core(slot),

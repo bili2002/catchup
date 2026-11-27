@@ -1,26 +1,24 @@
 <!--
 	@component
 	How to reach the other person of a claimed slot: "WhatsApp" and "Call" when they gave a phone
-	number, and their own note on how to reach them when they wrote one.
+	number, and "Message «name» the way you usually do" when they gave none.
 
 	Props:
 	- `name` — the other person's name.
-	- `contact` — their `{ phone, reachNote }` from the slot rules; either may be `null`.
+	- `contact` — theirs from the slot rules; the phone number is the only part shown, and it may
+	  be `null`.
 	- `primary` — the viewer is the one who calls: WhatsApp becomes the biggest thing on the page.
-	- `fallback` — say "Message «name» the way you usually do" when there is neither a number nor
-	  a note. For the caller only.
 -->
 <script lang="ts">
 	import { whatsAppNumber } from './slot-page.ts';
 
 	type Props = {
 		name: string;
-		contact: { phone: string | null; reachNote: string | null };
+		contact: { phone: string | null };
 		primary?: boolean;
-		fallback?: boolean;
 	};
 
-	let { name, contact, primary = false, fallback = false }: Props = $props();
+	let { name, contact, primary = false }: Props = $props();
 </script>
 
 {#if contact.phone}
@@ -40,10 +38,7 @@
 		</a>
 		<a class="btn btn-block" class:big={primary} href="tel:{contact.phone}">Call</a>
 	</div>
-{/if}
-{#if contact.reachNote}
-	<p>{name} says: “{contact.reachNote}”</p>
-{:else if fallback && !contact.phone}
+{:else}
 	<p>Message {name} the way you usually do</p>
 {/if}
 

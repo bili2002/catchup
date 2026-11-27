@@ -254,16 +254,17 @@ export function listFeed(db: Db, viewerId: string, now: number): FeedRow[] {
 		);
 }
 
+/**
+ * A phone number is the only contact detail there is now. `reachNote` stays in the shape and is
+ * always `null`: the notes people once wrote are still stored, but nobody can see or change
+ * theirs any more, so none leaves the server.
+ */
 function contactOf(db: Db, userId: string | null): Contact {
 	const person =
 		userId === null
 			? undefined
-			: db
-					.select({ phone: users.phone, reachNote: users.reachNote })
-					.from(users)
-					.where(eq(users.id, userId))
-					.get();
-	return person ?? { phone: null, reachNote: null };
+			: db.select({ phone: users.phone }).from(users).where(eq(users.id, userId)).get();
+	return { phone: person?.phone ?? null, reachNote: null };
 }
 
 /**
