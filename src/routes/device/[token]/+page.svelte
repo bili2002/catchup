@@ -25,16 +25,25 @@
 			<button class="btn btn-primary btn-block" type="submit">Sign in as {data.name}</button>
 		</form>
 	{:else}
-		<h1 class="page-title">This sign-in link can't be used any more</h1>
-		<p>A sign-in link works once, and only for a short while after it was made.</p>
-		<p class="card">
-			To get a new one, take the phone or browser where you're signed in, open Settings → Add
-			another device, and open the new link here.
-		</p>
-		<!-- An app on the Home Screen has no address bar to open a new link in. -->
+		<!--
+			Only a browser that is not signed in gets here (the load sends everybody else to the
+			feed), and often nobody opened a link at all: an app on the Home Screen starts at its
+			sign-in link every time, also long after that link was used and its person signed out. So
+			what to do comes first, and what became of the link last.
+		-->
+		<h1 class="page-title">You're not signed in on this device</h1>
+		<p>Type a sign-in code to get in.</p>
 		<p>
-			Opened Catchup from your Home Screen? A link can't be opened there, so
-			<a href={resolve('/welcome')}>type a sign-in code</a> instead.
+			<a class="btn btn-primary btn-block" href={resolve('/welcome')}>Type a sign-in code</a>
+		</p>
+		<p class="muted">
+			You get a code where you're signed in: open Settings → Install Catchup there and tap "Show a
+			sign-in code".
+		</p>
+		<p class="card muted">
+			This sign-in link can't be used any more: a link works once, and only for a short while after
+			it was made. To get a new one, take the phone or browser where you're signed in, open Settings
+			→ Add another device, and open the new link here.
 		</p>
 	{/if}
 </section>

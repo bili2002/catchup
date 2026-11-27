@@ -153,8 +153,11 @@ test.describe('on Android', () => {
 		await hydrated(page);
 		await page.evaluate(() => {
 			const offer = new Event('beforeinstallprompt', { cancelable: true });
+			let refusals = 1;
 			Object.assign(offer, {
+				// Refuses the first tap, as a browser may, and opens on the second.
 				prompt: () => {
+					if (refusals-- > 0) return Promise.reject(new Error('Not now'));
 					document.body.dataset.prompted = 'yes';
 					return Promise.resolve();
 				}
@@ -168,8 +171,14 @@ test.describe('on Android', () => {
 		await expect(
 			page.getByText('Open your browser\'s menu (⋮) and tap "Add to Home screen"')
 		).toHaveCount(0);
+		// A tap the browser refuses says why, and the button stays for another go.
+		await page.getByRole('button', { name: 'Install Catchup' }).click();
+		await expect(
+			page.getByText("Your browser didn't open its install window (Not now). Tap the button again")
+		).toBeVisible();
 		await page.getByRole('button', { name: 'Install Catchup' }).click();
 		await expect(page.locator('body')).toHaveAttribute('data-prompted', 'yes');
+		await expect(page.getByText("Your browser didn't open its install window")).toHaveCount(0);
 		await expect(page.locator('body')).toHaveAttribute('data-banner-stopped', 'true');
 		// A prompt can be shown once: the line about the menu is back.
 		await expect(page.getByRole('button', { name: 'Install Catchup' })).toHaveCount(0);
@@ -193,6 +202,51 @@ test('on a desktop browser the guide says where to look', async ({ page, context
 	await expect(page.getByRole('listitem')).toHaveCount(0);
 });
 
+test.describe('in Safari on a Mac, or on an iPad that calls itself one', () => {
+	test.use({
+		userAgent:
+			'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15'
+	});
+
+	test('the guide names File → Add to Dock, and the way to the code is a full-size button', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		await signIn(context, ana);
+		await page.goto('/settings/install');
+		await hydrated(page);
+
+		// No touch screen here, so once the scripts have looked it is a Mac and only a Mac.
+		await expect(
+			page.getByText('In Safari on a Mac, open the File menu and choose "Add to Dock".')
+		).toBeVisible();
+		await expect(page.getByText('On an iPad')).toHaveCount(0);
+		await expect(page.getByText("can't install pages")).toHaveCount(0);
+		const back = page.getByRole('link', { name: 'Back to Settings' });
+		expect((await back.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+	});
+});
+
+test.describe("in Safari on a Mac or an iPad, before the page's scripts can tell which", () => {
+	test.use({
+		javaScriptEnabled: false,
+		userAgent:
+			'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15'
+	});
+
+	test('the guide says what to do on either', async ({ page, context }) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		await signIn(context, ana);
+		await page.goto('/settings/install');
+
+		await expect(
+			page.getByText('In Safari on a Mac, open the File menu and choose "Add to Dock".')
+		).toBeVisible();
+		await expect(page.getByText('On an iPad, tap Share, then "Add to Home Screen".')).toBeVisible();
+	});
+});
+
 test.describe('opened from the Home Screen', () => {
 	test('coming to the guide from Settings says "You\'re all set"', async ({ page, context }) => {
 		const ana = seedUser({ displayName: 'Ana' });
@@ -207,10 +261,12 @@ test.describe('opened from the Home Screen', () => {
 		await expect(page.getByText("You're all set.")).toBeVisible();
 		await expect(page.getByText('Look for the install icon')).toBeHidden();
 		await expect(page.getByRole('link', { name: 'Go to the feed' })).toBeVisible();
-		// It stays: only a launch at this page is sent on. The pause is for a navigation the page
-		// might wrongly have started when it decided it was installed.
-		await page.waitForTimeout(500);
+		// It stays: only a launch at this page is sent on. Had the page wrongly started for the
+		// feed when it decided it was installed, this post and its answer would not end here.
+		await page.getByRole('button', { name: 'Show a sign-in code' }).click();
+		await expect(page.locator('output')).toHaveText(A_CODE);
 		await expect(page).toHaveURL('/settings/install');
+		await expect(page.getByText("You're all set.")).toBeVisible();
 	});
 
 	test('an app that launches at the guide goes to the feed', async ({ page, context }) => {

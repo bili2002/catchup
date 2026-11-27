@@ -5,6 +5,7 @@
 // A code is only about 40 bits, so this is the one place where one may meet the database, and it
 // is behind a limit on wrong tries.
 
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import {
 	createDeviceLink,
 	redeemDeviceLink,
@@ -12,7 +13,7 @@ import {
 	SHORT_CODE_LENGTH
 } from '#lib/server/auth/device-links.ts';
 import type { Db } from '#lib/server/db/open.ts';
-import type { User } from '#lib/server/db/schema.ts';
+import { deviceLinks, type User } from '#lib/server/db/schema.ts';
 import { allow, spent } from '#lib/server/rate-limit.ts';
 import { err, ok, type Result } from '#lib/server/result.ts';
 
@@ -25,15 +26,39 @@ export const SIGN_IN_CODE_WINDOW_MS = 10 * MINUTE_MS;
 
 const SEPARATORS = /[\s-]+/g;
 
-/** A code that signs one device in as `userId`: works once, for 10 minutes. */
+/**
+ * A code that signs one device in as `userId`: works once, for 10 minutes. It replaces the typed
+ * codes that person had not used yet: once a new code is on the screen, one seen there earlier
+ * (over a shoulder, in a screenshot) opens nothing.
+ *
+ * The table has no column for what kind of link a row is. A typed code is known by two things
+ * together: no session made it (unlike a manifest code), and it lasts exactly
+ * `SIGN_IN_CODE_TTL_MS` (an "add another device" link lasts 15 minutes and is left alone).
+ * Nothing else may make a link that fits both.
+ */
 export function createSignInCode(
 	db: Db,
 	userId: string,
 	now: number
 ): { code: string; expiresAt: number } {
-	// No `sessionId`: that is for the codes in manifest addresses, which are counted per session.
-	const code = createDeviceLink(db, userId, { ttlMs: SIGN_IN_CODE_TTL_MS, short: true }, now);
-	return { code, expiresAt: now + SIGN_IN_CODE_TTL_MS };
+	return db.transaction(
+		() => {
+			// Through `db`, not a transaction handle: with better-sqlite3 it is the same connection.
+			db.delete(deviceLinks)
+				.where(
+					and(
+						eq(deviceLinks.userId, userId),
+						isNull(deviceLinks.sessionId),
+						isNull(deviceLinks.usedAt),
+						sql`${deviceLinks.expiresAt} - ${deviceLinks.createdAt} = ${SIGN_IN_CODE_TTL_MS}`
+					)
+				)
+				.run();
+			const code = createDeviceLink(db, userId, { ttlMs: SIGN_IN_CODE_TTL_MS, short: true }, now);
+			return { code, expiresAt: now + SIGN_IN_CODE_TTL_MS };
+		},
+		{ behavior: 'immediate' }
+	);
 }
 
 /**

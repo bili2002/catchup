@@ -15,7 +15,8 @@ type Input = Parameters<typeof handleError>[0];
 
 const event = {
 	request: new Request('http://localhost/slots/abc', { method: 'POST' }),
-	url: new URL('http://localhost/slots/abc')
+	url: new URL('http://localhost/slots/abc'),
+	route: { id: '/slots/[id]' }
 } as Input['event'];
 
 type HandleInput = Parameters<typeof handle>[0];
@@ -87,7 +88,46 @@ describe('handleError', () => {
 		expect(shown?.ref).toMatch(/^[0-9A-F]{6}$/);
 		expect(shown?.message).toBe(`Something broke on our side (ref ${shown?.ref})`);
 		expect(JSON.stringify(shown)).not.toContain('SQLITE_BUSY');
-		expect(log).toHaveBeenCalledWith(`[ref ${shown?.ref}] POST /slots/abc failed:`, cause);
+		expect(log).toHaveBeenCalledWith(`[ref ${shown?.ref}] POST /slots/[id] failed:`, cause);
+	});
+
+	it('never writes a sign-in code or an invite token to the log', async () => {
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const code = 'q7Jx2mVb9Lk4TnWc8Rf1Yh6Zs3Dg5Pa0Ue_Io-AbCdE';
+		for (const [path, route] of [
+			[`/device/${code}`, '/device/[token]'],
+			[`/join/${code}`, '/join/[token]']
+		]) {
+			const failed = {
+				request: new Request(`http://localhost${path}?next=/slots/${code}`),
+				url: new URL(`http://localhost${path}?next=/slots/${code}`),
+				route: { id: route }
+			} as Input['event'];
+
+			const shown = await handleError({ kind: 'unknown', error: new Error('busy'), event: failed });
+
+			expect(log).toHaveBeenLastCalledWith(
+				`[ref ${shown?.ref}] GET ${route} failed:`,
+				expect.any(Error)
+			);
+		}
+		expect(JSON.stringify(log.mock.calls)).not.toContain(code);
+	});
+
+	it('logs the address when it matches no route, since there is nothing else to go by', async () => {
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const lost = {
+			request: new Request('http://localhost/no-such-page'),
+			url: new URL('http://localhost/no-such-page'),
+			route: { id: null }
+		} as Input['event'];
+
+		const shown = await handleError({ kind: 'unknown', error: new Error('busy'), event: lost });
+
+		expect(log).toHaveBeenCalledWith(
+			`[ref ${shown?.ref}] GET /no-such-page failed:`,
+			expect.any(Error)
+		);
 	});
 
 	it('leaves expected and framework errors as they are', async () => {

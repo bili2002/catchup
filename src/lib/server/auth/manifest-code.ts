@@ -6,10 +6,10 @@
 // first launch lands on "Sign in as «Name»". The code is an ordinary one-time device link that
 // remembers which session made it.
 
-import { and, count, eq, gt, isNotNull, isNull } from 'drizzle-orm';
-import { createDeviceLink } from '#lib/server/auth/device-links.ts';
+import { and, count, eq, isNotNull, isNull } from 'drizzle-orm';
+import { createDeviceLink, usableLink } from '#lib/server/auth/device-links.ts';
 import type { Db } from '#lib/server/db/open.ts';
-import { deviceLinks } from '#lib/server/db/schema.ts';
+import { deviceLinks, sessions } from '#lib/server/db/schema.ts';
 import { hashToken } from '#lib/server/ids.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -30,12 +30,8 @@ export const MANIFEST_CODE_MAX_LIVE = 3;
 /** What `newToken()` makes: 43 base64url characters. A typed 8-character code never matches. */
 const CODE_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 
-function liveCodeOfSession(sessionId: string, now: number) {
-	return and(
-		eq(deviceLinks.sessionId, sessionId),
-		isNull(deviceLinks.usedAt),
-		gt(deviceLinks.expiresAt, now)
-	);
+function liveCodeOfSession(db: Db, sessionId: string, now: number) {
+	return and(eq(deviceLinks.sessionId, sessionId), usableLink(db, now));
 }
 
 /**
@@ -47,6 +43,9 @@ function liveCodeOfSession(sessionId: string, now: number) {
  *   That is the first page view, about every fourth day after it, the page view after a code was
  *   used, and a browser that lost the cookie.
  * - A session that already has 3 unused codes gets no more: `held` if it still works, else null.
+ * - A session that is revoked (or unknown) gets none. The hook checked the session when the
+ *   request came in, but another request may have signed it out since, and a code made after
+ *   that would outlive the sign-out. The check and the insert are one synchronous step.
  */
 export function manifestCodeFor(
 	db: Db,
@@ -54,13 +53,23 @@ export function manifestCodeFor(
 	now: number
 ): { code: string | null; minted: boolean } {
 	const { userId, sessionId } = input;
+	const session = db
+		.select({ id: sessions.id })
+		.from(sessions)
+		.where(and(eq(sessions.id, sessionId), isNull(sessions.revokedAt)))
+		.get();
+	if (!session) return { code: null, minted: false };
+
 	const held =
 		input.held && CODE_SHAPE.test(input.held)
 			? db
 					.select({ expiresAt: deviceLinks.expiresAt })
 					.from(deviceLinks)
 					.where(
-						and(eq(deviceLinks.tokenHash, hashToken(input.held)), liveCodeOfSession(sessionId, now))
+						and(
+							eq(deviceLinks.tokenHash, hashToken(input.held)),
+							liveCodeOfSession(db, sessionId, now)
+						)
 					)
 					.get()
 			: undefined;
@@ -71,7 +80,7 @@ export function manifestCodeFor(
 	const live = db
 		.select({ n: count() })
 		.from(deviceLinks)
-		.where(liveCodeOfSession(sessionId, now))
+		.where(liveCodeOfSession(db, sessionId, now))
 		.get();
 	if ((live?.n ?? 0) >= MANIFEST_CODE_MAX_LIVE) {
 		return { code: held && input.held ? input.held : null, minted: false };
@@ -82,8 +91,8 @@ export function manifestCodeFor(
 }
 
 /**
- * Whether `code` is an unused, unexpired code that a session made for its manifest address. Only
- * looks. Anything not shaped like such a code (a typed 8-character sign-in code above all) is
+ * Whether `code` is an unused, unexpired code that a session still signed in made for its manifest
+ * address. Only looks. Anything not shaped like such a code (a typed 8-character sign-in code above all) is
  * refused without the database being asked, so the manifest cannot be used to try short codes.
  */
 export function isLiveManifestCode(db: Db, code: string, now: number): boolean {
@@ -95,8 +104,7 @@ export function isLiveManifestCode(db: Db, code: string, now: number): boolean {
 			and(
 				eq(deviceLinks.tokenHash, hashToken(code)),
 				isNotNull(deviceLinks.sessionId),
-				isNull(deviceLinks.usedAt),
-				gt(deviceLinks.expiresAt, now)
+				usableLink(db, now)
 			)
 		)
 		.get();

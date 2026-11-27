@@ -27,6 +27,16 @@
 		if (installed && isLaunchPage()) void goto(resolve('/'), { replaceState: true });
 	});
 
+	/** What came of the install button: why nothing opened, or that the app is installed. */
+	const installOutcome = $derived(
+		installPrompt.failure ||
+			(installPrompt.installed
+				? platform === 'android'
+					? 'Installed. Open Catchup from your Home screen.'
+					: 'Installed. Catchup now has a window of its own.'
+				: '')
+	);
+
 	let sending = $state(false);
 	let failure = $state('');
 	// "ABCD EFGH": two groups are easier to carry from one screen to another.
@@ -90,6 +100,12 @@
 				<p class="card">
 					{#if platform === 'android'}
 						Open your browser's menu (⋮) and tap "Add to Home screen" or "Install app".
+					{:else if data.safariOnMacOrIpad}
+						In Safari on a Mac, open the File menu and choose "Add to Dock".
+						<!-- Until the page's scripts have looked, this may be an iPad calling itself a Mac. -->
+						{#if detected === null}
+							On an iPad, tap Share, then "Add to Home Screen".
+						{/if}
 					{:else}
 						Look for the install icon at the end of the address bar, or "Install Catchup" in your
 						browser's menu. A browser with neither can't install pages; Catchup works the same in a
@@ -98,12 +114,13 @@
 				</p>
 			{/if}
 			<!-- Always in the page, so that screen readers announce its text when it changes. -->
-			<p class="outcome" class:idle={!installPrompt.installed} role="status">
-				{installPrompt.installed
-					? platform === 'android'
-						? 'Installed. Open Catchup from your Home screen.'
-						: 'Installed. Catchup now has a window of its own.'
-					: ''}
+			<p
+				class="outcome"
+				class:idle={!installOutcome}
+				class:error-text={!!installPrompt.failure}
+				role="status"
+			>
+				{installOutcome}
 			</p>
 		{/if}
 	</div>
@@ -137,7 +154,7 @@
 		<p class="error-text outcome" class:idle={!failure} role="status">{failure}</p>
 	</section>
 
-	<p><a href={resolve('/settings')}>Back to Settings</a></p>
+	<p><a class="btn" href={resolve('/settings')}>Back to Settings</a></p>
 </section>
 
 <style>

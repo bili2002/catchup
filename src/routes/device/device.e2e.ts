@@ -5,7 +5,8 @@ import { deviceLinks, sessions, type User } from '#lib/server/db/schema.ts';
 import { seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
 
 const MINUTE = 60 * 1000;
-const DEAD = "This sign-in link can't be used any more";
+/** The screen for a link that no longer works, which only a signed-out browser is shown. */
+const DEAD = "You're not signed in on this device";
 
 function linkFor(user: User, options: { short?: boolean } = {}): string {
 	return createDeviceLink(seedDb(), user.id, { ttlMs: 15 * MINUTE, ...options }, Date.now());
@@ -60,16 +61,20 @@ test('a used link explains how to get a new one, or goes to the feed where signe
 	await expect(page).toHaveURL('/');
 	await expect(page.getByRole('heading', { name: 'Hi, Ana' })).toBeVisible();
 
-	// On a browser that is not signed in: how to get a new link, never "you need an invite".
 	const other = await browser.newContext();
 	const otherPage = await other.newPage();
 	await otherPage.goto(`/device/${token}`);
+	// On a browser that is not signed in: what to do first (an app on the Home Screen lands here
+	// on every launch once its person has signed out, and it cannot open a new link), then what
+	// became of the link. Never "you need an invite".
 	await expect(otherPage.getByRole('heading', { name: DEAD })).toBeVisible();
+	await expect(otherPage.getByText("This sign-in link can't be used any more")).toBeVisible();
 	await expect(otherPage.getByText('open Settings → Add another device')).toBeVisible();
 	await expect(otherPage.getByText(/invite/i)).toHaveCount(0);
 	await expect(otherPage.getByRole('button')).toHaveCount(0);
-	// A Home Screen app cannot open a link: it is pointed to where a code can be typed.
-	await otherPage.getByRole('link', { name: 'type a sign-in code' }).click();
+	const way = otherPage.getByRole('link', { name: 'Type a sign-in code' });
+	expect((await way.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+	await way.click();
 	await expect(otherPage).toHaveURL('/welcome');
 	await expect(otherPage.getByRole('textbox', { name: 'Sign-in code' })).toBeVisible();
 	await other.close();

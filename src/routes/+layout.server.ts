@@ -4,16 +4,16 @@ import {
 	manifestCodeFor
 } from '#lib/server/auth/manifest-code.ts';
 import { getDb } from '#lib/server/db/index.ts';
-import { isAppleDevice } from '#lib/platform.ts';
+import { needsManifestCode } from '#lib/platform.ts';
 import type { LayoutServerLoad } from './$types';
 
 /**
  * The sign-in code for this page's manifest address (see `manifest-code.ts`), or null.
  *
- * Only for a signed-in person on an Apple device: there a page added to the Home Screen starts
- * with storage of its own, signed out. Everywhere else an installed app shares the browser's
- * cookies, a code would do nothing, and a start address that changes would only make the browser
- * rebuild the installed app.
+ * Only for a signed-in person on an iPhone or iPad (and Safari on a Mac, which an iPad passes
+ * for): there a page added to the Home Screen starts with storage of its own, signed out.
+ * Everywhere else, Chrome, Edge and Firefox on a Mac included, an installed app shares the
+ * browser's cookies: a code would do nothing but sit unused in the app's start address.
  */
 function manifestCode({
 	locals,
@@ -26,7 +26,7 @@ function manifestCode({
 		if (held !== undefined) cookies.delete(MANIFEST_CODE_COOKIE, { path: '/' });
 		return null;
 	}
-	if (!isAppleDevice(request.headers.get('user-agent'))) return null;
+	if (!needsManifestCode(request.headers.get('user-agent'))) return null;
 
 	const { code, minted } = manifestCodeFor(
 		getDb(),

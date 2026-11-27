@@ -15,7 +15,7 @@ import {
 import { createSession, getUserBySessionToken, revokeSession } from '#lib/server/auth/sessions.ts';
 import { insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb, type Db } from '#lib/server/db/open.ts';
-import { deviceLinks } from '#lib/server/db/schema.ts';
+import { deviceLinks, sessions } from '#lib/server/db/schema.ts';
 import { hashToken } from '#lib/server/ids.ts';
 
 const NOW = Date.UTC(2026, 10, 26, 12, 0);
@@ -156,6 +156,43 @@ describe('manifestCodeFor', () => {
 		expect(peekDeviceLink(db, code!, NOW + MINUTE)).toBeNull();
 		expect(redeemDeviceLink(db, code!, NOW + MINUTE)).toBeNull();
 		expect(isLiveManifestCode(db, code!, NOW + MINUTE)).toBe(false);
+	});
+});
+
+describe('a session that is no longer signed in', () => {
+	it('is given no code: not a new one, and not the one it holds', () => {
+		const db = createTestDb();
+		const ana = signedIn(db);
+		const { code } = manifestCodeFor(db, { ...ana, held: undefined }, NOW);
+
+		// A request that passed the hook just before another one signed the session out.
+		revokeSession(db, ana.sessionId, NOW + MINUTE);
+
+		for (const held of [undefined, code!]) {
+			expect(manifestCodeFor(db, { ...ana, held }, NOW + MINUTE)).toEqual({
+				code: null,
+				minted: false
+			});
+		}
+		expect(linksOf(db, ana.sessionId)).toHaveLength(0);
+		expect(
+			manifestCodeFor(db, { ...ana, sessionId: 'no-such-session', held: undefined }, NOW)
+		).toEqual({ code: null, minted: false });
+		expect(db.select().from(deviceLinks).all()).toHaveLength(0);
+	});
+
+	it('has no live code even if a row of its survived the sign-out', () => {
+		const db = createTestDb();
+		const ana = signedIn(db);
+		const { code } = manifestCodeFor(db, { ...ana, held: undefined }, NOW);
+
+		// Revoked behind `revokeSession`'s back, so the code's row is not deleted.
+		db.update(sessions).set({ revokedAt: NOW }).where(eq(sessions.id, ana.sessionId)).run();
+
+		expect(linksOf(db, ana.sessionId)).toHaveLength(1);
+		expect(isLiveManifestCode(db, code!, NOW)).toBe(false);
+		expect(peekDeviceLink(db, code!, NOW)).toBeNull();
+		expect(redeemDeviceLink(db, code!, NOW)).toBeNull();
 	});
 });
 

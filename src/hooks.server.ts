@@ -86,6 +86,10 @@ export const handle: Handle = async ({ event, resolve }) => {
 export const handleError: HandleServerError = ({ kind, error, event }) => {
 	if (kind !== 'unknown') return;
 	const ref = randomBytes(3).toString('hex').toUpperCase();
-	console.error(`[ref ${ref}] ${event.request.method} ${event.url.pathname} failed:`, error);
+	// The route, not the address: `/device/<code>` and `/join/<token>` carry what signs somebody
+	// in or connects them, and a log is no place for that. An address with no route has no token
+	// this app knows.
+	const where = event.route.id ?? event.url.pathname;
+	console.error(`[ref ${ref}] ${event.request.method} ${where} failed:`, error);
 	return { message: `Something broke on our side (ref ${ref})`, ref };
 };

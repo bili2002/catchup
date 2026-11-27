@@ -2,9 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installPrompt, promptInstall, watchInstallPrompt } from '#lib/install-prompt.svelte.ts';
 
 /** What the browser sends when the page can be installed. */
-function offer() {
+function offer(prompt = vi.fn(() => Promise.resolve())) {
 	const event = new Event('beforeinstallprompt', { cancelable: true });
-	const prompt = vi.fn(() => Promise.resolve());
 	return { event: Object.assign(event, { prompt }), prompt };
 }
 
@@ -15,6 +14,7 @@ describe('the install prompt', () => {
 		vi.stubGlobal('window', new EventTarget());
 		installPrompt.available = false;
 		installPrompt.installed = false;
+		installPrompt.failure = '';
 		stop = watchInstallPrompt();
 	});
 
@@ -39,6 +39,40 @@ describe('the install prompt', () => {
 		// A prompt can be shown once: a second tap does nothing.
 		await promptInstall();
 		expect(prompt).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps the button and says why when the browser refuses to open the prompt', async () => {
+		const prompt = vi
+			.fn<() => Promise<void>>()
+			.mockRejectedValueOnce(new DOMException('The prompt needs a user gesture', 'NotAllowedError'))
+			.mockResolvedValue();
+		window.dispatchEvent(offer(prompt).event);
+
+		await expect(promptInstall()).resolves.toBeUndefined();
+
+		expect(installPrompt.available).toBe(true);
+		expect(installPrompt.failure).toBe(
+			'Your browser didn\'t open its install window (The prompt needs a user gesture). Tap the button again, or use "Add to Home screen" or "Install" in the browser\'s menu.'
+		);
+
+		// The next tap tries the same offer again, and the reason goes once it opens.
+		await promptInstall();
+		expect(prompt).toHaveBeenCalledTimes(2);
+		expect(installPrompt).toMatchObject({ available: false, failure: '' });
+	});
+
+	it('opens one prompt for two quick taps', async () => {
+		let opened = () => {};
+		const prompt = vi.fn(() => new Promise<void>((resolve) => (opened = resolve)));
+		window.dispatchEvent(offer(prompt).event);
+
+		const first = promptInstall();
+		await promptInstall();
+		opened();
+		await first;
+
+		expect(prompt).toHaveBeenCalledTimes(1);
+		expect(installPrompt).toMatchObject({ available: false, failure: '' });
 	});
 
 	it('does nothing when the browser never offered', async () => {

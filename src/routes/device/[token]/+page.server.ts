@@ -1,11 +1,9 @@
 import { fail, redirect } from '@sveltejs/kit';
 import {
-	createSession,
 	peekDeviceLinkUser,
 	redeemDeviceLink,
-	revokeSession,
-	setSessionCookie,
-	SHORT_CODE_LENGTH
+	SHORT_CODE_LENGTH,
+	signInAs
 } from '#lib/server/auth/index.ts';
 import { getDb } from '#lib/server/db/index.ts';
 import type { Actions, PageServerLoad } from './$types';
@@ -49,12 +47,8 @@ export const actions: Actions = {
 			// The load runs again and shows how to get a new link.
 			return fail(410);
 		}
-		// Already signed in as this person: keep the session (and the notifications tied to it).
-		// Otherwise the link's person replaces whoever was signed in on this browser.
-		if (locals.user?.id !== user.id) {
-			if (locals.sessionId) revokeSession(db, locals.sessionId, now);
-			setSessionCookie(cookies, createSession(db, user.id, now));
-		}
+		// The link's person replaces whoever was signed in on this browser; see `signInAs`.
+		signInAs(db, cookies, locals, user, now);
 		redirect(303, '/');
 	}
 };

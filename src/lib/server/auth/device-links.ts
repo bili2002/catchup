@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
-import { and, desc, eq, gt, isNull } from 'drizzle-orm';
+import { and, eq, exists, gt, isNull, or, sql } from 'drizzle-orm';
 import type { Db } from '#lib/server/db/open.ts';
-import { deviceLinks, users, type User } from '#lib/server/db/schema.ts';
+import { deviceLinks, sessions, users, type User } from '#lib/server/db/schema.ts';
 import { hashToken, newId, newToken } from '#lib/server/ids.ts';
 
 /** No 0/O, 1/I/L: the code is read off one screen and typed into another. */
@@ -26,7 +26,11 @@ function hashOf(token: string): string {
  * Makes a one-time token that signs another device in as `userId`. With `short: true` it is an
  * 8-character code to type by hand (about 40 bits, the one exception to the 128-bit rule: give it
  * a short `ttlMs` and rate-limit the place that redeems it). Only the token's hash is stored.
- * `sessionId` records which session asked, for `findLiveDeviceLinkForSession`.
+ *
+ * `sessionId` is not a note of who asked: a link that has one IS the code of that session's
+ * manifest address (`manifest-code.ts`). It counts toward the session's limit of unused codes, the
+ * manifest repeats it as the installed app's start address, it stops working when the session is
+ * revoked, and signing out deletes it. Pass it for nothing else; the table has no other marker.
  */
 export function createDeviceLink(
 	db: Db,
@@ -55,7 +59,28 @@ export function createDeviceLink(
 }
 
 /**
- * The person a link would sign in (id and name only), if the link is unused and unexpired;
+ * What makes a link usable: unused, unexpired, and, if a session made it, that session still
+ * signed in. (Signing out deletes a session's unused links as well; this is so that one made in
+ * the same instant, or by a path that forgot to, is dead all the same.)
+ */
+export function usableLink(db: Db, now: number) {
+	return and(
+		isNull(deviceLinks.usedAt),
+		gt(deviceLinks.expiresAt, now),
+		or(
+			isNull(deviceLinks.sessionId),
+			exists(
+				db
+					.select({ one: sql`1` })
+					.from(sessions)
+					.where(and(eq(sessions.id, deviceLinks.sessionId), isNull(sessions.revokedAt)))
+			)
+		)
+	);
+}
+
+/**
+ * The person a link would sign in (id and name only), if the link is usable (`usableLink`);
  * otherwise null. Changes nothing, so it is safe for a GET that a chat app may fetch for a
  * preview. The id is for comparing with whoever is signed in already, not for showing.
  */
@@ -68,13 +93,7 @@ export function peekDeviceLinkUser(
 		.select({ id: users.id, displayName: users.displayName })
 		.from(deviceLinks)
 		.innerJoin(users, eq(users.id, deviceLinks.userId))
-		.where(
-			and(
-				eq(deviceLinks.tokenHash, hashOf(token)),
-				isNull(deviceLinks.usedAt),
-				gt(deviceLinks.expiresAt, now)
-			)
-		)
+		.where(and(eq(deviceLinks.tokenHash, hashOf(token)), usableLink(db, now)))
 		.get();
 	return row ?? null;
 }
@@ -85,47 +104,17 @@ export function peekDeviceLink(db: Db, token: string, now: number): string | nul
 }
 
 /**
- * Uses the link up and returns its person, or null if it was already used, has expired or never
- * existed. One conditional UPDATE, so two devices racing on the same link cannot both win.
+ * Uses the link up and returns its person, or null if it was already used, has expired, never
+ * existed, or was made by a session that has since signed out. One conditional UPDATE, so two
+ * devices racing on the same link cannot both win.
  */
 export function redeemDeviceLink(db: Db, token: string, now: number): User | null {
 	const redeemed = db
 		.update(deviceLinks)
 		.set({ usedAt: now })
-		.where(
-			and(
-				eq(deviceLinks.tokenHash, hashOf(token)),
-				isNull(deviceLinks.usedAt),
-				gt(deviceLinks.expiresAt, now)
-			)
-		)
+		.where(and(eq(deviceLinks.tokenHash, hashOf(token)), usableLink(db, now)))
 		.returning({ userId: deviceLinks.userId })
 		.get();
 	if (!redeemed) return null;
 	return db.select().from(users).where(eq(users.id, redeemed.userId)).get() ?? null;
-}
-
-/**
- * When the newest still-usable (unused, unexpired) link made by this session was created, or null
- * if there is none. The token itself cannot be returned: only its hash exists.
- */
-export function findLiveDeviceLinkForSession(
-	db: Db,
-	sessionId: string,
-	now: number
-): { createdAt: number } | null {
-	const row = db
-		.select({ createdAt: deviceLinks.createdAt })
-		.from(deviceLinks)
-		.where(
-			and(
-				eq(deviceLinks.sessionId, sessionId),
-				isNull(deviceLinks.usedAt),
-				gt(deviceLinks.expiresAt, now)
-			)
-		)
-		.orderBy(desc(deviceLinks.createdAt))
-		.limit(1)
-		.get();
-	return row ?? null;
 }

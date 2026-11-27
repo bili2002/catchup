@@ -8,6 +8,7 @@ import {
 	SIGN_IN_CODE_TTL_MS,
 	SIGN_IN_CODE_WINDOW_MS
 } from '#lib/server/auth/sign-in-code.ts';
+import { createSession, getUserBySessionToken } from '#lib/server/auth/sessions.ts';
 import { insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb } from '#lib/server/db/open.ts';
 import { deviceLinks } from '#lib/server/db/schema.ts';
@@ -33,6 +34,50 @@ describe('createSignInCode', () => {
 		expect(db.select().from(deviceLinks).all()).toMatchObject([
 			{ userId: ana.id, sessionId: null, expiresAt, usedAt: null }
 		]);
+	});
+});
+
+describe('a new code replaces the ones before it', () => {
+	it('stops an earlier unused code working the moment a new one is made', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const first = createSignInCode(db, ana.id, NOW);
+		const second = createSignInCode(db, ana.id, NOW + 1000);
+
+		expect(peekDeviceLink(db, first.code, NOW + 2000)).toBeNull();
+		expect(redeemSignInCode(db, first.code, HOME, NOW + 2000)).toMatchObject({
+			ok: false,
+			error: { code: 'wrong' }
+		});
+		expect(redeemSignInCode(db, second.code, HOME, NOW + 2000)).toMatchObject({
+			ok: true,
+			value: { id: ana.id }
+		});
+	});
+
+	it("leaves alone other people's codes, sign-in links, manifest codes and used codes", () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		const session = getUserBySessionToken(db, createSession(db, ana.id, NOW))!.session;
+		const bobs = createSignInCode(db, bob.id, NOW);
+		const fromSettings = createDeviceLink(db, ana.id, { ttlMs: 15 * 60 * 1000 }, NOW);
+		const manifest = createDeviceLink(
+			db,
+			ana.id,
+			{ ttlMs: SIGN_IN_CODE_TTL_MS, sessionId: session.id },
+			NOW
+		);
+		const used = createSignInCode(db, ana.id, NOW);
+		redeemSignInCode(db, used.code, HOME, NOW);
+
+		createSignInCode(db, ana.id, NOW + 1000);
+
+		expect(peekDeviceLink(db, bobs.code, NOW + 2000)).toBe('Bob');
+		expect(peekDeviceLink(db, fromSettings, NOW + 2000)).toBe('Ana');
+		expect(peekDeviceLink(db, manifest, NOW + 2000)).toBe('Ana');
+		// Bob's, the link, the manifest code, the used one (kept until cleanup) and the new one.
+		expect(db.select().from(deviceLinks).all()).toHaveLength(5);
 	});
 });
 

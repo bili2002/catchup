@@ -1,5 +1,5 @@
 import { redirect } from '@sveltejs/kit';
-import { platformOf } from '#lib/platform.ts';
+import { isSafariOnMacOrIpad, platformOf } from '#lib/platform.ts';
 import { createSignInCode } from '#lib/server/auth/sign-in-code.ts';
 import { getDb } from '#lib/server/db/index.ts';
 import type { Actions, PageServerLoad } from './$types';
@@ -7,7 +7,12 @@ import type { Actions, PageServerLoad } from './$types';
 export const load: PageServerLoad = ({ locals, request }) => {
 	if (!locals.user) redirect(303, '/welcome');
 	// A first guess at which steps to show, so the right ones are there before scripts run.
-	return { platform: platformOf(request.headers.get('user-agent')) };
+	const userAgent = request.headers.get('user-agent');
+	return {
+		platform: platformOf(userAgent),
+		// "Desktop", but one that installs through Safari's own menu, or is really an iPad.
+		safariOnMacOrIpad: isSafariOnMacOrIpad(userAgent)
+	};
 };
 
 export const actions: Actions = {

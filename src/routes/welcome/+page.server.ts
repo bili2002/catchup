@@ -1,5 +1,5 @@
 import { fail, redirect } from '@sveltejs/kit';
-import { createSession, revokeSession, setSessionCookie } from '#lib/server/auth/index.ts';
+import { signInAs } from '#lib/server/auth/index.ts';
 import { redeemSignInCode } from '#lib/server/auth/sign-in-code.ts';
 import { clientAddress } from '#lib/server/client-address.ts';
 import { getDb } from '#lib/server/db/index.ts';
@@ -25,11 +25,7 @@ export const actions: Actions = {
 				message: redeemed.error.message
 			});
 		}
-		// As with a sign-in link: the same person keeps their session, anybody else is replaced.
-		if (locals.user?.id !== redeemed.value.id) {
-			if (locals.sessionId) revokeSession(db, locals.sessionId, now);
-			setSessionCookie(cookies, createSession(db, redeemed.value.id, now));
-		}
+		signInAs(db, cookies, locals, redeemed.value, now);
 		redirect(303, '/');
 	}
 };

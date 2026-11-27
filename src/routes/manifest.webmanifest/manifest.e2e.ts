@@ -190,20 +190,36 @@ test.describe('on an iPhone', () => {
 	});
 });
 
-test('where an installed app shares the browser’s cookies, no code is made at all', async ({
-	page,
-	context
-}) => {
-	const ana = seedUser({ displayName: 'Ana' });
-	await signIn(context, ana);
-	await page.goto('/');
+// Named outright: the test must not depend on what the machine running it calls itself.
+const SHARES_COOKIES = {
+	'Chrome on Android':
+		'Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36',
+	'Chrome on Windows':
+		'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+	'Chrome on a Mac':
+		'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
+};
 
-	await expect(page.getByRole('heading', { name: 'Hi, Ana' })).toBeVisible();
-	expect(await codeInManifestLink(page)).toBeNull();
-	expect(linksOf(ana)).toHaveLength(0);
-	const cookies = await context.cookies();
-	expect(cookies.find((c) => c.name === MANIFEST_CODE_COOKIE)).toBeUndefined();
-});
+for (const [browserName, userAgent] of Object.entries(SHARES_COOKIES)) {
+	test.describe(`in ${browserName}`, () => {
+		test.use({ userAgent });
+
+		test('an installed app shares the browser’s cookies, so no code is made at all', async ({
+			page,
+			context
+		}) => {
+			const ana = seedUser({ displayName: 'Ana' });
+			await signIn(context, ana);
+			await page.goto('/');
+
+			await expect(page.getByRole('heading', { name: 'Hi, Ana' })).toBeVisible();
+			expect(await codeInManifestLink(page)).toBeNull();
+			expect(linksOf(ana)).toHaveLength(0);
+			const cookies = await context.cookies();
+			expect(cookies.find((c) => c.name === MANIFEST_CODE_COOKIE)).toBeUndefined();
+		});
+	});
+}
 
 test('a signed-out page links to the plain manifest and names its icons', async ({ page }) => {
 	const response = await page.goto('/welcome');
