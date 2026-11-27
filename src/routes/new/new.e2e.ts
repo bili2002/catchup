@@ -247,6 +247,75 @@ test('a first-time poster is asked how to be reached, once', async ({ page, cont
 	await expect(page.getByText(CONTACT_HEADING)).toHaveCount(0);
 });
 
+/**
+ * Two days the custom row offers, two and three days ahead, as the address and the day field
+ * name them. Like `laterDay`: on offer whatever the hour, also if midnight passes during a test.
+ */
+function askedDays(): { asked: string; other: string } {
+	const [, , asked, other] = dayOptions(Date.now(), SOFIA);
+	return { asked: asked.value, other: other.value };
+}
+
+test('the address can name the day; a day picked on the screen comes first, also one picked before the scripts started', async ({
+	page,
+	context
+}) => {
+	const ana = poster();
+	const { asked, other } = askedDays();
+	const [year, month, date] = other.split('-').map(Number);
+	const evening = zonedTimeToUtc({ year, month, day: date, hour: 18, minute: 0 }, SOFIA);
+	seedSlot(ana, { startsAt: evening, endsAt: evening + HOUR_MS });
+	await signIn(context, ana);
+	const startScripts = await openBeforeScripts(page, `/new?day=${asked}`);
+	const day = page.getByLabel('Day');
+
+	// As the page arrives, before anything runs.
+	await expect(day).toHaveValue(asked);
+
+	await day.selectOption(other);
+	await startScripts();
+	await expect(day).toHaveValue(other);
+
+	// A refused post comes back with the day that was picked, not the address's.
+	await page.getByLabel('Start').selectOption('18:30');
+	await page.getByRole('button', { name: 'Post' }).click();
+	await expect(page.locator('#when-error')).toHaveText(
+		'You already have a slot from 18:00 to 19:00'
+	);
+	await expect(day).toHaveValue(other);
+});
+
+test('a day the screen does not offer, or anything else in the address, is ignored', async ({
+	page,
+	context
+}) => {
+	await signIn(context, poster());
+	const day = page.getByLabel('Day');
+
+	for (const value of ['2020-01-01', '2126-11-27', '%3Cscript%3E', '']) {
+		await page.goto(`/new?day=${value}`);
+		await expect(day).toHaveValue(dayOptions(Date.now(), SOFIA)[0].value);
+	}
+});
+
+test('a first-time poster who came for a day still has it after saying how to be reached', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana', tz: SOFIA });
+	const { asked } = askedDays();
+	await signIn(context, ana);
+	await page.goto(`/new?day=${asked}`);
+	await hydrated(page);
+
+	await expect(title(page)).toHaveText(CONTACT_HEADING);
+	await page.getByLabel('How to reach me').fill('WhatsApp, evenings');
+	await page.getByRole('button', { name: 'Save and continue' }).click();
+
+	await expect(title(page)).toHaveText("I'm free");
+	await expect(page.getByLabel('Day')).toHaveValue(asked);
+});
+
 test('a preset that overlaps one of your slots says which, under the button', async ({
 	page,
 	context
@@ -339,6 +408,30 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 
 		await page.getByRole('button', { name: /^Now · 1 hour/ }).click();
 		await expectPostedNow(page, ana, 60);
+	});
+
+	test('the day in the address survives the first-time question, refused once and then answered', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana', tz: SOFIA });
+		const { asked } = askedDays();
+		await signIn(context, ana);
+		await page.goto(`/new?day=${asked}`);
+		const save = page.getByRole('button', { name: 'Save and continue' });
+
+		await expect(title(page)).toHaveText(CONTACT_HEADING);
+		// Neither field: refused. The answer is a page at another address, without the day in it.
+		await save.click();
+		await expect(page.locator('#contact-error')).toBeVisible();
+		expect(new URL(page.url()).searchParams.has('day')).toBe(false);
+
+		await page.getByLabel('How to reach me').fill('WhatsApp, evenings');
+		await save.click();
+
+		await expect(title(page)).toHaveText("I'm free");
+		expect(new URL(page.url()).searchParams.has('day')).toBe(false);
+		await expect(page.getByLabel('Day')).toHaveValue(asked);
 	});
 
 	test('a custom time that overlaps says which slot, in the poster’s zone, beside the day and start, and keeps what was picked', async ({

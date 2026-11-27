@@ -80,8 +80,9 @@
 
 	const days = $derived(dayOptions(now, data.tz));
 	const custom = $derived(form?.custom);
-	// The day the address asked for. The contact step's answer is a page at another address when
-	// scripts are not running, so that step carries the day in a hidden field and hands it back.
+	// The day the address asked for. The answer to a post is a page at the action's address, with
+	// or without scripts, and the day is not in that one: so the contact step, which leads on to
+	// the custom row, carries the day in a hidden field and its action hands it back.
 	const askedDay = $derived(form?.day ?? data.day);
 	const day = $derived(chosenDay(days, [entered.day, custom?.values.day, askedDay]));
 	// Past times today are left out once scripts run. Before that the list cannot follow the day

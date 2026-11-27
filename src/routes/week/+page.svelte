@@ -167,7 +167,7 @@
 
 	.week {
 		/* The hour labels' column, and the day label with its "+" above each day. */
-		--gutter: 2.75rem;
+		--gutter: 3.25rem;
 		--head: 4.75rem;
 		/* One server px, in rem. */
 		--px: calc(1rem / 16);
@@ -223,7 +223,7 @@
 	.hours span {
 		position: absolute;
 		top: calc(var(--top) * var(--px));
-		right: var(--space-2);
+		right: 0.375rem;
 		color: var(--color-muted);
 		font-size: var(--text-sm);
 		font-variant-numeric: tabular-nums;
@@ -294,6 +294,7 @@
 	.track {
 		position: relative;
 		height: calc(var(--height) * var(--px));
+		border-bottom: 1px solid var(--color-border);
 		border-left: 1px solid var(--color-border);
 		background: repeating-linear-gradient(
 			to bottom,
