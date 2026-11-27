@@ -53,8 +53,4 @@
 		min-height: 3.5rem;
 		font-size: var(--text-lg);
 	}
-
-	p {
-		overflow-wrap: anywhere;
-	}
 </style>

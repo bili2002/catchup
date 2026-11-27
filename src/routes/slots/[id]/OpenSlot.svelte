@@ -7,6 +7,7 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
+	import SlotNote from './SlotNote.svelte';
 
 	type Props = { heading: string; note: string | null };
 
@@ -19,7 +20,7 @@
 
 <div class="card stack">
 	<h1 class="page-title">{heading}</h1>
-	{#if note}<p class="note">“{note}”</p>{/if}
+	<SlotNote {note} />
 
 	<form
 		method="POST"
@@ -39,10 +40,6 @@
 </div>
 
 <style>
-	.note {
-		overflow-wrap: anywhere;
-	}
-
 	.claim {
 		min-height: 3.5rem;
 		font-size: var(--text-lg);

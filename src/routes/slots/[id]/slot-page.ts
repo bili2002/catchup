@@ -54,9 +54,11 @@ export function whatsAppNumber(phone: string): string {
  * What the page acknowledges after one of its own actions sent the viewer back to it:
  * - `lost`: they tried to claim and a friend was faster (`?lost=1`);
  * - `released`: they gave the slot back (`?released=1`);
- * - `cancelled`: they cancelled their own slot (`?cancelled=1`).
+ * - `cancelled`: they cancelled their own slot (`?cancelled=1`);
+ * - `claimed`: they went to cancel their slot as an open one, and a friend had claimed it in the
+ *   meantime, so it was not cancelled (`?claimed=1`).
  */
-export type Notice = 'lost' | 'released' | 'cancelled';
+export type Notice = 'lost' | 'released' | 'cancelled' | 'claimed';
 
 /**
  * The notice a flag in the address earns. A flag counts only while the slot is in the state that
@@ -67,6 +69,7 @@ export function noticeFor(query: URLSearchParams, view: SlotView | null): Notice
 	if (query.has('lost') && view === 'taken') return 'lost';
 	if (query.has('released') && view === 'open') return 'released';
 	if (query.has('cancelled') && view === null) return 'cancelled';
+	if (query.has('claimed') && view === 'mine-claimed') return 'claimed';
 	return null;
 }
 
@@ -98,4 +101,32 @@ export function headingFor(
 		case 'cancelled-on-me':
 			return `${slot.ownerName} had to cancel this one`;
 	}
+}
+
+/**
+ * The line above the slot that acknowledges what the viewer just did, or `''`. It goes in the
+ * page's status region.
+ */
+export function statusFor(slot: SlotDetail | null, notice: Notice | null): string {
+	if (!slot) return '';
+	if (notice === 'released') return `You gave it back. ${slot.ownerName} sees it's open again.`;
+	if (notice === 'claimed' && slot.view === 'mine-claimed') {
+		return `${slot.claimerName} just claimed this — cancel again if you still need to`;
+	}
+	return '';
+}
+
+/**
+ * The quiet line under the heading of a slot with nothing left for the viewer to do on it, or
+ * `''`: whose it was and when, or what their own cancelling did.
+ */
+export function detailFor(
+	slot: SlotDetail | null,
+	when: When | null,
+	notice: Notice | null
+): string {
+	if (!slot || !when) return notice === 'cancelled' ? "Your friends won't see it any more." : '';
+	if (slot.view === 'taken') return `${slot.ownerName} · ${when.range} ${when.day}`;
+	if (slot.view === 'cancelled-on-me') return `${when.range} ${when.day}`;
+	return '';
 }
