@@ -1,29 +1,88 @@
 // Test data builders shared by Vitest (on `createTestDb()`) and the Playwright seed (`e2e/seed.ts`).
 // Not for application code.
 
+import { eq } from 'drizzle-orm';
+import { checkUsername } from '#lib/server/accounts/usernames.ts';
 import type { Db } from '#lib/server/db/open.ts';
-import { slots, type Slot, type SlotStatus, type User } from '#lib/server/db/schema.ts';
+import {
+	passwords,
+	slots,
+	users,
+	type Slot,
+	type SlotStatus,
+	type User
+} from '#lib/server/db/schema.ts';
 import { newId } from '#lib/server/ids.ts';
 import { seatJoiner } from '#lib/server/slots/seats.ts';
 import { createUser, updateProfile } from '#lib/server/users/index.ts';
 
 const HOUR_MS = 60 * 60 * 1000;
 
-/** A person, made through the real `createUser` / `updateProfile`. Throws if they refuse. */
+/**
+ * The one password a fixture person can have. Hashing takes about 0.4 s and is asynchronous, so
+ * `insertUser` stores a hash made beforehand instead: `FIXTURE_PASSWORD_HASH` is this password at
+ * the current cost (`accounts/hash.spec.ts` fails if it ever stops being so).
+ */
+export const FIXTURE_PASSWORD = 'correct horse battery';
+export const FIXTURE_PASSWORD_HASH =
+	'scrypt$131072$8$1$Ga3avOlR9Sd5T_px5jvgqQ$9laFpUv35amfVOCp5ChNy9NThFHX88v9LnwlDyq8k2Q';
+
+/**
+ * A person, made through the real `createUser` / `updateProfile`. Throws if they refuse.
+ *
+ * `username` (checked and normalised as the app does) makes them somebody who can sign in once
+ * they also have `password`, which must be `FIXTURE_PASSWORD` and needs a `username`. `isAdmin`
+ * makes them the owner. These three are written straight to the tables.
+ */
 export function insertUser(
 	db: Db,
-	input: { displayName?: string; tz?: string; phone?: string; reachNote?: string } = {},
+	input: {
+		displayName?: string;
+		tz?: string;
+		phone?: string;
+		reachNote?: string;
+		username?: string;
+		password?: typeof FIXTURE_PASSWORD;
+		isAdmin?: boolean;
+	} = {},
 	now: number = Date.now()
 ): User {
-	const created = createUser(db, { displayName: input.displayName ?? 'Ana', tz: input.tz }, now);
-	if (!created.ok) throw new Error(created.error.message);
-	if (input.phone === undefined && input.reachNote === undefined) return created.value;
-	const updated = updateProfile(db, created.value.id, {
-		phone: input.phone,
-		reachNote: input.reachNote
+	if (input.password !== undefined && input.password !== FIXTURE_PASSWORD) {
+		throw new Error('A fixture person can only have FIXTURE_PASSWORD as their password');
+	}
+	if (input.password !== undefined && input.username === undefined) {
+		throw new Error('A fixture person with a password needs a username');
+	}
+	// One transaction: the browser tests' seed writes beside a running server.
+	return db.transaction((tx) => {
+		const created = createUser(tx, { displayName: input.displayName ?? 'Ana', tz: input.tz }, now);
+		if (!created.ok) throw new Error(created.error.message);
+		let user = created.value;
+		if (input.phone !== undefined || input.reachNote !== undefined) {
+			const updated = updateProfile(tx, user.id, {
+				phone: input.phone,
+				reachNote: input.reachNote
+			});
+			if (!updated.ok) throw new Error(updated.error.message);
+			user = updated.value;
+		}
+		if (input.username !== undefined || input.isAdmin !== undefined) {
+			const username = input.username === undefined ? null : checkUsername(input.username);
+			if (username && !username.ok) throw new Error(username.error.message);
+			user = tx
+				.update(users)
+				.set({ username: username?.value ?? null, isAdmin: input.isAdmin ?? false })
+				.where(eq(users.id, user.id))
+				.returning()
+				.get();
+		}
+		if (input.password !== undefined) {
+			tx.insert(passwords)
+				.values({ userId: user.id, hash: FIXTURE_PASSWORD_HASH, updatedAt: now })
+				.run();
+		}
+		return user;
 	});
-	if (!updated.ok) throw new Error(updated.error.message);
-	return updated.value;
 }
 
 /**

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import {
 	createDeviceLink,
+	deleteUnusedDeviceLinks,
 	peekDeviceLink,
 	peekDeviceLinkUser,
 	redeemDeviceLink,
@@ -138,5 +139,34 @@ describe('device links', () => {
 		expect(redeemDeviceLink(db, fromPhone, NOW)).toBeNull();
 		expect(peekDeviceLink(db, fromLaptop, NOW)).toBe('Ana');
 		expect(redeemDeviceLink(db, fromSettings, NOW)?.id).toBe(ana.id);
+	});
+});
+
+describe('deleteUnusedDeviceLinks', () => {
+	it('deletes every unused link and code of that person, whoever made it, and nothing else', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		const session = getUserBySessionToken(db, createSession(db, ana.id, NOW))!.session;
+		const unused = [
+			createDeviceLink(db, ana.id, { ttlMs: 15 * MINUTE }, NOW),
+			createDeviceLink(db, ana.id, { ttlMs: 10 * MINUTE, short: true }, NOW),
+			createDeviceLink(db, ana.id, { ttlMs: 60 * MINUTE, sessionId: session.id }, NOW),
+			// Expired already, never used.
+			createDeviceLink(db, ana.id, { ttlMs: 1 }, NOW - MINUTE)
+		];
+		const used = createDeviceLink(db, ana.id, { ttlMs: 15 * MINUTE }, NOW);
+		redeemDeviceLink(db, used, NOW);
+		const bobs = createDeviceLink(db, bob.id, { ttlMs: 15 * MINUTE }, NOW);
+
+		expect(deleteUnusedDeviceLinks(db, ana.id)).toBe(unused.length);
+		expect(deleteUnusedDeviceLinks(db, ana.id)).toBe(0);
+
+		for (const link of unused) expect(redeemDeviceLink(db, link, NOW)).toBeNull();
+		const left = db.select().from(deviceLinks).all();
+		expect(left.map((row) => row.tokenHash).sort()).toEqual(
+			[hashToken(used), hashToken(bobs)].sort()
+		);
+		expect(redeemDeviceLink(db, bobs, NOW)?.id).toBe(bob.id);
 	});
 });

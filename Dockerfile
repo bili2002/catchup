@@ -21,6 +21,8 @@ COPY package.json package-lock.json .npmrc ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 # The server applies migrations from <cwd>/drizzle on first use; build/ does not contain them.
 COPY drizzle ./drizzle
+# For the owner, by hand: `docker exec catchup node scripts/reset-link.mjs` (README, "Locked out").
+COPY scripts/reset-link.mjs ./scripts/reset-link.mjs
 COPY --from=build /app/build ./build
 USER node
 EXPOSE 3000

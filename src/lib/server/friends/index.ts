@@ -7,6 +7,8 @@ import { unseatJoiner, vacateClaim } from '#lib/server/slots/seats.ts';
 export type Friend = {
 	id: string;
 	displayName: string;
+	/** What they sign in with: a friend may see it, to tell them when they forget. Null if none. */
+	username: string | null;
 	tz: string | null;
 	/** When the two became friends. */
 	since: number;
@@ -42,6 +44,7 @@ export function listFriends(db: Db, userId: string): Friend[] {
 		.select({
 			id: users.id,
 			displayName: users.displayName,
+			username: users.username,
 			tz: users.tz,
 			since: friendships.createdAt
 		})
