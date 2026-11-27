@@ -37,6 +37,9 @@ function people(db: Db) {
 	return { ana, bob, mira, teo, niko };
 }
 
+/** What the two people of a call that was never opened get beside the rest: nobody joined. */
+const alone = { opened: false, others: [] };
+
 /** The part of a slot every viewer gets. */
 function core(slot: Slot, ownerName: string) {
 	return {
@@ -60,7 +63,7 @@ describe('listFeed', () => {
 
 		expect(listFeed(db, ana.id, NOW)).toEqual([
 			{ ...core(underway, 'Mira'), view: 'open' },
-			{ ...core(held, 'Teo'), view: 'claimed-by-me' },
+			{ ...core(held, 'Teo'), view: 'claimed-by-me', ...alone },
 			{ ...core(bobs, 'Bob'), view: 'open' },
 			{ ...core(gone, 'Mira'), view: 'taken' },
 			{ ...core(later, 'Ana'), note: 'after dinner', view: 'mine-open' }
@@ -134,9 +137,11 @@ describe('listFeed', () => {
 		claimSlot(db, slot.id, bob.id, NOW);
 
 		expect(listFeed(db, ana.id, NOW)).toEqual([
-			{ ...core(slot, 'Ana'), view: 'mine-claimed', claimerName: 'Bob' }
+			{ ...core(slot, 'Ana'), view: 'mine-claimed', claimerName: 'Bob', ...alone }
 		]);
-		expect(listFeed(db, bob.id, NOW)).toEqual([{ ...core(slot, 'Ana'), view: 'claimed-by-me' }]);
+		expect(listFeed(db, bob.id, NOW)).toEqual([
+			{ ...core(slot, 'Ana'), view: 'claimed-by-me', ...alone }
+		]);
 
 		const third = listFeed(db, mira.id, NOW);
 		expect(third).toEqual([{ ...core(slot, 'Ana'), view: 'taken' }]);
@@ -174,7 +179,9 @@ describe('listFeed', () => {
 		claimSlot(db, slot.id, mira.id, NOW);
 
 		const mine = listFeed(db, ana.id, NOW);
-		expect(mine).toEqual([{ ...core(slot, 'Ana'), view: 'mine-claimed', claimerName: 'Mira' }]);
+		expect(mine).toEqual([
+			{ ...core(slot, 'Ana'), view: 'mine-claimed', claimerName: 'Mira', ...alone }
+		]);
 		expect(JSON.stringify(mine)).not.toContain('Bob');
 	});
 
@@ -303,12 +310,14 @@ describe('getSlotForViewer', () => {
 			...core(slot, 'Ana'),
 			view: 'mine-claimed',
 			claimerName: 'Bob',
-			contact: { phone: BOB_PHONE, reachNote: BOB_NOTE }
+			contact: { phone: BOB_PHONE, reachNote: BOB_NOTE },
+			...alone
 		});
 		expect(getSlotForViewer(db, slot.id, bob.id, NOW)).toEqual({
 			...core(slot, 'Ana'),
 			view: 'claimed-by-me',
-			contact: { phone: ANA_PHONE, reachNote: ANA_NOTE }
+			contact: { phone: ANA_PHONE, reachNote: ANA_NOTE },
+			...alone
 		});
 
 		const third = getSlotForViewer(db, slot.id, mira.id, NOW);

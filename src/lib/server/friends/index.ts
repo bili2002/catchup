@@ -1,6 +1,7 @@
 import { and, eq, gt, or, sql } from 'drizzle-orm';
 import type { Db } from '#lib/server/db/open.ts';
 import { friendships, slots, users } from '#lib/server/db/schema.ts';
+import { unseatJoiner, vacateClaim } from '#lib/server/slots/seats.ts';
 
 /** What one friend may know about another. Never the phone number or reach note. */
 export type Friend = {
@@ -74,27 +75,37 @@ export function addFriendship(db: Db, a: string, b: string, now: number): boolea
 }
 
 /**
- * Disconnects two people and, in the same transaction, reopens any claimed slot between them that
- * has not ended yet (back to `open`, claimer cleared), so the owner's other friends can take it.
- * Returns true if they were friends.
+ * Disconnects two people and, in the same transaction, takes each of them off the other's
+ * catch-ups that are claimed and have not ended:
+ * - where one had claimed the other's slot, the claim is vacated (`vacateClaim`): the earliest
+ *   joiner takes their place, or with no joiners the slot is open again for the owner's other
+ *   friends, claimer cleared and nobody named as having given it back;
+ * - where one had joined the other's slot, their seat goes.
+ * Nobody is told. Returns true if they were friends.
  */
 export function removeFriendship(db: Db, a: string, b: string, now: number): boolean {
 	if (a === b) return false;
-	return db.transaction((tx) => {
-		const removed = tx.delete(friendships).where(isPair(a, b)).run().changes === 1;
-		tx.update(slots)
-			.set({ status: 'open', claimedBy: null, claimedAt: null })
-			.where(
-				and(
-					eq(slots.status, 'claimed'),
-					gt(slots.endsAt, now),
-					or(
-						and(eq(slots.ownerId, a), eq(slots.claimedBy, b)),
-						and(eq(slots.ownerId, b), eq(slots.claimedBy, a))
+	return db.transaction(
+		(tx) => {
+			const removed = tx.delete(friendships).where(isPair(a, b)).run().changes === 1;
+			for (const [ownerId, otherId] of [
+				[a, b],
+				[b, a]
+			]) {
+				const live = tx
+					.select({ id: slots.id, claimedBy: slots.claimedBy })
+					.from(slots)
+					.where(
+						and(eq(slots.ownerId, ownerId), eq(slots.status, 'claimed'), gt(slots.endsAt, now))
 					)
-				)
-			)
-			.run();
-		return removed;
-	});
+					.all();
+				for (const slot of live) {
+					if (slot.claimedBy === otherId) vacateClaim(tx, slot.id, now);
+					else unseatJoiner(tx, slot.id, otherId);
+				}
+			}
+			return removed;
+		},
+		{ behavior: 'immediate' }
+	);
 }

@@ -63,7 +63,8 @@ describe('createSlot', () => {
 			claimedAt: null,
 			releasedBy: null,
 			cancelledAt: null,
-			createdAt: NOW
+			createdAt: NOW,
+			openedAt: null
 		});
 		expect(stored(db, result.value.id)).toEqual(result.value);
 	});
@@ -243,7 +244,7 @@ describe('cancelSlot', () => {
 
 		expect(cancelSlot(db, slot.id, ana.id, NOW + 5)).toEqual({
 			ok: true,
-			value: { previousClaimerId: null }
+			value: { previousClaimerId: null, joinerIds: [] }
 		});
 		expect(stored(db, slot.id)).toEqual({ ...slot, status: 'cancelled', cancelledAt: NOW + 5 });
 	});
@@ -255,7 +256,7 @@ describe('cancelSlot', () => {
 
 		expect(cancelSlot(db, slot.id, ana.id, NOW + 5)).toEqual({
 			ok: true,
-			value: { previousClaimerId: bob.id }
+			value: { previousClaimerId: bob.id, joinerIds: [] }
 		});
 		expect(stored(db, slot.id)).toEqual({ ...slot, status: 'cancelled', cancelledAt: NOW + 5 });
 	});
@@ -421,7 +422,10 @@ describe('releaseSlot', () => {
 		const { ana, bob } = people(db);
 		const slot = insertSlot(db, ana.id, { claimedBy: bob.id }, NOW);
 
-		expect(releaseSlot(db, slot.id, bob.id, NOW + 5)).toEqual({ ok: true, value: undefined });
+		expect(releaseSlot(db, slot.id, bob.id, NOW + 5)).toEqual({
+			ok: true,
+			value: { promotedId: null }
+		});
 		expect(stored(db, slot.id)).toEqual({
 			...slot,
 			status: 'open',
