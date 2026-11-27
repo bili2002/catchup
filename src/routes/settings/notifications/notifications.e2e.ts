@@ -16,9 +16,8 @@ import { signIn } from '../../../../e2e/seed.ts';
 // worker, the API and the database.
 //
 // NOTHING HERE MAY EVER REACH A PUSH SERVICE: the rules are at the top of `e2e/push.ts`. In this
-// file: every person is made with `person()` and has no friend and no slot, their subscriptions
-// are deleted after each test, and no test taps "Send a test notification". What that button
-// reports is covered by `client.spec.ts`, and what the endpoint answers by `api.spec.ts`.
+// file: every person is made with `person()` and has no friend and no slot, and their
+// subscriptions are deleted after each test.
 
 test.afterEach(deleteSubscriptions);
 
@@ -74,7 +73,6 @@ test.describe('on Android', () => {
 		// The button that was tapped is gone: focus is on what took its place, not lost.
 		await expect(page.getByRole('heading', { name: 'On for this device' })).toBeFocused();
 		await expect(page.getByText('Nothing delivered to this device yet.')).toBeVisible();
-		await expect(page.getByRole('button', { name: 'Send a test notification' })).toBeVisible();
 		expect(await asked(page)).toBe(1);
 		const [made] = subscriptionsOf(ana);
 		expect(made).toMatchObject({ notifyNewSlots: true, notifyActivity: true });
@@ -224,7 +222,7 @@ test.describe('on an iPhone, in Safari and not on the Home Screen', () => {
 
 type Shown = { title: string; body?: string; tag?: string; data?: unknown; renotify?: boolean };
 
-test('the service worker shows a notification for every push, readable or not, and tells the open page', async ({
+test('the service worker shows a notification for every push, readable or not', async ({
 	page,
 	context
 }) => {
@@ -233,11 +231,7 @@ test('the service worker shows a notification for every push, readable or not, a
 	await page.goto('/settings');
 	await page.evaluate(async () => {
 		await navigator.serviceWorker.ready;
-		const heard: unknown[] = [];
-		navigator.serviceWorker.addEventListener('message', (event) => heard.push(event.data));
-		Object.assign(window, { heard });
 	});
-	const heard = () => page.evaluate(() => (window as unknown as { heard: unknown[] }).heard);
 	const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
 
 	// The browser under test refuses to show any notification, so the worker's call to show one
@@ -294,31 +288,24 @@ test('the service worker shows a notification for every push, readable or not, a
 		fallback,
 		fallback
 	]);
-	await expect.poll(heard).toEqual(
-		['slot-abc', 'test', 'catchup', 'catchup'].map((tag) => ({
-			type: 'catchup-push',
-			tag,
-			shown: true,
-			reason: ''
-		}))
-	);
 
-	// Left to the browser, which refuses: the open page hears that too, with the reason.
-	await worker.evaluate(async () => {
+	// Left to the browser, which refuses: nothing can be shown, and the worker's work for that
+	// push still ends without an error.
+	const refused = await worker.evaluate(async () => {
 		const scope = self as unknown as WorkerScope;
 		Reflect.deleteProperty(scope.registration, 'showNotification');
-		await new Promise<void>((resolve) => {
-			const event = new PushEvent('push', { data: '{"title":"Catchup test","tag":"test"}' });
-			event.waitUntil = (work: Promise<unknown>) => void work.finally(resolve);
+		const why = await scope.registration.showNotification('Catchup').then(() => '', String);
+		const ended = await new Promise<string>((resolve) => {
+			const event = new PushEvent('push', { data: '{"title":"Somewhere else","tag":"test"}' });
+			event.waitUntil = (work: Promise<unknown>) =>
+				void work.then(
+					() => resolve('quietly'),
+					(error: unknown) => resolve(`with ${String(error)}`)
+				);
 			scope.dispatchEvent(event);
 		});
+		return { why, ended };
 	});
-	await expect
-		.poll(async () => (await heard()).at(-1))
-		.toMatchObject({
-			type: 'catchup-push',
-			tag: 'test',
-			shown: false,
-			reason: expect.stringContaining('permission')
-		});
+	expect(refused.why).toContain('permission');
+	expect(refused.ended).toBe('quietly');
 });

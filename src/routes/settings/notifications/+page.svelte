@@ -5,7 +5,6 @@
 	import {
 		lastDeliveredText,
 		refreshSubscription,
-		runTest,
 		screenFor,
 		setSwitch,
 		thisBrowser,
@@ -13,8 +12,7 @@
 		turnOn,
 		type DeviceOn,
 		type PushBrowser,
-		type PushScreen,
-		type TestReport
+		type PushScreen
 	} from '#lib/push/client.ts';
 	import type { PageProps } from './$types';
 
@@ -36,11 +34,9 @@
 
 	/** A tap is being dealt with: the buttons and switches wait. */
 	let busy = $state(false);
-	let testing = $state(false);
 	/** What the last tap did, or why it did nothing. */
 	let said = $state('');
 	let failed = $state(false);
-	let test = $state<TestReport | null>(null);
 
 	const delivered = $derived(
 		device ? lastDeliveredText(device.state.lastSuccessAt, data.tz, Date.now()) : ''
@@ -85,7 +81,7 @@
 		void look();
 		// Coming back from the phone's settings, where notifications may just have been allowed.
 		const onVisible = () => {
-			if (document.visibilityState === 'visible' && !busy && !testing) void look();
+			if (document.visibilityState === 'visible' && !busy) void look();
 		};
 		document.addEventListener('visibilitychange', onVisible);
 		return () => document.removeEventListener('visibilitychange', onVisible);
@@ -97,7 +93,6 @@
 		if (busy || !browser || !data.publicKey || !data.user) return;
 		busy = true;
 		say('');
-		test = null;
 		const turned = await turnOn(browser, data.publicKey, data.user.id);
 		busy = false;
 		if (turned.ok) {
@@ -114,7 +109,7 @@
 	}
 
 	async function off(): Promise<void> {
-		if (busy || testing || !browser) return;
+		if (busy || !browser) return;
 		busy = true;
 		say('');
 		// Their own choice: slot pages stop offering notifications on this device (`couldTurnOn`).
@@ -125,7 +120,6 @@
 			return;
 		}
 		device = null;
-		test = null;
 		looked = 'off';
 		say('Notifications are off for this device.');
 		await focusOn(() => onButton);
@@ -153,31 +147,6 @@
 		say(`${changed.message}, so that switch was not changed.`, true);
 		// The server no longer has this device: find out what is true now.
 		if (changed.code === 'not_subscribed') void look();
-	}
-
-	async function sendTest(): Promise<void> {
-		if (busy || testing || !browser || !device) return;
-		testing = true;
-		say('');
-		test = { text: 'Asking the push service…', failed: false };
-		const answer = await runTest(browser, device.endpoint, (report) => (test = report));
-		testing = false;
-		if (!answer.ok) {
-			if (answer.code === 'not_subscribed') void look();
-			return;
-		}
-		if (answer.value.ok) {
-			const lastSuccessAt = answer.value.lastSuccessAt ?? device.state.lastSuccessAt;
-			device = { ...device, state: { ...device.state, lastSuccessAt } };
-		} else if (answer.value.removed) {
-			// The push service no longer knows this subscription and the server has deleted it:
-			// drop it here too, so that "Turn on" makes a fresh one. Nobody chose this, so it is
-			// not remembered as a choice.
-			await turnOff(browser);
-			device = null;
-			looked = 'off';
-			await focusOn(() => onButton);
-		}
 	}
 </script>
 
@@ -295,19 +264,13 @@
 		</div>
 
 		<div class="card stack">
-			<button class="btn" type="button" aria-disabled={busy || testing} onclick={sendTest}>
-				Send a test notification
-			</button>
-			<button class="btn btn-quiet" type="button" aria-disabled={busy || testing} onclick={off}>
+			<button class="btn btn-quiet" type="button" aria-disabled={busy} onclick={off}>
 				Turn off on this device
 			</button>
 		</div>
 	{/if}
 
-	<!-- Both always in the page, so that screen readers announce their text when it changes. -->
-	<p class="outcome" class:idle={!test} class:error-text={!!test?.failed} role="status">
-		{test?.text ?? ''}
-	</p>
+	<!-- Always in the page, so that screen readers announce its text when it changes. -->
 	<p class="outcome" class:idle={!said} class:error-text={failed} role="status">{said}</p>
 
 	<p><a class="btn" href={resolve('/settings')}>Back to Settings</a></p>

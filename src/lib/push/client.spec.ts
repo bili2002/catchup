@@ -1,25 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
 	couldTurnOn,
 	keyBytes,
 	lastDeliveredText,
 	pushSupport,
 	refreshSubscription,
-	runTest,
 	screenFor,
 	setSwitch,
-	TEST_WAIT_MS,
-	testReport,
 	thisBrowser,
 	turnOff,
 	turnOn,
-	type Answer,
 	type PushBrowser,
 	type PushSupport,
-	type SubscriptionLike,
-	type TestAnswer
+	type SubscriptionLike
 } from '#lib/push/client.ts';
-import { pushRefused, pushShown, type PushAck } from '#lib/push/payload.ts';
 
 /** A real-sized server key: 65 bytes in base64url. */
 const SERVER_KEY = Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 7)]).toString('base64url');
@@ -59,7 +53,6 @@ function fakeBrowser(
 	const calls: Call[] = [];
 	const stored = new Map<string, string>();
 	if (start.marker) stored.set(MARKER, JSON.stringify(start.marker));
-	const listeners = new Set<(ack: PushAck) => void>();
 	let permission = start.permission ?? 'granted';
 	let made = 0;
 	let current: SubscriptionLike | null = null;
@@ -142,11 +135,7 @@ function fakeBrowser(
 			getItem: (key) => stored.get(key) ?? null,
 			setItem: (key, value) => void stored.set(key, value),
 			removeItem: (key) => void stored.delete(key)
-		}),
-		onAck: (listener) => {
-			listeners.add(listener);
-			return () => listeners.delete(listener);
-		}
+		})
 	};
 
 	return {
@@ -155,10 +144,8 @@ function fakeBrowser(
 		calls,
 		state,
 		keysUsed,
-		listeners,
 		endpoint: () => current?.endpoint ?? null,
-		marker: () => JSON.parse(stored.get(MARKER) ?? 'null') as Record<string, unknown> | null,
-		ack: (ack: PushAck) => listeners.forEach((listener) => listener(ack))
+		marker: () => JSON.parse(stored.get(MARKER) ?? 'null') as Record<string, unknown> | null
 	};
 }
 
@@ -711,8 +698,7 @@ describe('couldTurnOn (the nudge on a slot page)', () => {
 			await turnOn(device.browser, SERVER_KEY, 'ana');
 			expect(await couldTurnOn(device.browser, 'ana')).toBe(false);
 
-			// Off again without having chosen it (the push service called the subscription
-			// expired): the line may come back.
+			// Off again without having chosen it: the line may come back.
 			await turnOff(device.browser);
 			expect(device.endpoint()).toBeNull();
 			expect(await couldTurnOn(device.browser, 'ana')).toBe(true);
@@ -759,179 +745,6 @@ describe('couldTurnOn (the nudge on a slot page)', () => {
 			expect(await turnOff(browser, 'ana')).toEqual({ ok: true, value: null });
 			expect(await couldTurnOn(browser, 'ana')).toBe(true);
 		});
-	});
-});
-
-describe('testReport', () => {
-	const accepted: Answer<TestAnswer> = {
-		ok: true,
-		value: { ok: true, host: 'fcm.googleapis.com', status: 201, lastSuccessAt: 1 }
-	};
-	const refusedBy = (
-		status: number | null,
-		reason: string,
-		removed = false
-	): Answer<TestAnswer> => ({
-		ok: true,
-		value: { ok: false, host: 'web.push.apple.com', status, reason, removed }
-	});
-
-	it('accepted: names the push service and its status, then what the device did', () => {
-		expect(testReport(accepted)).toEqual({
-			text: 'The push service (fcm.googleapis.com) accepted it: 201. Waiting for it to arrive on this device…',
-			failed: false
-		});
-		expect(testReport(accepted, { kind: 'shown' })).toEqual({
-			text: 'The push service (fcm.googleapis.com) accepted it: 201. It arrived and was shown on this device.',
-			failed: false
-		});
-		expect(testReport(accepted, { kind: 'not-shown', reason: 'No permission' })).toEqual({
-			text: 'The push service (fcm.googleapis.com) accepted it: 201. It arrived, but this device refused to show it: No permission.',
-			failed: true
-		});
-		expect(testReport(accepted, { kind: 'late' })).toEqual({
-			text: "The push service (fcm.googleapis.com) accepted it: 201, but nothing has arrived on this device after 15 seconds. Check that notifications are allowed for Catchup in this device's settings, and that Do Not Disturb and battery saver are off.",
-			failed: true
-		});
-	});
-
-	it('refused: the status and the push service’s own reason', () => {
-		expect(testReport(refusedBy(429, 'TooManyRequests'))).toEqual({
-			text: 'The push service (web.push.apple.com) refused it: 429 TooManyRequests.',
-			failed: true
-		});
-		expect(testReport(refusedBy(500, '')).text).toBe(
-			'The push service (web.push.apple.com) refused it: 500.'
-		);
-		expect(testReport(refusedBy(403, 'BadJwtToken')).text).toBe(
-			"The push service (web.push.apple.com) refused it: 403 BadJwtToken. If the server's keys were changed, turn notifications off and on again."
-		);
-		expect(testReport(refusedBy(410, 'Unregistered', true)).text).toBe(
-			"The push service (web.push.apple.com) refused it: 410 Unregistered. This device's subscription had expired, so it was removed. Turn notifications on again."
-		);
-	});
-
-	it('never reached: which push service, and the network’s reason', () => {
-		expect(testReport(refusedBy(null, 'getaddrinfo ENOTFOUND web.push.apple.com'))).toEqual({
-			text: "Catchup's server couldn't reach the push service (web.push.apple.com): getaddrinfo ENOTFOUND web.push.apple.com.",
-			failed: true
-		});
-	});
-
-	it('not sent at all: why', () => {
-		expect(
-			testReport({
-				ok: false,
-				code: 'too_many',
-				message: 'That is a lot of tests. Try again in a minute'
-			})
-		).toEqual({
-			text: "The test wasn't sent: That is a lot of tests. Try again in a minute.",
-			failed: true
-		});
-	});
-});
-
-describe('runTest', () => {
-	beforeEach(() => vi.useFakeTimers());
-	afterEach(() => vi.useRealTimers());
-
-	const accepted = {
-		status: 200,
-		body: { ok: true, host: 'fcm.googleapis.com', status: 201, lastSuccessAt: 5 }
-	};
-
-	/** Starts a test on a subscribed device and collects what it reports. */
-	function start(reply: Reply) {
-		const device = fakeBrowser({ subscribed: true, reply: () => reply });
-		const reports: string[] = [];
-		const done = runTest(device.browser, device.endpoint()!, (report) => reports.push(report.text));
-		return { device, reports, done };
-	}
-
-	it('reports what the push service said, then that the notification was shown', async () => {
-		const { device, reports, done } = start(accepted);
-		await vi.advanceTimersByTimeAsync(0);
-		expect(device.calls).toEqual([
-			{ path: '/api/push/test', body: { endpoint: device.endpoint() } }
-		]);
-		expect(reports).toEqual([
-			'The push service (fcm.googleapis.com) accepted it: 201. Waiting for it to arrive on this device…'
-		]);
-
-		// News of some other notification is not the test's.
-		device.ack(pushShown('slot-abc'));
-		await vi.advanceTimersByTimeAsync(1000);
-		expect(reports).toHaveLength(1);
-
-		device.ack(pushShown('test'));
-		const answer = await done;
-
-		expect(reports[1]).toBe(
-			'The push service (fcm.googleapis.com) accepted it: 201. It arrived and was shown on this device.'
-		);
-		expect(answer).toMatchObject({ ok: true, value: { lastSuccessAt: 5 } });
-		expect(device.listeners.size).toBe(0);
-	});
-
-	it('hears a notification that arrives before the server has answered', async () => {
-		const { device, reports, done } = start(accepted);
-		device.ack(pushShown('test'));
-
-		await done;
-
-		expect(reports.at(-1)).toMatch(/It arrived and was shown on this device\.$/);
-	});
-
-	it('says so when the device refused to show it', async () => {
-		const { device, reports, done } = start(accepted);
-		await vi.advanceTimersByTimeAsync(0);
-		device.ack(pushRefused('test', new Error('No notification permission has been granted')));
-		await done;
-
-		expect(reports.at(-1)).toMatch(
-			/It arrived, but this device refused to show it: No notification permission has been granted\.$/
-		);
-	});
-
-	it('gives up waiting after 15 seconds and says where to look', async () => {
-		const { device, reports, done } = start(accepted);
-		await vi.advanceTimersByTimeAsync(TEST_WAIT_MS - 1);
-		expect(reports).toHaveLength(1);
-		await vi.advanceTimersByTimeAsync(1);
-		await done;
-
-		expect(reports.at(-1)).toMatch(
-			/accepted it: 201, but nothing has arrived on this device after 15 seconds\./
-		);
-		expect(device.listeners.size).toBe(0);
-	});
-
-	it('does not wait for a notification the push service refused, or that was never sent', async () => {
-		const refusal = start({
-			status: 200,
-			body: {
-				ok: false,
-				host: 'fcm.googleapis.com',
-				status: 403,
-				reason: 'Forbidden',
-				removed: false
-			}
-		});
-		await refusal.done;
-		expect(refusal.reports).toHaveLength(1);
-		expect(refusal.reports[0]).toMatch(
-			/^The push service \(fcm\.googleapis\.com\) refused it: 403 Forbidden\./
-		);
-
-		const limited = start(
-			refused(429, 'too_many', 'That is a lot of tests. Try again in a minute')
-		);
-		await limited.done;
-		expect(limited.reports).toEqual([
-			"The test wasn't sent: That is a lot of tests. Try again in a minute."
-		]);
-		expect(vi.getTimerCount()).toBe(0);
 	});
 });
 
