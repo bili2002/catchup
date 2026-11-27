@@ -4,6 +4,7 @@
 import type { Db } from '#lib/server/db/open.ts';
 import { slots, type Slot, type SlotStatus, type User } from '#lib/server/db/schema.ts';
 import { newId } from '#lib/server/ids.ts';
+import { seatJoiner } from '#lib/server/slots/seats.ts';
 import { createUser, updateProfile } from '#lib/server/users/index.ts';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -30,6 +31,10 @@ export function insertUser(
  * the slot rules refuse to create (already ended, already claimed). Defaults: open, starting an
  * hour after `now`, one hour long. Passing `claimedBy` makes it `claimed` unless `status` says
  * otherwise.
+ *
+ * `joiners` (user ids) are written as its joiner rows, in the order given: the first joined at
+ * `now`, the next a millisecond later, and so on. Passing `joiners` makes the slot opened (at
+ * `now`) unless `openedAt` says otherwise; `openedAt` alone gives an opened slot nobody joined.
  */
 export function insertSlot(
 	db: Db,
@@ -41,26 +46,35 @@ export function insertSlot(
 		status?: SlotStatus;
 		claimedBy?: string;
 		releasedBy?: string;
+		openedAt?: number;
+		joiners?: string[];
 	} = {},
 	now: number = Date.now()
 ): Slot {
 	const startsAt = input.startsAt ?? now + HOUR_MS;
 	const status = input.status ?? (input.claimedBy ? 'claimed' : 'open');
-	return db
-		.insert(slots)
-		.values({
-			id: newId(),
-			ownerId,
-			startsAt,
-			endsAt: input.endsAt ?? startsAt + HOUR_MS,
-			note: input.note ?? null,
-			status,
-			claimedBy: input.claimedBy ?? null,
-			claimedAt: input.claimedBy ? now : null,
-			releasedBy: input.releasedBy ?? null,
-			cancelledAt: status === 'cancelled' ? now : null,
-			createdAt: now
-		})
-		.returning()
-		.get();
+	const joiners = input.joiners ?? [];
+	// One transaction: the browser tests' seed writes beside a running server.
+	return db.transaction((tx) => {
+		const slot = tx
+			.insert(slots)
+			.values({
+				id: newId(),
+				ownerId,
+				startsAt,
+				endsAt: input.endsAt ?? startsAt + HOUR_MS,
+				note: input.note ?? null,
+				status,
+				claimedBy: input.claimedBy ?? null,
+				claimedAt: input.claimedBy ? now : null,
+				releasedBy: input.releasedBy ?? null,
+				cancelledAt: status === 'cancelled' ? now : null,
+				createdAt: now,
+				openedAt: input.openedAt ?? (joiners.length > 0 ? now : null)
+			})
+			.returning()
+			.get();
+		joiners.forEach((userId, index) => seatJoiner(tx, slot.id, userId, now + index));
+		return slot;
+	});
 }

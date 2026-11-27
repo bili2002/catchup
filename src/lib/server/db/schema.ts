@@ -87,11 +87,37 @@ export const slots = sqliteTable(
 		/** The last person who gave the slot back; cleared by the next claim. */
 		releasedBy: text('released_by').references(() => users.id, { onDelete: 'set null' }),
 		cancelledAt: integer('cancelled_at'),
-		createdAt: integer('created_at').notNull()
+		createdAt: integer('created_at').notNull(),
+		/**
+		 * Set while a claimed slot is open to the mutual friends of its owner and claimer. Cleared
+		 * when it is closed again or goes back to `open`: nothing records that it was ever set.
+		 */
+		openedAt: integer('opened_at')
 	},
 	(t) => [
 		index('slots_owner_ends_idx').on(t.ownerId, t.endsAt),
 		check('slots_status_valid', sql`${t.status} in ('open', 'claimed', 'cancelled')`)
+	]
+);
+
+/**
+ * The joiners of an opened catch-up: mutual friends of its owner and claimer who joined. The
+ * owner and the claimer are on `slots`, never here. Read and written only by `slots/seats.ts`.
+ */
+export const slotParticipants = sqliteTable(
+	'slot_participants',
+	{
+		slotId: text('slot_id')
+			.notNull()
+			.references(() => slots.id, { onDelete: 'cascade' }),
+		userId: text('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		joinedAt: integer('joined_at').notNull()
+	},
+	(t) => [
+		primaryKey({ columns: [t.slotId, t.userId] }),
+		index('slot_participants_user_id_idx').on(t.userId)
 	]
 );
 
@@ -122,4 +148,5 @@ export type Session = typeof sessions.$inferSelect;
 export type DeviceLink = typeof deviceLinks.$inferSelect;
 export type Friendship = typeof friendships.$inferSelect;
 export type Slot = typeof slots.$inferSelect;
+export type SlotParticipant = typeof slotParticipants.$inferSelect;
 export type PushSubscription = typeof pushSubscriptions.$inferSelect;

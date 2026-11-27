@@ -37,7 +37,10 @@ export function befriend(a: User, b: User): void {
 
 /**
  * A slot owned by `owner`, written straight to the table so it can start in any state. Defaults:
- * open, starting in an hour, one hour long. `claimedBy` (a user id) makes it claimed.
+ * open, starting in an hour, one hour long. `claimedBy` (a user id) makes it claimed. On a
+ * claimed slot, `openedAt` makes it opened to the mutual friends of the two, and `joiners` (user
+ * ids, in the order they joined) seats those people on it, which also makes it opened. Nothing
+ * here checks friendships: befriend the people first, as the rules would have required.
  */
 export function seedSlot(owner: User, input: Parameters<typeof insertSlot>[2] = {}): Slot {
 	return insertSlot(seedDb(), owner.id, input);

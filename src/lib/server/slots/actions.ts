@@ -1,5 +1,5 @@
-// The rules for changing a slot: post, cancel, claim, give back. What a person may *see* is in
-// views.ts.
+// The rules for changing a slot: post, cancel, claim, give back. Opening a claimed slot to mutual
+// friends, joining and leaving are in group.ts; what a person may *see* is in views.ts.
 
 import { and, asc, eq, exists, gt, inArray, lt, ne, or, sql } from 'drizzle-orm';
 import type { Db } from '#lib/server/db/open.ts';
@@ -7,6 +7,7 @@ import { friendships, slots, type Slot } from '#lib/server/db/schema.ts';
 import { areFriends } from '#lib/server/friends/index.ts';
 import { newId } from '#lib/server/ids.ts';
 import { err, ok, type Result } from '#lib/server/result.ts';
+import { joinersOf, vacateClaim } from '#lib/server/slots/seats.ts';
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -142,8 +143,11 @@ export function createSlot(
 
 /**
  * The owner takes a slot back while it is open or claimed and has not ended. The claimer, if
- * there was one, stays on the row (that is how they alone still see it, as cancelled) and comes
- * back as `previousClaimerId` for the notification.
+ * there was one, stays on the row, and so do the joiner rows (that is how those people alone still
+ * see it, as cancelled). They come back as `previousClaimerId` and `joinerIds` (in the order they
+ * joined) for the notifications.
+ *
+ * One write transaction, so the people returned are exactly the people it was cancelled on.
  *
  * `not_found` covers both "no such slot" and "not yours".
  */
@@ -152,26 +156,40 @@ export function cancelSlot(
 	slotId: string,
 	ownerId: string,
 	now: number
-): Result<{ previousClaimerId: string | null }, CancelSlotErrorCode> {
-	const mine = and(eq(slots.id, slotId), eq(slots.ownerId, ownerId));
-	const cancelled = db
-		.update(slots)
-		.set({ status: 'cancelled', cancelledAt: now })
-		.where(and(mine, inArray(slots.status, LIVE_STATUSES), gt(slots.endsAt, now)))
-		.returning({ claimedBy: slots.claimedBy })
-		.get();
-	if (cancelled) return ok({ previousClaimerId: cancelled.claimedBy });
+): Result<{ previousClaimerId: string | null; joinerIds: string[] }, CancelSlotErrorCode> {
+	return db.transaction(
+		(tx) => {
+			const mine = and(eq(slots.id, slotId), eq(slots.ownerId, ownerId));
+			const cancelled = tx
+				.update(slots)
+				.set({ status: 'cancelled', cancelledAt: now })
+				.where(and(mine, inArray(slots.status, LIVE_STATUSES), gt(slots.endsAt, now)))
+				.returning({ claimedBy: slots.claimedBy })
+				.get();
+			if (cancelled) {
+				return ok({
+					previousClaimerId: cancelled.claimedBy,
+					joinerIds: joinersOf(tx, slotId).map((joiner) => joiner.userId)
+				});
+			}
 
-	// Nothing changed. Look once more, only to say why.
-	const slot = db.select({ status: slots.status }).from(slots).where(mine).get();
-	if (!slot) return err('not_found', "That one's gone");
-	if (slot.status === 'cancelled')
-		return err('already_cancelled', 'You already cancelled this one');
-	return err('ended', 'This one has already ended');
+			// Nothing changed. Look once more, only to say why.
+			const slot = tx.select({ status: slots.status }).from(slots).where(mine).get();
+			if (!slot) return err('not_found', "That one's gone");
+			if (slot.status === 'cancelled') {
+				return err('already_cancelled', 'You already cancelled this one');
+			}
+			return err('ended', 'This one has already ended');
+		},
+		{ behavior: 'immediate' }
+	);
 }
 
-/** A fresh object each time: callers own the result they get. */
-function notVisible() {
+/**
+ * The one answer for a slot the person may not see, whatever the reason (also `joinSlot`'s, in
+ * group.ts). A fresh object each time: callers own the result they get.
+ */
+export function notVisible() {
 	return err('not_visible', "That one's gone — see who else is free");
 }
 
@@ -236,8 +254,14 @@ export function claimSlot(
 }
 
 /**
- * The claimer gives a slot back before it ends. It is open again for the owner's friends, and the
- * owner can see who gave it back until someone else claims it.
+ * The claimer gives a slot back before it ends.
+ *
+ * - With nobody else on it, it is open again for the owner's friends (and no longer opened to
+ *   mutual friends), and the owner can see who gave it back until someone else claims it.
+ * - With joiners, the earliest of them takes the claimer's place (see `vacateClaim`) and comes
+ *   back as `promotedId`. The slot stays claimed, and nothing records who left.
+ *
+ * One write transaction: nobody can join or leave between the look and the change.
  *
  * `not_found` covers "no such slot" and "not claimed by you" alike.
  */
@@ -246,25 +270,36 @@ export function releaseSlot(
 	slotId: string,
 	claimerId: string,
 	now: number
-): Result<void, ReleaseSlotErrorCode> {
-	const mine = and(eq(slots.id, slotId), eq(slots.claimedBy, claimerId));
-	const changes = db
-		.update(slots)
-		.set({ status: 'open', claimedBy: null, claimedAt: null, releasedBy: claimerId })
-		.where(and(mine, eq(slots.status, 'claimed'), gt(slots.endsAt, now)))
-		.run().changes;
-	if (changes === 1) return ok(undefined);
+): Result<{ promotedId: string | null }, ReleaseSlotErrorCode> {
+	return db.transaction(
+		(tx) => {
+			const mine = and(eq(slots.id, slotId), eq(slots.claimedBy, claimerId));
+			const held = tx
+				.select({ id: slots.id })
+				.from(slots)
+				.where(and(mine, eq(slots.status, 'claimed'), gt(slots.endsAt, now)))
+				.get();
+			if (held) {
+				const { promotedId } = vacateClaim(tx, slotId, now);
+				if (promotedId === null) {
+					tx.update(slots).set({ releasedBy: claimerId }).where(eq(slots.id, slotId)).run();
+				}
+				return ok({ promotedId });
+			}
 
-	// Nothing changed. Look once more, only to say why.
-	const slot = db
-		.select({ ownerId: slots.ownerId, status: slots.status })
-		.from(slots)
-		.where(mine)
-		.get();
-	// Someone who is no longer the owner's friend learns nothing more about the slot.
-	if (!slot || !areFriends(db, claimerId, slot.ownerId)) {
-		return err('not_found', 'You no longer have this one');
-	}
-	if (slot.status === 'cancelled') return err('cancelled', 'This one was already cancelled');
-	return err('ended', 'This one has already ended');
+			// Nothing changed. Look once more, only to say why.
+			const slot = tx
+				.select({ ownerId: slots.ownerId, status: slots.status })
+				.from(slots)
+				.where(mine)
+				.get();
+			// Someone who is no longer the owner's friend learns nothing more about the slot.
+			if (!slot || !areFriends(tx, claimerId, slot.ownerId)) {
+				return err('not_found', 'You no longer have this one');
+			}
+			if (slot.status === 'cancelled') return err('cancelled', 'This one was already cancelled');
+			return err('ended', 'This one has already ended');
+		},
+		{ behavior: 'immediate' }
+	);
 }

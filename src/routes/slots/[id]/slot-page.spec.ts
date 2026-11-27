@@ -236,10 +236,12 @@ describe('headingFor', () => {
 	const when: When = { from: '18:00', to: '19:00', range: '18:00–19:00', day: 'today' };
 	const core = { id: 'slot', ownerName: 'Ana', startsAt: 0, endsAt: 1, note: null };
 	const contact = { phone: null, reachNote: null };
+	/** A call between two people: not opened to mutual friends, nobody joined. */
+	const alone = { opened: false, others: [] };
 
 	it('says what the slot is to each viewer', () => {
 		expect(headingFor({ ...core, view: 'open' }, when, null)).toBe('Ana is free 18:00–19:00 today');
-		expect(headingFor({ ...core, view: 'claimed-by-me', contact }, when, null)).toBe(
+		expect(headingFor({ ...core, view: 'claimed-by-me', contact, ...alone }, when, null)).toBe(
 			"It's yours — call Ana between 18:00 and 19:00 today"
 		);
 		expect(headingFor({ ...core, view: 'mine-open' }, when, null)).toBe(
@@ -249,7 +251,11 @@ describe('headingFor', () => {
 			"You're free 18:00–19:00 today"
 		);
 		expect(
-			headingFor({ ...core, view: 'mine-claimed', claimerName: 'Bob', contact }, when, null)
+			headingFor(
+				{ ...core, view: 'mine-claimed', claimerName: 'Bob', contact, ...alone },
+				when,
+				null
+			)
 		).toBe('Bob will call you between 18:00 and 19:00 today');
 		expect(headingFor({ ...core, view: 'taken' }, when, null)).toBe('Taken');
 		expect(headingFor({ ...core, view: 'cancelled-on-me' }, when, null)).toBe(
@@ -263,7 +269,7 @@ describe('headingFor', () => {
 		expect(headingFor({ ...core, view: 'open' }, friday, null)).toBe(
 			'Ana is free 18:00–19:00 on Friday'
 		);
-		expect(headingFor({ ...core, view: 'claimed-by-me', contact }, friday, null)).toBe(
+		expect(headingFor({ ...core, view: 'claimed-by-me', contact, ...alone }, friday, null)).toBe(
 			"It's yours — call Ana between 18:00 and 19:00 on Friday"
 		);
 	});
@@ -282,7 +288,15 @@ describe('statusFor and detailFor', () => {
 	const when: When = { from: '18:00', to: '19:00', range: '18:00–19:00', day: 'today' };
 	const core = { id: 'slot', ownerName: 'Ana', startsAt: 0, endsAt: 1, note: null };
 	const contact = { phone: null, reachNote: null };
-	const mineClaimed = { ...core, view: 'mine-claimed', claimerName: 'Bob', contact } as const;
+	// `as const` on the view alone: the whole literal as const would make `others` read-only.
+	const mineClaimed = {
+		...core,
+		view: 'mine-claimed' as const,
+		claimerName: 'Bob',
+		contact,
+		opened: false,
+		others: []
+	};
 
 	it('acknowledges a call given back, naming who sees it open again', () => {
 		expect(statusFor({ ...core, view: 'open' }, 'released')).toBe(

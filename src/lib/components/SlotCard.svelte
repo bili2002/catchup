@@ -34,6 +34,11 @@
 				return `${slot.releaserName} can't make it — open again`;
 			case 'claimed-by-me':
 				return `You're calling ${slot.ownerName}`;
+			// Placeholders: the group screens issue (#25) owns these two lines and their wording.
+			case 'joinable':
+				return 'Open to join';
+			case 'joined':
+				return "You're in";
 			case 'taken':
 				// Who took it is not said, and the slot rules do not send it.
 				return 'Taken';

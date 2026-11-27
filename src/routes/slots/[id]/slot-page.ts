@@ -165,6 +165,11 @@ export function headingFor(
 			return `You're free ${when.range} ${when.day}`;
 		case 'mine-claimed':
 			return `${slot.claimerName} will call you ${between}`;
+		// Placeholders: the group screens issue (#25) owns these two headings and their wording.
+		case 'joinable':
+			return 'Open to join';
+		case 'joined':
+			return "You're in";
 		case 'taken':
 			// Who has it is not said, and is not known here.
 			return notice === 'lost' ? LOST_RACE_MESSAGE : 'Taken';
