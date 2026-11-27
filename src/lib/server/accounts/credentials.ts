@@ -180,14 +180,14 @@ export async function changePassword(
 		const stoppedNow = tooMany();
 		if (stoppedNow) return stoppedNow;
 		const verdict = await verifyInSlot(stored, input.current);
-		if (!verdict.matches) return null;
+		if (!verdict.matches) {
+			// Counted before the slot is given up, so the next one in line sees it when it reads.
+			allow(key, CHANGE_PASSWORD_TRIES, CHANGE_PASSWORD_WINDOW_MS, now);
+			return wrongCurrent();
+		}
 		return ok(await hashInSlot(next.value));
 	});
 	if (!hashed.ran) return busy();
-	if (hashed.value === null) {
-		allow(key, CHANGE_PASSWORD_TRIES, CHANGE_PASSWORD_WINDOW_MS, now);
-		return wrongCurrent();
-	}
 	if (!hashed.value.ok) return hashed.value;
 	const fresh = hashed.value.value;
 

@@ -124,14 +124,14 @@ export async function verifySignIn(
 			.get();
 		const stored = row?.stored ?? null;
 		const verdict = await verifyInSlot(stored, password);
-		if (!row || stored === null || !verdict.matches) return ok(null);
+		// Counted before the slot is given up, so the next one in line sees it when it reads.
+		if (!row || stored === null || !verdict.matches) return countedWrong();
 		const rehashed = verdict.outdated ? await hashInSlot(password) : null;
 		return ok({ userId: row.userId, stored, rehashed });
 	});
 	if (!checked.ran) return busy();
 	if (!checked.value.ok) return checked.value;
 	const matched = checked.value.value;
-	if (!matched) return countedWrong();
 
 	const user = db.transaction(
 		(tx) => {

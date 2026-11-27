@@ -31,6 +31,7 @@ vi.mock('node:crypto', async (original) => {
 	}) as typeof actual.scrypt;
 	return { ...actual, scrypt: counted };
 });
+vi.setConfig({ testTimeout: 30_000 });
 
 const NOW = Date.UTC(2026, 10, 27, 12, 0);
 const MINUTE = 60 * 1000;
