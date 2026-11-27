@@ -6,7 +6,7 @@
 // from an app that receives pushes and shows nothing, so a payload that cannot be read gets a
 // plain "Something changed" one rather than silence.
 
-import { pushRefused, pushShown, readPayload, siteUrl } from '#lib/push/payload.ts';
+import { readPayload, siteUrl } from '#lib/push/payload.ts';
 
 const worker = self as unknown as ServiceWorkerGlobalScope;
 
@@ -32,7 +32,6 @@ async function show(data: PushMessageData | null): Promise<void> {
 	}
 	const { title, body, tag, url } = readPayload(sent);
 
-	let ack = pushShown(tag);
 	try {
 		await worker.registration.showNotification(title, {
 			body,
@@ -44,12 +43,9 @@ async function show(data: PushMessageData | null): Promise<void> {
 			// types; browsers that do not know it ignore it.)
 			renotify: true
 		} as NotificationOptions);
-	} catch (error) {
-		// Permission was taken back, most likely. Nothing can be shown; an open page can be told.
-		ack = pushRefused(tag, error);
+	} catch {
+		// Permission was taken back, most likely. Nothing can be shown.
 	}
-	// The notifications screen waits for this after "Send a test notification".
-	for (const client of await openWindows()) client.postMessage(ack);
 }
 
 worker.addEventListener('push', (event) => {

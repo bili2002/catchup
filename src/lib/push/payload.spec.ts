@@ -1,13 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-	FALLBACK_PAYLOAD,
-	isPushAck,
-	pushRefused,
-	pushShown,
-	readPayload,
-	sitePath,
-	siteUrl
-} from '#lib/push/payload.ts';
+import { FALLBACK_PAYLOAD, readPayload, sitePath, siteUrl } from '#lib/push/payload.ts';
 
 describe('readPayload', () => {
 	it('reads what the server wrote', () => {
@@ -107,42 +99,6 @@ describe('siteUrl', () => {
 			const target = siteUrl(url, ORIGIN);
 			expect(target.origin, JSON.stringify(url)).toBe(ORIGIN);
 			expect(target.pathname).toBe('/');
-		}
-	});
-});
-
-describe('what the service worker tells an open page', () => {
-	it('says the notification was shown, or why not', () => {
-		expect(pushShown('test')).toEqual({
-			type: 'catchup-push',
-			tag: 'test',
-			shown: true,
-			reason: ''
-		});
-		expect(
-			pushRefused('test', new TypeError('No notification permission has been granted'))
-		).toEqual({
-			type: 'catchup-push',
-			tag: 'test',
-			shown: false,
-			reason: 'No notification permission has been granted'
-		});
-		expect(pushRefused('test', 'blocked').reason).toBe('blocked');
-		expect(pushRefused('test', undefined).reason).toBe('the browser gave no reason');
-		expect(pushRefused('test', { odd: true }).reason).toBe('the browser gave no reason');
-	});
-
-	it('is told apart from any other message a page may get', () => {
-		expect(isPushAck(pushShown('test'))).toBe(true);
-		expect(isPushAck(pushRefused('slot-abc', 'no'))).toBe(true);
-		for (const other of [
-			null,
-			'catchup-push',
-			{},
-			{ type: 'catchup-push' },
-			{ type: 'other', tag: 't', shown: true, reason: '' }
-		]) {
-			expect(isPushAck(other)).toBe(false);
 		}
 	});
 });

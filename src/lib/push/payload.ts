@@ -1,7 +1,7 @@
-// What travels inside a push message, and what the service worker says back to an open page.
-// Shared by the server (which writes a payload), the service worker (which reads one and must
-// show a notification whatever it finds) and the settings screen (which waits for the answer to
-// its test). No browser, worker or Node globals in here: all three import it.
+// What travels inside a push message, and what the server tells a browser about its
+// subscription. Shared by the server (which writes a payload), the service worker (which reads
+// one and must show a notification whatever it finds) and the settings screen. No browser,
+// worker or Node globals in here: all three import it.
 
 /** One notification, as JSON in the encrypted push message. */
 export type PushPayload = {
@@ -12,9 +12,6 @@ export type PushPayload = {
 	/** The page a tap opens: a path on this site, e.g. `/slots/<id>`. */
 	url: string;
 };
-
-/** The tag of "Send a test notification". */
-export const TEST_TAG = 'test';
 
 /**
  * Shown when a push arrives whose payload cannot be read. Something is always shown: an iPhone
@@ -87,43 +84,11 @@ export type SubscriptionState = PushPreferences & {
 };
 
 /**
- * How one send to a push service ended; also what the test button is answered with. `host` is
- * the push service's host name (never the rest of the address). `status` is what it answered, or
- * null when it did not answer at all; `reason` is its own explanation, or the network error.
- * `removed` says the subscription was deleted because the push service called it gone.
+ * How one send to a push service ended. `host` is the push service's host name (never the rest
+ * of the address). `status` is what it answered, or null when it did not answer at all; `reason`
+ * is its own explanation, or the network error. `removed` says the subscription was deleted
+ * because the push service called it gone.
  */
 export type Delivery =
 	| { ok: true; host: string; status: number }
 	| { ok: false; host: string; status: number | null; reason: string; removed: boolean };
-
-/**
- * What the service worker posts to every open page after a push arrived: whether the device
- * showed the notification, and if not, the browser's reason.
- */
-export type PushAck = { type: 'catchup-push'; tag: string; shown: boolean; reason: string };
-
-/** The device showed the notification with this tag. */
-export function pushShown(tag: string): PushAck {
-	return { type: 'catchup-push', tag, shown: true, reason: '' };
-}
-
-/** The device refused to show it; `failure` is what `showNotification` threw. */
-export function pushRefused(tag: string, failure: unknown): PushAck {
-	const reason =
-		failure instanceof Error && failure.message
-			? failure.message
-			: typeof failure === 'string' && failure !== ''
-				? failure
-				: 'the browser gave no reason';
-	return { type: 'catchup-push', tag, shown: false, reason };
-}
-
-export function isPushAck(data: unknown): data is PushAck {
-	return (
-		isRecord(data) &&
-		data.type === 'catchup-push' &&
-		typeof data.tag === 'string' &&
-		typeof data.shown === 'boolean' &&
-		typeof data.reason === 'string'
-	);
-}

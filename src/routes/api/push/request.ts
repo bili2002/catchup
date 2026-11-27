@@ -1,4 +1,4 @@
-// What the four `/api/push/*` endpoints share. They are a JSON API on an app that otherwise posts
+// What the three `/api/push/*` endpoints share. They are a JSON API on an app that otherwise posts
 // forms, so they bring their own checks instead of leaning on the ones forms get:
 //
 // - **Signed in.** The route guard already turns a signed-out request away (a 303 to `/welcome`,

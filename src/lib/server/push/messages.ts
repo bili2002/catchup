@@ -3,9 +3,9 @@
 // zone, so a notification can say nothing its reader could not read on the slot's page. No phone
 // number and no reach note ever goes in one: a notification shows on a locked screen.
 
-import { TEST_TAG, type PushPayload } from '#lib/push/payload.ts';
+import type { PushPayload } from '#lib/push/payload.ts';
 import type { SlotCore } from '#lib/server/slots/index.ts';
-import { dayLabel, formatTime, formatTimeRange } from '#lib/time.ts';
+import { dayLabel, formatTimeRange } from '#lib/time.ts';
 
 /**
  * The recipient's stored time zone, or `null` when none is known (somebody whose browser has
@@ -75,14 +75,4 @@ export function cancelledMessage(slot: SlotCore, tz: RecipientZone, now: number)
 		`${slot.ownerName} had to cancel ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
 		'That call is off.'
 	);
-}
-
-/** "Send a test notification". The time tells one test from the last, which it replaces. */
-export function testMessage(tz: string, now: number): PushPayload {
-	return {
-		title: 'Catchup test',
-		body: `Notifications work on this device. Sent at ${formatTime(now, tz)}.`,
-		tag: TEST_TAG,
-		url: '/settings/notifications'
-	};
 }
