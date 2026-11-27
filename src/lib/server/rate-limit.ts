@@ -29,6 +29,17 @@ export function allow(key: string, limit: number, windowMs: number, now: number)
 	return window.count <= limit;
 }
 
+/**
+ * Whether `key` has used up `limit` attempts in its current window. Only looks: nothing is counted.
+ * For a limit on wrong tries, where a try may be counted (with `allow`) only once it has turned
+ * out wrong, and yet nothing at all may be tried once the limit is reached.
+ */
+export function spent(key: string, limit: number, now: number): boolean {
+	const window = windows.get(key);
+	if (!window || now - window.startedAt >= window.windowMs) return limit < 1;
+	return window.count >= limit;
+}
+
 /** Forgets every count. For tests. */
 export function resetRateLimits(): void {
 	windows.clear();
