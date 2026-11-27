@@ -52,15 +52,18 @@
 	 * What is in the page's fields before its scripts take over. The page arrives working, so a
 	 * person may have picked a day or typed a note by then, and starting the scripts must not put
 	 * the fields back. (Empty on the server, and when the page was reached from another screen.)
-	 * A hidden field is not something the person entered, and is left out.
 	 */
 	function enteredEarly(): Partial<Record<FieldName, string>> {
 		if (!browser) return {};
 		const early: Record<string, string> = {};
-		const fields = document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
-			':is(form[action="?/contact"], form[action="?/custom"]) :is(input:not([type="hidden"]), select)'
-		);
-		for (const field of fields) early[field.name] = field.value;
+		for (const name of ['contact', 'custom']) {
+			const fields = document.querySelector<HTMLFormElement>(`form[action="?/${name}"]`);
+			for (const [field, value] of fields ? new FormData(fields) : []) {
+				// The contact step's `day` is its hidden field: carried along, not entered.
+				if (name === 'contact' && field === 'day') continue;
+				if (typeof value === 'string') early[field] = value;
+			}
+		}
 		return early;
 	}
 

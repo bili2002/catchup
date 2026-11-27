@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { Slot } from '#lib/server/db/schema.ts';
+import { dayOptions } from '#lib/presets.ts';
 import { dayLabel, dayOffset, formatTimeRange } from '#lib/time.ts';
 import { hydrated } from '../../../e2e/hydration.ts';
 import { befriend, seedSlot, seedUser, signIn } from '../../../e2e/seed.ts';
@@ -160,6 +161,7 @@ test('an empty week still shows its seven days, and says so kindly', async ({ pa
 	const ana = seedUser({ displayName: 'Ana' });
 	befriend(ana, seedUser({ displayName: 'Bob' }));
 	await signIn(context, ana);
+	const offeredBefore = dayOptions(Date.now(), 'UTC').length;
 
 	await page.goto('/week');
 
@@ -173,7 +175,11 @@ test('an empty week still shows its seven days, and says so kindly', async ({ pa
 	await expect(days).toHaveCount(7);
 	await expect(days.first()).toHaveText('Today');
 	await expect(days.nth(1)).toHaveText('Tomorrow');
-	await expect(page.getByRole('link', { name: /^Add a time, / })).toHaveCount(7);
+	// A "+" for every day the post screen offers. The six after today always; today's too, until
+	// late in the evening (23:46), when today has no start time left.
+	await expect(page.getByRole('link', { name: /^Add a time, (?!Today)/ })).toHaveCount(6);
+	const offered = [offeredBefore, dayOptions(Date.now(), 'UTC').length];
+	expect(offered).toContain(await page.getByRole('link', { name: /^Add a time, / }).count());
 	await expect(page.locator('a[href*="/slots/"]')).toHaveCount(0);
 	// The hours of an empty week.
 	await expect(page.getByText('08:00', { exact: true })).toBeVisible();
@@ -227,22 +233,35 @@ test('a new slot appears within 30 seconds, without reloading', async ({ page, c
 	expect(loads).toBe(0);
 });
 
+type Box = { x: number; y: number; width: number; height: number };
+
+async function boxOf(locator: Locator): Promise<Box> {
+	const box = await locator.boundingBox();
+	expect(box).not.toBeNull();
+	return box!;
+}
+
+function overlap(a: Box, b: Box): boolean {
+	return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+/**
+ * The floating "I'm free" button lies over the grid while the page scrolls under it. With the
+ * page scrolled to its end it must cover none of the days, or the last hours could not be read.
+ */
+async function expectFreeButtonClearAtPageEnd(page: Page): Promise<void> {
+	expect(
+		await page.evaluate(() => document.documentElement.scrollHeight > window.innerHeight)
+	).toBe(true);
+	await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+	const free = await boxOf(page.getByRole('link', { name: "I'm free", exact: true }));
+	for (const day of await page.getByRole('region').all()) {
+		expect(overlap(await boxOf(day), free)).toBe(false);
+	}
+}
+
 test.describe('on a 375 px phone', () => {
 	test.use({ viewport: { width: 375, height: 740 } });
-
-	type Box = { x: number; y: number; width: number; height: number };
-
-	async function boxOf(locator: Locator): Promise<Box> {
-		const box = await locator.boundingBox();
-		expect(box).not.toBeNull();
-		return box!;
-	}
-
-	function overlap(a: Box, b: Box): boolean {
-		return (
-			a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
-		);
-	}
 
 	test('three days and a sliver of the fourth; every block is a thumb wide and tall; a crowd becomes "+N more"', async ({
 		page,
@@ -318,6 +337,49 @@ test.describe('on a 375 px phone', () => {
 		await expect(page.getByRole('article')).toHaveCount(7);
 	});
 
+	test('a day reached with the keyboard is brought wholly into view, sideways only', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		befriend(ana, seedUser({ displayName: 'Bob' }));
+		await signIn(context, ana);
+		await page.goto('/week');
+		await hydrated(page);
+		// The "+" of each day after today (today's is not there late in the evening).
+		const add = (day: number) =>
+			page
+				.getByRole('region')
+				.nth(day)
+				.getByRole('link', { name: /^Add a time, / });
+		const scrolledDown = () => page.evaluate(() => window.scrollY);
+
+		// The fourth day is a sliver at the right edge.
+		await expect(add(3)).not.toBeInViewport({ ratio: 0.5 });
+		await add(2).focus();
+		await page.keyboard.press('Tab');
+		await expect(add(3)).toBeFocused();
+		await expect(add(3)).toBeInViewport({ ratio: 1 });
+		const fourth = await boxOf(page.getByRole('region').nth(3));
+		expect(fourth.x + fourth.width).toBeLessThanOrEqual(375);
+
+		await page.keyboard.press('Tab');
+		await expect(add(4)).toBeFocused();
+		await expect(add(4)).toBeInViewport({ ratio: 1 });
+
+		// Backwards, to a day that has slid under the hour labels: out from under them.
+		const hours = await boxOf(page.getByText('08:00', { exact: true }));
+		for (const day of [3, 2, 1]) {
+			await page.keyboard.press('Shift+Tab');
+			await expect(add(day)).toBeFocused();
+		}
+		await expect
+			.poll(async () => (await boxOf(add(1))).x)
+			.toBeGreaterThanOrEqual(hours.x + hours.width);
+		await expect(add(1)).toBeInViewport({ ratio: 1 });
+		expect(await scrolledDown()).toBe(0);
+	});
+
 	for (const colorScheme of ['light', 'dark'] as const) {
 		test(`the bar's four items and the "I'm free" button keep clear of each other and take their taps above the grid (${colorScheme})`, async ({
 			page,
@@ -370,6 +432,8 @@ test.describe('on a 375 px phone', () => {
 			expect(stacks.every((stack) => stack.onTop)).toBe(true);
 			expect(stacks.some((stack) => stack.overBlock)).toBe(true);
 
+			await expectFreeButtonClearAtPageEnd(page);
+
 			await nav.getByRole('link', { name: 'Friends' }).click();
 			await expect(page).toHaveURL('/friends');
 		});
@@ -379,27 +443,36 @@ test.describe('on a 375 px phone', () => {
 test.describe('on a wide screen', () => {
 	test.use({ viewport: { width: 1280, height: 800 } });
 
-	test('all seven days show at once, with nothing to scroll sideways', async ({
+	test('all seven days show at once, with nothing to scroll sideways, and the "I\'m free" button clear of them at the end of the page', async ({
 		page,
 		context
 	}) => {
 		const ana = seedUser({ displayName: 'Ana' });
 		const bob = seedUser({ displayName: 'Bob' });
 		befriend(ana, bob);
-		const last = seedSlot(bob, { startsAt: dayAt(6, 18) });
+		// Morning and evening, so the grid is taller than the screen.
+		seedSlot(bob, { startsAt: dayAt(6, 8) });
+		const last = seedSlot(bob, { startsAt: dayAt(6, 20) });
 		await signIn(context, ana);
 
 		await page.goto('/week');
 
 		const days = page.getByRole('region');
 		await expect(days).toHaveCount(7);
-		for (const day of await days.all()) await expect(day).toBeInViewport({ ratio: 1 });
-		await expect(dayOf(page, last.startsAt).locator('a[href*="/slots/"]')).toBeInViewport({
-			ratio: 1
-		});
+		const width = await page.evaluate(() => document.documentElement.clientWidth);
+		for (const day of await days.all()) {
+			const box = await boxOf(day);
+			expect(box.x).toBeGreaterThanOrEqual(0);
+			expect(box.x + box.width).toBeLessThanOrEqual(width);
+			// No narrower than a day on a phone.
+			expect(box.width).toBeGreaterThanOrEqual(100);
+		}
+		await expect(block(page, 'Bob', last, 'open')).toBeAttached();
 		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-			await page.evaluate(() => document.documentElement.clientWidth)
+			width
 		);
+
+		await expectFreeButtonClearAtPageEnd(page);
 	});
 });
 

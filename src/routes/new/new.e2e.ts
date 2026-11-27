@@ -294,7 +294,10 @@ test('a day the screen does not offer, or anything else in the address, is ignor
 
 	for (const value of ['2020-01-01', '2126-11-27', '%3Cscript%3E', '']) {
 		await page.goto(`/new?day=${value}`);
-		await expect(day).toHaveValue(dayOptions(Date.now(), SOFIA)[0].value);
+		// The first day on offer, read again at each try: it moves on at 23:46 and at midnight.
+		await expect(async () => {
+			expect(await day.inputValue()).toBe(dayOptions(Date.now(), SOFIA)[0].value);
+		}).toPass({ timeout: 5000 });
 	}
 });
 

@@ -16,6 +16,27 @@
 
 	onMount(() => autoRefresh(REFRESH_MS));
 
+	/**
+	 * A day reached with the keyboard is brought wholly into view. The browser does not do it for
+	 * a link that is partly visible: the sliver of the fourth day, or a day half under the hour
+	 * labels after tabbing backwards. Only sideways, and only by as much as it takes: the browser
+	 * has already brought the link itself into view up and down. Not animated, so there is nothing
+	 * for "reduce motion" to switch off. A tap or a click moves nothing.
+	 */
+	function showFocusedDay(event: FocusEvent & { currentTarget: HTMLElement }): void {
+		const link = event.target;
+		if (!(link instanceof Element) || !link.matches(':focus-visible')) return;
+		const day = link.closest('.day');
+		if (!day) return;
+		const scroller = event.currentTarget;
+		const view = scroller.getBoundingClientRect();
+		const box = day.getBoundingClientRect();
+		// Where the hour labels end: the same edge the days snap to.
+		const left = view.left + (parseFloat(getComputedStyle(scroller).scrollPaddingLeft) || 0);
+		if (box.left < left) scroller.scrollBy({ left: box.left - left });
+		else if (box.right > view.right) scroller.scrollBy({ left: box.right - view.right });
+	}
+
 	/** Where a slot stands, in a word, for the name a screen reader gives its block. */
 	const STATE: Record<BlockStyle, string> = {
 		open: 'open',
@@ -72,7 +93,7 @@
 		"now" line are for the eye only, since every link's name says its times.
 	-->
 	<div class="week" style:--height={week.height}>
-		<div class="scroller">
+		<div class="scroller" onfocusin={showFocusedDay}>
 			<div class="sheet">
 				<div class="axis" aria-hidden="true">
 					<div class="hours">
@@ -350,7 +371,6 @@
 		font-variant-numeric: tabular-nums;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		opacity: 0.85;
 	}
 
 	/* A friend's slot the viewer can take. */

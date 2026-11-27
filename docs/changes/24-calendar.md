@@ -11,14 +11,15 @@ There is a week screen beside the feed.
   column to itself also shows its times. Ended slots are not drawn, nor anything on the eighth
   day.
 - **On a phone** three days show with a sliver of the fourth; the days scroll sideways and snap,
-  and the hour labels stay put. From 56rem wide all seven days show, in a column wider than the
+  and the hour labels stay put. A day reached with the keyboard is scrolled wholly into view. From 56rem wide all seven days show, in a column wider than the
   rest of the app. The day headings scroll away with the page.
 - **The axis covers only the hours that matter**: from an hour before the earliest drawn start to
   an hour after the latest drawn end, at least six hours, 08–23 for an empty week. A slot that
   crosses midnight is drawn in both days and makes the axis the whole day.
 - **A block is never shorter than 44 px**, so a short slot is drawn taller than its time. Blocks
   that would cover each other sit side by side, two at most; where more coincide, the first lane
-  is drawn and the rest become one "+N more" block linking to the feed.
+  is drawn and the rest become one "+N more" block linking to the feed. The viewer's own slots and
+  agreed calls take the first lane before anyone else's.
 - **A "now" line** crosses today's column when the present hour is on the axis.
 - **Each day has a "+"** that opens `/new?day=YYYY-MM-DD`. It is there only for a day the post
   screen offers (today drops out after 23:45).
@@ -74,3 +75,11 @@ second lane are folded, with the second-lane blocks they touch, into one "+N mor
 second lane.
 Why: A phone column is about 100 px: two lanes are just a thumb wide each, and a third thing
 beside them would not be. A wide screen's columns are barely wider, so one layout serves both.
+
+**[2026-11-27] The viewer's own slots and agreed calls are placed first**
+What: Among blocks that coincide, those of style `mine` and `call` take a lane first, then the
+rest, each by start. The first lane is never folded, so "+N more" does not stand for the viewer's
+own slot or call while a friend's open slot is drawn beside it. The exception is a viewer booked
+twice at one time (nothing stops a claim that overlaps their own slot): the earlier of their two
+keeps the first lane and a crowd can fold the other.
+Why: What the viewer has committed to is what they most need to see on their own week.

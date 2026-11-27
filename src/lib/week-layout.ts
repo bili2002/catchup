@@ -12,13 +12,13 @@ const MINUTE_MS = 60 * 1000;
 const DAY_MINUTES = 24 * 60;
 
 /** Today and the six days after it. */
-export const WEEK_DAYS = 7;
+const WEEK_DAYS = 7;
 /** Positions are in px at this many px an hour, so one px is one minute. */
 export const HOUR_PX = 60;
 /** No block is drawn shorter than a thumb can hit, however short its slot. */
 export const MIN_BLOCK_PX = 44;
 /** Side by side at most. A phone column is about 100 px wide: a third lane would be unreadable. */
-export const MAX_LANES = 2;
+const MAX_LANES = 2;
 
 /** The axis of a week with nothing in it. */
 const EMPTY_FIRST_HOUR = 8;
@@ -170,29 +170,34 @@ function touching<T extends Box>(boxes: readonly T[]): T[][] {
 	return groups;
 }
 
+/** The viewer's own slots and the calls they have agreed: the last a crowd should hide. */
+function comesFirst(slot: WeekSlot): boolean {
+	return slot.style === 'mine' || slot.style === 'call';
+}
+
 /**
  * One day's blocks, side by side where they would cover each other. What decides that is the
  * drawn box, not the slot's time: a short slot is drawn `MIN_BLOCK_PX` tall, so two short slots
  * one after the other sit side by side.
  *
- * Each block takes the first lane that is free at its top, earliest first. Where that needs no
- * more than `MAX_LANES`, every block is drawn. Where it needs more, the blocks that fell beyond
- * the last lane are folded, together with the last-lane blocks they touch, into one "+N more"
- * box in the last lane; N is how many slots it stands for.
+ * Blocks that touch, directly or through one another, are placed together. Each takes the first
+ * lane in which it covers nothing already placed: the viewer's own slots and agreed calls
+ * first, then the rest, each by start and then in the order given. Where that needs no more than
+ * `MAX_LANES`, every block is drawn. Where it needs more, the blocks that fell beyond the last
+ * lane are folded, together with the last-lane blocks they touch, into one "+N more" box in the
+ * last lane; N is how many slots it stands for.
+ *
+ * The first lane is never folded, and one of the viewer's own is kept out of it only by another
+ * of the viewer's own. So "+N more" never stands for the viewer's slot or call beside a friend's
+ * drawn one, unless the viewer is booked twice at that time: then the earlier of the two is drawn.
  */
 function inLanes(pieces: readonly (Box & { slot: WeekSlot })[]): WeekItem[] {
-	const sorted = [...pieces].sort((a, b) => a.top - b.top);
-	const laneBottoms: number[] = [];
-	const placed = sorted.map((piece) => {
-		let lane = laneBottoms.findIndex((bottom) => bottom <= piece.top);
-		if (lane === -1) lane = laneBottoms.length;
-		laneBottoms[lane] = piece.top + piece.height;
-		return { ...piece, lane };
-	});
-
+	type Placed = (typeof pieces)[number] & { lane: number };
+	const byTop = (a: Box, b: Box) => a.top - b.top;
+	const covers = (a: Box, b: Box) => a.top < b.top + b.height && b.top < a.top + a.height;
 	const lastLane = MAX_LANES - 1;
 	const items: WeekItem[] = [];
-	const draw = (piece: (typeof placed)[number], lanes: number) =>
+	const draw = (piece: Placed, lanes: number) =>
 		items.push({
 			kind: 'slot',
 			...piece.slot,
@@ -202,14 +207,24 @@ function inLanes(pieces: readonly (Box & { slot: WeekSlot })[]): WeekItem[] {
 			lanes
 		});
 
-	for (const group of touching(placed)) {
-		const needed = Math.max(...group.map((piece) => piece.lane)) + 1;
-		if (needed <= MAX_LANES) {
-			for (const piece of group) draw(piece, needed);
+	// Sorting keeps the order given between equals, here and below.
+	for (const group of touching([...pieces].sort(byTop))) {
+		const lanes: Placed[][] = [];
+		const inOrder = [...group].sort(
+			(a, b) => Number(comesFirst(b.slot)) - Number(comesFirst(a.slot)) || byTop(a, b)
+		);
+		for (const piece of inOrder) {
+			let lane = lanes.findIndex((taken) => !taken.some((other) => covers(piece, other)));
+			if (lane === -1) lane = lanes.push([]) - 1;
+			lanes[lane].push({ ...piece, lane });
+		}
+
+		if (lanes.length <= MAX_LANES) {
+			for (const piece of lanes.flat()) draw(piece, lanes.length);
 			continue;
 		}
-		for (const piece of group) if (piece.lane < lastLane) draw(piece, MAX_LANES);
-		for (const run of touching(group.filter((piece) => piece.lane >= lastLane))) {
+		for (const piece of lanes.slice(0, lastLane).flat()) draw(piece, MAX_LANES);
+		for (const run of touching(lanes.slice(lastLane).flat().sort(byTop))) {
 			if (run.every((piece) => piece.lane === lastLane)) {
 				for (const piece of run) draw(piece, MAX_LANES);
 				continue;
@@ -225,7 +240,7 @@ function inLanes(pieces: readonly (Box & { slot: WeekSlot })[]): WeekItem[] {
 			});
 		}
 	}
-	return items.sort((a, b) => a.top - b.top || a.lane - b.lane);
+	return items.sort((a, b) => byTop(a, b) || a.lane - b.lane);
 }
 
 /**
@@ -239,8 +254,8 @@ function inLanes(pieces: readonly (Box & { slot: WeekSlot })[]): WeekItem[] {
  * - A slot that has ended is not drawn, and neither is anything on the eighth day or later; of a
  *   slot that runs from the seventh day into the eighth, only the seventh day's part is.
  *
- * The axis is the same for all seven days (see `axisHours`). `slots` are drawn in the order
- * given where their starts are equal.
+ * The axis is the same for all seven days (see `axisHours`). Where slots coincide, the viewer's
+ * own and agreed calls take the first lane, and equals keep the order of `slots` (see `inLanes`).
  */
 export function weekLayout(slots: readonly WeekSlot[], tz: string, now: number): WeekLayout {
 	const today = datePartsInZone(now, tz);

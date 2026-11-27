@@ -264,6 +264,113 @@ describe('weekLayout', () => {
 			]);
 		});
 
+		describe('the viewer’s own slots and agreed calls take the drawn lane', () => {
+			const at = [sofia(27, 18), sofia(27, 19)] as const;
+
+			it('a crowd never folds "You" away while drawing a friend’s open slot', () => {
+				const layout = weekLayout(
+					[slot('Ana', ...at), slot('Bob', ...at), slot('You', ...at, 'mine')],
+					SOFIA,
+					THURSDAY_MORNING
+				);
+
+				expect(column(layout, 1)).toEqual(['You @60 60px 0/2', '+2 @60 60px 1/2']);
+			});
+
+			it('nor a call that is agreed, also when it starts last', () => {
+				const layout = weekLayout(
+					[
+						slot('Ana', sofia(27, 18), sofia(27, 19, 30)),
+						slot('Bob', sofia(27, 18, 15), sofia(27, 19, 15)),
+						slot('Mira', sofia(27, 18, 30), sofia(27, 19, 30), 'call')
+					],
+					SOFIA,
+					THURSDAY_MORNING
+				);
+
+				// Ana and Bob, from Ana's start to her end.
+				expect(column(layout, 1)).toEqual(['+2 @60 90px 1/2', 'Mira @90 60px 0/2']);
+			});
+
+			it('of two at once it is the one on the left', () => {
+				const layout = weekLayout(
+					[
+						slot('Ana', sofia(27, 18), sofia(27, 19)),
+						slot('You', sofia(27, 18, 30), sofia(27, 19, 30), 'mine')
+					],
+					SOFIA,
+					THURSDAY_MORNING
+				);
+
+				expect(column(layout, 1)).toEqual(['Ana @60 60px 1/2', 'You @90 60px 0/2']);
+			});
+
+			it('taken and cancelled slots get no such place', () => {
+				const layout = weekLayout(
+					[slot('Ana', ...at), slot('Bob', ...at, 'taken'), slot('Mira', ...at, 'cancelled')],
+					SOFIA,
+					THURSDAY_MORNING
+				);
+
+				expect(column(layout, 1)).toEqual(['Ana @60 60px 0/2', '+2 @60 60px 1/2']);
+			});
+
+			it('two of them alone are both drawn; with a third slot there is room for the earlier one only', () => {
+				const both = weekLayout(
+					[
+						slot('Ana', ...at),
+						slot('Mira', sofia(27, 18, 30), sofia(27, 19, 30), 'call'),
+						slot('You', ...at, 'mine')
+					],
+					SOFIA,
+					THURSDAY_MORNING
+				);
+
+				// Two lanes hold two things: "You", and one box standing for the call and Ana's slot.
+				expect(column(both, 1)).toEqual(['You @60 60px 0/2', '+2 @60 90px 1/2']);
+
+				const noCrowd = weekLayout(
+					[slot('Mira', ...at, 'call'), slot('You', ...at, 'mine')],
+					SOFIA,
+					THURSDAY_MORNING
+				);
+				expect(column(noCrowd, 1)).toEqual(['Mira @60 60px 0/2', 'You @60 60px 1/2']);
+			});
+
+			it('gives the same answer whatever order the rest came in', () => {
+				const you = slot('You', ...at, 'mine');
+				const others = [slot('Ana', ...at), slot('Bob', sofia(27, 18, 10), sofia(27, 19, 10))];
+				const expected = ['You @60 60px 0/2', '+2 @60 70px 1/2'];
+
+				for (const slots of [
+					[you, ...others],
+					[...others, you],
+					[others[1], you, others[0]]
+				]) {
+					expect(column(weekLayout(slots, SOFIA, THURSDAY_MORNING), 1)).toEqual(expected);
+				}
+			});
+
+			it('a crowd elsewhere in the day does not move it', () => {
+				const layout = weekLayout(
+					[
+						slot('You', sofia(27, 13), sofia(27, 14), 'mine'),
+						slot('Ana', ...at),
+						slot('Bob', ...at),
+						slot('Mira', ...at)
+					],
+					SOFIA,
+					THURSDAY_MORNING
+				);
+
+				expect(column(layout, 1)).toEqual([
+					'You @60 60px 0/1',
+					'Ana @360 60px 0/2',
+					'+2 @360 60px 1/2'
+				]);
+			});
+		});
+
 		it('lanes are a day’s own business', () => {
 			const layout = weekLayout(
 				[slot('Ana', sofia(27, 18), sofia(27, 19)), slot('Bob', sofia(28, 18), sofia(28, 19))],
