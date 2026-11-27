@@ -519,6 +519,36 @@ describe('what each person reads', () => {
 		]);
 	});
 
+	it('gives the owner everything, and never marks the owner as having joined, even when the clock was set back', () => {
+		const db = createTestDb();
+		const { ana, bob, mira, slot } = openedCall(db);
+		say(db, slot, ana, 'one', NOW + 10 * SECOND);
+		say(db, slot, bob, 'two', NOW + 11 * SECOND);
+		done(joinSlot(db, slot.id, mira.id, NOW + 20 * SECOND));
+		say(db, slot, mira, 'three', NOW + 21 * SECOND);
+		// As if the slot had been posted by a clock that was ahead: its own time is later than
+		// its claim and than everything written on it.
+		db.update(slots)
+			.set({ createdAt: NOW + 30 * SECOND })
+			.where(eq(slots.id, slot.id))
+			.run();
+		expect(peopleOnCall(db, slot.id)[0]).toMatchObject({ role: 'owner', since: NOW + 30 * SECOND });
+
+		expect(read(db, slot, ana, NOW + MINUTE)).toEqual([
+			'me: one',
+			'Bob: two',
+			'[Mira joined]',
+			'Mira: three'
+		]);
+		expect(read(db, slot, bob, NOW + MINUTE)).toEqual([
+			'Ana: one',
+			'me: two',
+			'[Mira joined]',
+			'Mira: three'
+		]);
+		expect(read(db, slot, mira, NOW + MINUTE)).toEqual(['me: three']);
+	});
+
 	it('starts over for someone who leaves and joins again', () => {
 		const db = createTestDb();
 		const { ana, bob, mira, slot } = openedCall(db);
