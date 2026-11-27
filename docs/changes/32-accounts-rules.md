@@ -25,8 +25,15 @@ nothing a person can do in the app has changed: joining still asks for a name on
 - **Usernames:** NFKC, lower case, NFKC, trimmed; 3–20 characters; letters and digits of any
   script, then also combining marks, dot, underscore and dash; nothing Unicode calls
   default-ignorable (variation selectors, joiners, Hangul fillers: characters drawn as nothing,
-  some of which count as letters or marks); Latin never mixed with another script; `admin`,
-  `support` and `catchup` answer "taken". Never changed once chosen.
+  some of which count as letters or marks) and no enclosing mark (the circle, square or keycap
+  drawn around a character); Latin never mixed with another script; `admin`, `support` and
+  `catchup` answer "taken". Never changed once chosen. The shape as one expression, applied to
+  the normalised text:
+
+  ```
+  /^(?![\s\S]*[\p{Default_Ignorable_Code_Point}\p{Me}])[\p{L}\p{Nd}][\p{L}\p{M}\p{Nd}._-]*$/u
+  ```
+
 - **Passwords:** NFKC, never trimmed; 8–200 characters; not the person's own username or name; no
   rules about which characters.
 - **Typed length:** text of more than 256 UTF-16 units is never looked at as a username, nor more

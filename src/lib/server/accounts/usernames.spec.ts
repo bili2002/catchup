@@ -104,6 +104,62 @@ describe('checkUsername', () => {
 		expect(isUsernameShaped(normaliseUsername(typed))).toBe(false);
 	});
 
+	it.each([
+		['1\u20e3ab', 'a digit in a keycap, with no variation selector'],
+		['ab\u20ddcd', 'a letter in a circle'],
+		['ab\u20decd', 'a letter in a square'],
+		['abc\u0488', 'a Cyrillic "hundred thousands" sign around a letter'],
+		['abcd\u20e3', 'a keycap around the last letter']
+	])('refuses %j (%s): enclosing marks are never part of a name', (typed) => {
+		expect(refusal(typed)).toBe('username_characters');
+		expect(isUsernameShaped(normaliseUsername(typed))).toBe(false);
+	});
+
+	it('refuses every enclosing mark there is, wherever it stands after the first character', () => {
+		const enclosing = /\p{Me}/u;
+		const accepted: string[] = [];
+		let tried = 0;
+		for (let codePoint = 0; codePoint <= 0x10ffff; codePoint++) {
+			if (codePoint >= 0xd800 && codePoint <= 0xdfff) continue;
+			const character = String.fromCodePoint(codePoint);
+			if (!enclosing.test(character)) continue;
+			tried++;
+			for (const typed of [`ab${character}cd`, `abcd${character}`, `${character}abcd`]) {
+				if (refusal(typed) !== 'username_characters') accepted.push(codePoint.toString(16));
+			}
+		}
+
+		expect(tried).toBeGreaterThanOrEqual(13);
+		expect(accepted).toEqual([]);
+	});
+
+	it.each([
+		// Typed with the accent as a character of its own; stored as the one composed letter.
+		['a decomposed e-acute', 'ame\u0301lie', 'am\u00e9lie'],
+		['Vietnamese typed as letter, circumflex, tilde', 'nguye\u0302\u0303n', 'nguy\u1ec5n'],
+		// No composed form exists for these, so the accent stays a mark (Mn) in what is stored.
+		['an accent with no composed letter', 'x\u0301avi', 'x\u0301avi'],
+		[
+			'Thai, whose vowels and tones are marks (Mn)',
+			'\u0e21\u0e32\u0e40\u0e23\u0e35\u0e22',
+			'\u0e21\u0e32\u0e40\u0e23\u0e35\u0e22'
+		],
+		[
+			'Devanagari, whose vowel signs are marks (Mc)',
+			'\u092e\u093e\u0930\u093f\u092f\u093e',
+			'\u092e\u093e\u0930\u093f\u092f\u093e'
+		],
+		[
+			'Hebrew with its vowel points (Mn)',
+			'\u05de\u05b4\u05e8\u05b0\u05d9\u05b8\u05dd',
+			'\u05de\u05b4\u05e8\u05b0\u05d9\u05b8\u05dd'
+		]
+	])('still accepts ordinary combining marks: %s', (_what, typed, stored) => {
+		expect(checkUsername(typed)).toEqual({ ok: true, value: stored });
+		// And each of these really does hold, or was typed with, a non-spacing or spacing mark.
+		expect(typed).toMatch(/[\p{Mn}\p{Mc}]/u);
+	});
+
 	it('never stores a character Unicode says is drawn as nothing, and refuses every one inside a name', () => {
 		const invisible = /\p{Default_Ignorable_Code_Point}/u;
 		const acceptedInside: string[] = [];

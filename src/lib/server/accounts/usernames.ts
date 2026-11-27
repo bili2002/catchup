@@ -21,12 +21,16 @@ export type UsernameErrorCode =
 const SHAPE = /^[\p{L}\p{Nd}][\p{L}\p{M}\p{Nd}._-]*$/u;
 const STARTS_RIGHT = /^[\p{L}\p{Nd}]/u;
 /**
- * Characters that are drawn as nothing: variation selectors (what an emoji keyboard adds to a
- * letter), the combining grapheme joiner, Hangul fillers and the like. Unicode counts many of
- * them as letters or marks, so the shape alone lets them through, and two names that differ only
- * by one would look the same for ever: a username is never changed.
+ * Never part of a username, although Unicode counts many of them as letters or marks, so the
+ * shape alone lets them through:
+ * - characters that are drawn as nothing: variation selectors (what an emoji keyboard adds to a
+ *   letter), the combining grapheme joiner, Hangul fillers and the like. Two names that differ
+ *   only by one would look the same for ever: a username is never changed.
+ * - enclosing marks, which draw a circle, square or keycap around the character before them: no
+ *   script writes names with them, and "1" in a keycap is an emoji in all but name.
+ * Ordinary accents and vowel signs (the other two kinds of mark) stay.
  */
-const INVISIBLE = /\p{Default_Ignorable_Code_Point}/u;
+const NEVER = /[\p{Default_Ignorable_Code_Point}\p{Me}]/u;
 const LATIN = /\p{Script=Latin}/u;
 /** A character with a script of its own that is not Latin. Digits 0–9, dot and dash have none. */
 const ANOTHER_SCRIPT = /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u;
@@ -60,7 +64,7 @@ function wrongLength() {
 
 function shapeError(username: string): Result<never, UsernameErrorCode> | null {
 	if (username === '') return err('username_empty', 'Pick a username');
-	if (INVISIBLE.test(username)) return wrongCharacters();
+	if (NEVER.test(username)) return wrongCharacters();
 	if (!STARTS_RIGHT.test(username)) {
 		return err('username_start', 'Start with a letter or a number');
 	}
