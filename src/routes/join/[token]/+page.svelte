@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -14,6 +15,20 @@
 
 <svelte:head>
 	<title>{data.inviterName ? `${data.inviterName} invited you` : 'Join'} · Catchup</title>
+	<!--
+		The card a chat app draws for a shared slot link: its fetch, signed out, is sent on to this
+		screen. No time (the reader's zone is not known there) and no address (it carries a token).
+	-->
+	{#if data.preview}
+		<meta property="og:title" content={data.preview.title} />
+		<meta property="og:description" content={data.preview.description} />
+		<meta property="og:image" content="{page.url.origin}/og.png" />
+		<meta property="og:image:width" content="1200" />
+		<meta property="og:image:height" content="630" />
+		<meta property="og:type" content="website" />
+		<meta property="og:site_name" content="Catchup" />
+		<meta name="twitter:card" content="summary_large_image" />
+	{/if}
 </svelte:head>
 
 <section class="stack">

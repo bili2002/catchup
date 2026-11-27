@@ -10,6 +10,7 @@ import {
 	lookUpInvite,
 	type InviteLookup
 } from '#lib/server/friends/invites.ts';
+import { sharedSlotId, sharePreview } from '#lib/server/slots/share.ts';
 import { safeNext } from '#lib/safe-next.ts';
 import { TZ_COOKIE } from '#lib/time.ts';
 import type { Actions, PageServerLoad, RequestEvent } from './$types';
@@ -40,13 +41,23 @@ function invite(event: RequestEvent, now: number): Exclude<InviteLookup, { kind:
  * - `connect`: signed in, not yet friends with the inviter. One button.
  * - `friends` / `own`: signed in and nothing to do.
  * - `invalid`: no such link.
+ *
+ * `preview` is the card a chat app draws when this screen was reached from a shared slot link
+ * (`next` is that slot's page): present only while the slot is the inviter's own, open and not
+ * over, and the only thing here that comes from a slot. See `sharePreview`.
  */
 export const load: PageServerLoad = (event) => {
-	const found = invite(event, Date.now());
+	const now = Date.now();
+	const found = invite(event, now);
 	const me = event.locals.user;
+	const next = safeNext(event.url.searchParams.get('next'));
 	const page = {
 		inviterName: found.kind === 'friend' ? found.inviter.displayName : null,
-		next: safeNext(event.url.searchParams.get('next'))
+		next,
+		preview:
+			found.kind === 'friend'
+				? sharePreview(getDb(), sharedSlotId(next), found.inviter.id, now)
+				: null
 	};
 
 	if (found.kind === 'unknown') {

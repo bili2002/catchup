@@ -1,8 +1,10 @@
 import { redirect } from '@sveltejs/kit';
 import { getDb } from '#lib/server/db/index.ts';
+import { listFriends } from '#lib/server/friends/index.ts';
 import { notifySlotCancelled, notifySlotClaimed, notifySlotReleased } from '#lib/server/notify.ts';
 import { cancelSlot, claimSlot, getSlotForViewer, releaseSlot } from '#lib/server/slots/index.ts';
-import { describeWhen, noticeFor } from './slot-page.ts';
+import { connectByShare, resolveShare } from '#lib/server/slots/share.ts';
+import { describeWhen, noticeFor, sameClockAt, shareText } from './slot-page.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 // This folder is public to the route guard: the load and every action check `locals.user`.
@@ -11,23 +13,61 @@ import type { Actions, PageServerLoad } from './$types';
 // shows the slot as it now is for this viewer, which is the right answer to each refusal too: a
 // second tap, a slot that ended meanwhile, one that was never theirs to see. Four outcomes add a
 // flag to the address so the page can say what just happened; see `noticeFor`.
+//
+// A link shared into a chat is this page's address with `?via=<the sharer's invite token>`. What
+// that adds is decided by `resolveShare`; without a `via` that is somebody's current token, the
+// load does exactly what it did before there were shared links.
 
 /**
  * `slot` is the slot as the viewer may see it, or `null` when they may not (ended, cancelled,
  * someone else's friend's, or never there: the page shows one neutral screen for all of these).
  * It is passed on exactly as the slot rules built it, so contact details are present only on the
  * views the rules put them on.
+ *
+ * `share` is there only on the viewer's own slot while nobody holds it: the link to send (it
+ * carries the viewer's own invite token, so it goes to nobody else), the sentence to send with
+ * it, and `primary` straight after posting (`?posted=1`).
+ *
+ * `sharedBy` is the name of the person whose shared link a not-yet-connected viewer opened. It
+ * comes with no slot at all: the page offers to connect and shows nothing else.
  */
 export const load: PageServerLoad = ({ locals, params, url }) => {
 	const me = locals.user;
-	if (!me) redirect(303, '/welcome');
-
+	const db = getDb();
 	const now = Date.now();
-	const slot = getSlotForViewer(getDb(), params.id, me.id, now);
+
+	// A look only. Chat apps fetch a shared link, signed out, to draw its preview: this connects
+	// nobody and counts against nobody. They are sent on like any signed-out visitor.
+	const shared = resolveShare(db, params.id, url.searchParams.get('via'), me?.id ?? null, now);
+	if (shared.kind === 'join') redirect(303, shared.path);
+	if (!me) redirect(303, '/welcome');
+	if (shared.kind === 'connect') {
+		return { slot: null, when: null, notice: null, share: null, sharedBy: shared.sharerName };
+	}
+
+	const slot = getSlotForViewer(db, params.id, me.id, now);
+	const when = slot ? describeWhen(slot.startsAt, slot.endsAt, locals.tz, now) : null;
+	const mineToShare = slot?.view === 'mine-open' || slot?.view === 'mine-released';
 	return {
 		slot,
-		when: slot ? describeWhen(slot.startsAt, slot.endsAt, locals.tz, now) : null,
-		notice: noticeFor(url.searchParams, slot?.view ?? null)
+		when,
+		notice: noticeFor(url.searchParams, slot?.view ?? null),
+		share:
+			slot && when && mineToShare
+				? {
+						url: `${url.origin}/slots/${encodeURIComponent(slot.id)}?via=${encodeURIComponent(me.inviteToken)}`,
+						// "my time" when some friend's clock shows another time at the start of the slot.
+						// Friends whose zone is not known are left out.
+						text: shareText(
+							when,
+							listFriends(db, me.id).some(
+								(friend) => friend.tz !== null && !sameClockAt(slot.startsAt, friend.tz, locals.tz)
+							)
+						),
+						primary: url.searchParams.has('posted')
+					}
+				: null,
+		sharedBy: null
 	};
 };
 
@@ -87,5 +127,23 @@ export const actions: Actions = {
 		if (cancelled.ok) notifySlotCancelled(params.id, cancelled.value.previousClaimerId);
 		else if (cancelled.error.code !== 'already_cancelled') redirect(303, url.pathname);
 		redirect(303, `${url.pathname}?cancelled=1`);
+	},
+
+	/**
+	 * A signed-in person who opened a shared link becomes friends with whoever shared it: the
+	 * form's `via` must be that person's current invite token. Then back to this page without
+	 * the `via`, which now shows the slot if it is that friend's and still there, and "That one's
+	 * gone" otherwise (also when the token was replaced meanwhile and nobody was connected).
+	 */
+	connect: async ({ locals, url, request }) => {
+		const field = (await request.formData()).get('via');
+		const via = typeof field === 'string' ? field : '';
+
+		const me = locals.user;
+		// Signed out in the meantime: back to the shared link, which sends them on to join.
+		if (!me) redirect(303, via ? `${url.pathname}?via=${encodeURIComponent(via)}` : '/welcome');
+
+		connectByShare(getDb(), via, me.id, Date.now());
+		redirect(303, url.pathname);
 	}
 };

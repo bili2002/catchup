@@ -2,7 +2,7 @@
 // Safe to import on the server and in the browser.
 
 import type { SlotDetail, SlotView } from '#lib/server/slots/index.ts';
-import { dayLabel, formatTime, formatTimeRange } from '#lib/time.ts';
+import { datePartsInZone, dayLabel, formatTime, formatTimeRange } from '#lib/time.ts';
 
 /**
  * What the friend who lost a race for a slot is told. The same sentence as `claimSlot`'s
@@ -43,6 +43,32 @@ export function describeWhen(startsAt: number, endsAt: number, tz: string, now: 
 		range: formatTimeRange(startsAt, endsAt, tz),
 		day: dayPhrase(Math.max(startsAt, now), tz, now)
 	};
+}
+
+/**
+ * True when clocks in the two zones show the same date and time at `ms`: the zones are the same
+ * number of hours from UTC then, whatever they are called (Sofia and Athens).
+ */
+export function sameClockAt(ms: number, tzA: string, tzB: string): boolean {
+	const a = datePartsInZone(ms, tzA);
+	const b = datePartsInZone(ms, tzB);
+	return (['year', 'month', 'day', 'hour', 'minute'] as const).every((part) => a[part] === b[part]);
+}
+
+/**
+ * The sentence an owner shares with the link to their open slot. `when` is in the owner's zone;
+ * `myTime` says so in the sentence, for when a friend's clock shows another time.
+ */
+export function shareText(when: When, myTime: boolean): string {
+	return `I'm free ${when.range}${myTime ? ' my time' : ''} ${when.day} if anyone fancies a call`;
+}
+
+/**
+ * The headline for someone who opened a shared link and is not yet connected with the person who
+ * shared it. It names that person and says nothing of the slot.
+ */
+export function sharedHeading(sharerName: string): string {
+	return `${sharerName} shared this with you`;
 }
 
 /** The number for a `https://wa.me/<number>` link: a stored "+15550100" without its plus. */
