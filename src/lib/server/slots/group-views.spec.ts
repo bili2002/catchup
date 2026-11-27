@@ -21,7 +21,6 @@ import {
 } from '#lib/server/slots/index.ts';
 
 const NOW = Date.UTC(2026, 10, 26, 12, 0);
-const HOUR = 60 * 60 * 1000;
 
 // Names with a space in them: no random id can contain one, so "does not contain" means it.
 const ANA = 'Ana Owner';
