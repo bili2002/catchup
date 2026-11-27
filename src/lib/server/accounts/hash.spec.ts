@@ -2,7 +2,7 @@
 // are few and have a long time limit. The specs of the account rules swap in a cheaper cost.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { hashAtCost } from '#lib/server/accounts/fixtures.ts';
+import { hashAtCost, scryptCalls } from '#lib/server/accounts/fixtures.ts';
 import { HASHES_AT_ONCE, HASHES_WAITING, withHashSlot } from '#lib/server/accounts/hash-gate.ts';
 import { hashInSlot, hashPassword, verifyInSlot } from '#lib/server/accounts/hash.ts';
 import { SCRYPT } from '#lib/server/accounts/scrypt-params.ts';
@@ -10,21 +10,16 @@ import { FIXTURE_PASSWORD, FIXTURE_PASSWORD_HASH, insertUser } from '#lib/server
 import { createTestDb } from '#lib/server/db/open.ts';
 import { passwords } from '#lib/server/db/schema.ts';
 
-const scryptCalls = vi.hoisted(() => ({ count: 0 }));
 vi.mock('node:crypto', async (original) => {
-	const actual = await original<typeof import('node:crypto')>();
-	const counted = ((...args: Parameters<typeof actual.scrypt>) => {
-		scryptCalls.count += 1;
-		return actual.scrypt(...args);
-	}) as typeof actual.scrypt;
-	return { ...actual, scrypt: counted };
+	const { countingCrypto } = await import('#lib/server/accounts/fixtures.ts');
+	return countingCrypto(await original<typeof import('node:crypto')>());
 });
 
 const SLOW = { timeout: 60_000 };
 const OLD_COST = { N: 2 ** 14, r: 8, p: 1 };
 
 beforeEach(() => {
-	scryptCalls.count = 0;
+	scryptCalls.reset();
 });
 
 describe('the current cost', () => {
@@ -73,7 +68,7 @@ describe('verifyInSlot', SLOW, () => {
 	});
 
 	it('treats compatibility forms of the same characters as the same password', async () => {
-		const stored = await hashInSlot('ｐａｓｓｗｏｒｄ café');
+		const stored = await hashInSlot('ｐａｓｓｗｏｒｄ cafe\u0301');
 
 		expect((await verifyInSlot(stored, 'password café')).matches).toBe(true);
 	});
@@ -83,7 +78,20 @@ describe('verifyInSlot', SLOW, () => {
 			matches: false,
 			outdated: false
 		});
-		expect(scryptCalls.count).toBe(1);
+		// The cost, not only the count: a cheaper hash here would answer faster for a username
+		// nobody has than for a real one, and so tell them apart.
+		expect(scryptCalls.costs).toEqual([131072]);
+		expect(scryptCalls.costs).toEqual([SCRYPT.N]);
+	});
+
+	it('hashes a new password at the current cost, and verifies an old hash at its own', async () => {
+		const old = await hashAtCost('made long ago', OLD_COST);
+		scryptCalls.reset();
+
+		await verifyInSlot(old, 'made long ago');
+		await hashInSlot('a new password');
+
+		expect(scryptCalls.costs).toEqual([OLD_COST.N, SCRYPT.N]);
 	});
 
 	it('verifies a hash made at an older cost and says it is outdated', async () => {

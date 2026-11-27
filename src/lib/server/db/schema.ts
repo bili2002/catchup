@@ -196,7 +196,6 @@ export const pushSubscriptions = sqliteTable(
 export type User = typeof users.$inferSelect;
 export type Session = typeof sessions.$inferSelect;
 export type DeviceLink = typeof deviceLinks.$inferSelect;
-export type PasswordReset = typeof passwordResets.$inferSelect;
 export type Friendship = typeof friendships.$inferSelect;
 export type Slot = typeof slots.$inferSelect;
 export type SlotParticipant = typeof slotParticipants.$inferSelect;

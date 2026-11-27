@@ -9,15 +9,16 @@
 // turned out wrong; nothing clears them, a right password included. The way out of a username
 // somebody else keeps locked is a reset link, which is behind neither limit.
 
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { busy, withHashSlot } from '#lib/server/accounts/hash-gate.ts';
 import { hashInSlot, verifyInSlot } from '#lib/server/accounts/hash.ts';
+import { PASSWORD_MAX_TYPED, passwordToVerify } from '#lib/server/accounts/password-rules.ts';
 import {
-	normalisePassword,
-	PASSWORD_MAX,
-	passwordLength
-} from '#lib/server/accounts/password-rules.ts';
-import { isUsernameShaped, normaliseUsername } from '#lib/server/accounts/usernames.ts';
+	isUsernameShaped,
+	normaliseUsername,
+	USERNAME_MAX_TYPED
+} from '#lib/server/accounts/usernames.ts';
+import { UNKNOWN_ADDRESS } from '#lib/server/client-address.ts';
 import type { Db } from '#lib/server/db/open.ts';
 import { passwords, users, type User } from '#lib/server/db/schema.ts';
 import { allow, spent } from '#lib/server/rate-limit.ts';
@@ -35,12 +36,6 @@ export const SIGN_IN_DAILY_WINDOW_MS = DAY_MS;
 /** Wrong tries one client address gets in `SIGN_IN_ADDRESS_WINDOW_MS`, whatever the usernames. */
 export const SIGN_IN_ADDRESS_TRIES = 20;
 export const SIGN_IN_ADDRESS_WINDOW_MS = 10 * MINUTE_MS;
-
-/**
- * What `clientAddress()` answers when the proxy sent no address. Everyone would share that one
- * bucket, and twenty wrong tries by anyone would lock everybody out, so it is not limited.
- */
-const UNKNOWN_ADDRESS = 'unknown';
 
 type Limit = { key: string; tries: number; windowMs: number; refusal: string };
 
@@ -64,10 +59,15 @@ export async function verifySignIn(
 	clientAddress: string,
 	now: number
 ): Promise<Result<User, 'wrong' | 'refused'>> {
-	const username = normaliseUsername(typed.username);
-	const password = normalisePassword(typed.password);
+	// Lengths as typed, before anything is normalised: text longer than a username or password
+	// could ever need is wrong as it stands, and normalising half a megabyte would hold up
+	// everybody else.
+	const overlong =
+		typed.username.length > USERNAME_MAX_TYPED || typed.password.length > PASSWORD_MAX_TYPED;
+	const username = overlong ? '' : normaliseUsername(typed.username);
+	const password = overlong ? null : passwordToVerify(typed.password);
 	// Text that cannot be a username is nobody's, and is not made a key: it may be any length.
-	const shaped = isUsernameShaped(username);
+	const shaped = !overlong && isUsernameShaped(username);
 
 	const limits: Limit[] = [];
 	if (shaped) {
@@ -87,6 +87,8 @@ export async function verifySignIn(
 			}
 		);
 	}
+	// `UNKNOWN_ADDRESS` is what every visitor shares when the proxy sent no address: limiting it
+	// would let twenty wrong tries by anyone lock everybody out.
 	if (clientAddress !== UNKNOWN_ADDRESS) {
 		limits.push({
 			key: `sign-in-address:${clientAddress}`,
@@ -109,8 +111,7 @@ export async function verifySignIn(
 
 	// What could not be anybody's username or password is wrong without a hash. This depends on
 	// the typed text alone, so it tells nothing about who exists.
-	const length = passwordLength(password);
-	if (!shaped || length === 0 || length > PASSWORD_MAX) return countedWrong();
+	if (!shaped || password === null) return countedWrong();
 
 	const checked = await withHashSlot(async () => {
 		// Read again: a limit may have been reached while this request waited for its slot.
@@ -125,7 +126,8 @@ export async function verifySignIn(
 		const stored = row?.stored ?? null;
 		const verdict = await verifyInSlot(stored, password);
 		// Counted before the slot is given up, so the next one in line sees it when it reads.
-		if (!row || stored === null || !verdict.matches) return countedWrong();
+		// (With nothing stored the verdict is always "no match".)
+		if (!row || !verdict.matches) return countedWrong();
 		const rehashed = verdict.outdated ? await hashInSlot(password) : null;
 		return ok({ userId: row.userId, stored, rehashed });
 	});
@@ -146,17 +148,10 @@ export async function verifySignIn(
 			if (matched.rehashed) {
 				tx.update(passwords)
 					.set({ hash: matched.rehashed, updatedAt: now })
-					.where(and(eq(passwords.userId, matched.userId), eq(passwords.hash, matched.stored)))
+					.where(eq(passwords.userId, matched.userId))
 					.run();
 			}
-			// By id AND username: only a person who has this very username is ever signed in.
-			return (
-				tx
-					.select()
-					.from(users)
-					.where(and(eq(users.id, matched.userId), eq(users.username, username)))
-					.get() ?? null
-			);
+			return tx.select().from(users).where(eq(users.id, matched.userId)).get() ?? null;
 		},
 		{ behavior: 'immediate' }
 	);

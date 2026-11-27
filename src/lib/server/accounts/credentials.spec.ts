@@ -8,9 +8,16 @@ import {
 	isUsernameTaken,
 	setCredentials
 } from '#lib/server/accounts/credentials.ts';
-import { hashAtCost } from '#lib/server/accounts/fixtures.ts';
+import {
+	FLOOD,
+	hashAtCost,
+	longestNormalised,
+	scryptCalls
+} from '#lib/server/accounts/fixtures.ts';
 import { HASHES_AT_ONCE, HASHES_WAITING, withHashSlot } from '#lib/server/accounts/hash-gate.ts';
 import { verifyInSlot } from '#lib/server/accounts/hash.ts';
+import { PASSWORD_MAX_TYPED } from '#lib/server/accounts/password-rules.ts';
+import { USERNAME_MAX_TYPED } from '#lib/server/accounts/usernames.ts';
 import { createDeviceLink, redeemDeviceLink } from '#lib/server/auth/device-links.ts';
 import { createSession, getUserBySessionToken } from '#lib/server/auth/sessions.ts';
 import { insertUser } from '#lib/server/db/fixtures.ts';
@@ -22,14 +29,9 @@ import { resetRateLimits } from '#lib/server/rate-limit.ts';
 // The rules, not the cost: the cheapest hash the format allows. `hash.spec.ts` runs the real one.
 vi.mock('#lib/server/accounts/scrypt-params.ts', () => ({ SCRYPT: { N: 2 ** 14, r: 8, p: 1 } }));
 
-const scryptCalls = vi.hoisted(() => ({ count: 0 }));
 vi.mock('node:crypto', async (original) => {
-	const actual = await original<typeof import('node:crypto')>();
-	const counted = ((...args: Parameters<typeof actual.scrypt>) => {
-		scryptCalls.count += 1;
-		return actual.scrypt(...args);
-	}) as typeof actual.scrypt;
-	return { ...actual, scrypt: counted };
+	const { countingCrypto } = await import('#lib/server/accounts/fixtures.ts');
+	return countingCrypto(await original<typeof import('node:crypto')>());
 });
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -40,7 +42,7 @@ const BUSY = { code: 'refused', message: 'Catchup is busy right now. Try again i
 
 beforeEach(() => {
 	resetRateLimits();
-	scryptCalls.count = 0;
+	scryptCalls.reset();
 });
 
 const person = (db: Db, id: string) => db.select().from(users).where(eq(users.id, id)).get()!;
@@ -172,7 +174,7 @@ describe('setCredentials', () => {
 		expect(await code('an', PASSWORD)).toBe('username_length');
 		expect(await code('ana maria', PASSWORD)).toBe('username_characters');
 		expect(await code('.ana', PASSWORD)).toBe('username_start');
-		expect(await code('mаria', PASSWORD)).toBe('username_mixed_scripts');
+		expect(await code('m\u0430ria', PASSWORD)).toBe('username_mixed_scripts');
 		expect(await code('admin', PASSWORD)).toBe('username_taken');
 		expect(await code('ana.m', 'short')).toBe('password_too_short');
 		expect(await code('ana.m', 'x'.repeat(201))).toBe('password_too_long');
@@ -183,6 +185,34 @@ describe('setCredentials', () => {
 		expect(scryptCalls.count).toBe(0);
 		expect(person(db, ana.id).username).toBeNull();
 		expect(db.select().from(passwords).all()).toEqual([]);
+	});
+
+	it('refuses over-long text by its length as typed, without normalising or hashing it', async () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const codes: string[] = [];
+		const attempt = async (username: string, password: string) => {
+			const set = await setCredentials(db, ana.id, { username, password }, NOW);
+			codes.push(set.ok ? 'accepted' : set.error.code);
+		};
+
+		const longest = await longestNormalised(async () => {
+			await attempt('ana.m', FLOOD);
+			await attempt(FLOOD, PASSWORD);
+			await attempt('ana.m', 'x'.repeat(PASSWORD_MAX_TYPED + 1));
+			await attempt('a'.repeat(USERNAME_MAX_TYPED + 1), PASSWORD);
+		});
+
+		expect(codes).toEqual([
+			'password_too_long',
+			'username_length',
+			'password_too_long',
+			'username_length'
+		]);
+		expect(scryptCalls.count).toBe(0);
+		// Only the short username (and the name it is compared with) were ever normalised.
+		expect(longest).toBeLessThanOrEqual(USERNAME_MAX_TYPED);
+		expect(person(db, ana.id).username).toBeNull();
 	});
 
 	it('answers "taken", without a hash, for a username somebody has', async () => {
@@ -556,6 +586,69 @@ describe('changePassword', () => {
 		// The limit is that person's alone, and ends ten minutes after their first wrong try.
 		expect((await attempt(bob.id, PASSWORD, NOW + 10)).ok).toBe(true);
 		expect((await attempt(ana.id, PASSWORD, NOW + CHANGE_PASSWORD_WINDOW_MS)).ok).toBe(true);
+	});
+
+	it('stops hashing once the limit is reached while tries for that person wait their turn', async () => {
+		const db = createTestDb();
+		const ana = await withAccount(db, 'Ana', 'ana.m');
+
+		// All eight arrive before any has been counted: two hash, six wait.
+		const results = await Promise.all(
+			Array.from({ length: 8 }, async (_, i) => {
+				const changed = await changePassword(
+					db,
+					ana.id,
+					{ current: `wrong guess ${i}`, next: NEXT, keepSessionId: null },
+					NOW
+				);
+				return changed.ok ? 'changed' : changed.error.code;
+			})
+		);
+
+		// At most one beyond the limit is hashed (the one that started while the fifth was running).
+		expect(scryptCalls.count).toBeLessThanOrEqual(CHANGE_PASSWORD_TRIES + 1);
+		expect(results.filter((result) => result === 'wrong_current')).toHaveLength(scryptCalls.count);
+		expect(results.filter((result) => result === 'refused')).toHaveLength(8 - scryptCalls.count);
+		expect(await passwordIs(db, ana.id, PASSWORD)).toBe(true);
+	});
+
+	it('answers "wrong" without a hash for a current password that could be nobody’s, and counts it', async () => {
+		const db = createTestDb();
+		const ana = await withAccount(db, 'Ana', 'ana.m');
+		const answers: string[] = [];
+		const attempt = async (current: string, next: string, now: number) => {
+			const changed = await changePassword(db, ana.id, { current, next, keepSessionId: null }, now);
+			answers.push(changed.ok ? 'changed' : changed.error.code);
+		};
+
+		const longest = await longestNormalised(async () => {
+			await attempt(FLOOD, NEXT, NOW);
+			await attempt('', NEXT, NOW + 1);
+			await attempt('x'.repeat(201), NEXT, NOW + 2);
+			// The new password is looked at first, and by its typed length first.
+			await attempt(PASSWORD, FLOOD, NOW + 3);
+			await attempt(FLOOD, NEXT, NOW + 4);
+			await attempt(FLOOD, NEXT, NOW + 5);
+		});
+
+		expect(answers).toEqual([
+			'wrong_current',
+			'wrong_current',
+			'wrong_current',
+			'password_too_long',
+			'wrong_current',
+			'wrong_current'
+		]);
+		expect(scryptCalls.count).toBe(0);
+		expect(longest).toBeLessThanOrEqual(PASSWORD_MAX_TYPED);
+		// Five of those were wrong tries at the current password: the sixth is refused.
+		const sixth = await changePassword(
+			db,
+			ana.id,
+			{ current: PASSWORD, next: NEXT, keepSessionId: null },
+			NOW + 6
+		);
+		expect(sixth).toMatchObject({ ok: false, error: { code: 'refused' } });
 	});
 
 	it('counts only wrong tries: any number of right ones is fine', async () => {

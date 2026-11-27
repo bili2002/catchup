@@ -1,8 +1,14 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { hashAtCost } from '#lib/server/accounts/fixtures.ts';
+import {
+	FLOOD,
+	hashAtCost,
+	longestNormalised,
+	scryptCalls
+} from '#lib/server/accounts/fixtures.ts';
 import { HASHES_AT_ONCE, HASHES_WAITING, withHashSlot } from '#lib/server/accounts/hash-gate.ts';
 import { verifyInSlot } from '#lib/server/accounts/hash.ts';
+import { USERNAME_MAX_TYPED } from '#lib/server/accounts/usernames.ts';
 import {
 	createPasswordReset,
 	PASSWORD_RESET_TTL_MS,
@@ -28,14 +34,9 @@ import { resetRateLimits } from '#lib/server/rate-limit.ts';
 // The rules, not the cost: the cheapest hash the format allows. `hash.spec.ts` runs the real one.
 vi.mock('#lib/server/accounts/scrypt-params.ts', () => ({ SCRYPT: { N: 2 ** 14, r: 8, p: 1 } }));
 
-const scryptCalls = vi.hoisted(() => ({ count: 0 }));
 vi.mock('node:crypto', async (original) => {
-	const actual = await original<typeof import('node:crypto')>();
-	const counted = ((...args: Parameters<typeof actual.scrypt>) => {
-		scryptCalls.count += 1;
-		return actual.scrypt(...args);
-	}) as typeof actual.scrypt;
-	return { ...actual, scrypt: counted };
+	const { countingCrypto } = await import('#lib/server/accounts/fixtures.ts');
+	return countingCrypto(await original<typeof import('node:crypto')>());
 });
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -54,7 +55,7 @@ const INVALID = {
 
 beforeEach(() => {
 	resetRateLimits();
-	scryptCalls.count = 0;
+	scryptCalls.reset();
 });
 
 /** The owner, a person with a username and the password `OLD`, and one who has neither. */
@@ -401,6 +402,73 @@ describe('redeemPasswordReset', () => {
 		expect(person(db, ana.id).username).toBe('ana.m');
 	});
 
+	it('ignores even a username that could not be chosen, or that somebody else has', async () => {
+		const db = createTestDb();
+		const { owner, ana } = await people(db);
+
+		// For a person who has a username it is not looked at at all, so it cannot be refused.
+		for (const username of ['x', 'not a username', 'support', 'mira', FLOOD]) {
+			const token = linkFor(db, owner.id, ana.id);
+			const redeemed = await redeemPasswordReset(db, token, { password: NEW, username }, NOW);
+			expect(redeemed, username.slice(0, 20)).toMatchObject({
+				ok: true,
+				value: { username: 'ana.m' }
+			});
+		}
+		expect(person(db, owner.id).username).toBe('mira');
+	});
+
+	it('refuses over-long text by its length as typed, without normalising or hashing it, and keeps the link', async () => {
+		const db = createTestDb();
+		const { owner, ana, bob } = await people(db);
+		const forAna = linkFor(db, owner.id, ana.id);
+		const forBob = linkFor(db, owner.id, bob.id);
+		const codes: string[] = [];
+
+		const longest = await longestNormalised(async () => {
+			codes.push(await code(redeemPasswordReset(db, forAna, { password: FLOOD }, NOW)));
+			codes.push(
+				await code(redeemPasswordReset(db, forBob, { password: FLOOD, username: 'bob.b' }, NOW))
+			);
+			codes.push(
+				await code(redeemPasswordReset(db, forBob, { password: NEW, username: FLOOD }, NOW))
+			);
+		});
+
+		expect(codes).toEqual(['password_too_long', 'password_too_long', 'username_length']);
+		expect(scryptCalls.count).toBe(0);
+		expect(longest).toBeLessThanOrEqual(USERNAME_MAX_TYPED);
+		expect(peekPasswordReset(db, forAna, NOW)?.userId).toBe(ana.id);
+		expect(peekPasswordReset(db, forBob, NOW)?.userId).toBe(bob.id);
+	});
+
+	it('passes on a database failure that is not a taken username, instead of calling it "taken"', async () => {
+		const db = createTestDb();
+		const { owner, bob } = await people(db);
+		const token = linkFor(db, owner.id, bob.id);
+		db.run(sql`DROP TABLE passwords`);
+
+		const failure = await redeemPasswordReset(
+			db,
+			token,
+			{ password: 'a very secret password', username: 'a.free.username' },
+			NOW
+		).then(
+			(result) => result,
+			(error: Error) => error
+		);
+
+		expect(failure).toBeInstanceOf(Error);
+		expect(failure).toMatchObject({ code: 'SQLITE_ERROR' });
+		const said = `${(failure as Error).message}\n${(failure as Error).stack}`;
+		expect(said).not.toContain('a very secret password');
+		expect(said).not.toContain('a.free.username');
+		expect(said).not.toContain(token);
+		// The whole transaction went: the link is unused and the person has no username.
+		expect(peekPasswordReset(db, token, NOW)?.userId).toBe(bob.id);
+		expect(person(db, bob.id).username).toBeNull();
+	});
+
 	describe('for a person who has no username yet', () => {
 		it('asks for one, checks it like any new username, and keeps the link usable until it is right', async () => {
 			const db = createTestDb();
@@ -414,7 +482,7 @@ describe('redeemPasswordReset', () => {
 			expect(await attempt('')).toBe('username_empty');
 			expect(await attempt('bo')).toBe('username_length');
 			expect(await attempt('bob b')).toBe('username_characters');
-			expect(await attempt('bоb')).toBe('username_mixed_scripts');
+			expect(await attempt('b\u043eb')).toBe('username_mixed_scripts');
 			expect(await attempt('support')).toBe('username_taken');
 			// Somebody has it already, however it is typed.
 			expect(await attempt('ANA.M')).toBe('username_taken');

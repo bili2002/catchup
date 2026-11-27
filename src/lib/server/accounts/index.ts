@@ -12,6 +12,7 @@ export {
 } from '#lib/server/accounts/credentials.ts';
 export {
 	PASSWORD_MAX,
+	PASSWORD_MAX_TYPED,
 	PASSWORD_MIN,
 	type PasswordErrorCode
 } from '#lib/server/accounts/password-rules.ts';
@@ -25,6 +26,7 @@ export {
 export {
 	normaliseUsername,
 	USERNAME_MAX,
+	USERNAME_MAX_TYPED,
 	USERNAME_MIN,
 	type UsernameErrorCode
 } from '#lib/server/accounts/usernames.ts';

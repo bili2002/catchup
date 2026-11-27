@@ -35,6 +35,32 @@ function codeOf(error) {
 }
 
 /**
+ * A name as it may be printed: a display name can hold anything, and a line break or a terminal
+ * escape code in one could draw a row or a link that is not there.
+ * @param {string} text
+ */
+function printable(text) {
+	return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '?');
+}
+
+/**
+ * What to do about a failure of the database, by SQLite's code.
+ * @param {string} code
+ */
+function adviceFor(code) {
+	if (code.startsWith('SQLITE_BUSY')) {
+		return 'Something else is writing to the database. Wait a moment and run this again.';
+	}
+	if (code === 'SQLITE_NOTADB' || code.startsWith('SQLITE_CORRUPT')) {
+		return 'The file at DATABASE_URL is not a database this server can read.';
+	}
+	if (code === 'SQLITE_ERROR') {
+		return 'If the server has never started on this database, start it once first.';
+	}
+	return 'See the server log for what is wrong with the database.';
+}
+
+/**
  * @param {string} message
  * @returns {1}
  */
@@ -73,7 +99,9 @@ function main() {
 			console.log('Usage: node scripts/reset-link.mjs <username or id>');
 			console.log(people.length === 0 ? 'Nobody has joined yet.' : 'id | username | name');
 			for (const person of people) {
-				console.log(`${person.id} | ${person.username ?? '-'} | ${person.display_name}`);
+				console.log(
+					`${person.id} | ${printable(person.username ?? '-')} | ${printable(person.display_name)}`
+				);
 			}
 			return 0;
 		}
@@ -110,14 +138,15 @@ function main() {
 		}).immediate();
 
 		const until = new Date(expiresAt).toISOString().slice(0, 16).replace('T', ' ');
-		const who = person.username ?? 'no username yet';
-		console.log(`Reset link for ${person.display_name} (${who}). Works once, until ${until} UTC:`);
+		const who = printable(person.username ?? 'no username yet');
+		console.log(
+			`Reset link for ${printable(person.display_name)} (${who}). Works once, until ${until} UTC:`
+		);
 		console.log(`${origin}/reset/${token}`);
 		return 0;
 	} catch (error) {
-		return fail(
-			`The database refused (${codeOf(error)}). If the server has never started on this database, start it once first. No link was made.`
-		);
+		const code = codeOf(error);
+		return fail(`The database refused (${code}). ${adviceFor(code)} No link was made.`);
 	} finally {
 		db.close();
 	}

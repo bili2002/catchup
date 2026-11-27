@@ -12,7 +12,11 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { busy, withHashSlot } from '#lib/server/accounts/hash-gate.ts';
 import { hashInSlot, hashPassword, verifyInSlot } from '#lib/server/accounts/hash.ts';
-import { checkPassword, type PasswordErrorCode } from '#lib/server/accounts/password-rules.ts';
+import {
+	checkPassword,
+	passwordToVerify,
+	type PasswordErrorCode
+} from '#lib/server/accounts/password-rules.ts';
 import {
 	checkUsername,
 	usernameTaken,
@@ -172,19 +176,23 @@ export async function changePassword(
 		spent(key, CHANGE_PASSWORD_TRIES, now)
 			? err('refused', 'Too many wrong tries. Wait 10 minutes, then try again.')
 			: null;
+	const countedWrong = () => {
+		allow(key, CHANGE_PASSWORD_TRIES, CHANGE_PASSWORD_WINDOW_MS, now);
+		return wrongCurrent();
+	};
 	const stopped = tooMany();
 	if (stopped) return stopped;
+	// Text that could not be anybody's password is wrong without a hash, as when signing in.
+	const current = passwordToVerify(input.current);
+	if (current === null) return countedWrong();
 
 	const hashed = await withHashSlot(async () => {
 		// Read again: the limit may have been reached while this request waited for its slot.
 		const stoppedNow = tooMany();
 		if (stoppedNow) return stoppedNow;
-		const verdict = await verifyInSlot(stored, input.current);
-		if (!verdict.matches) {
-			// Counted before the slot is given up, so the next one in line sees it when it reads.
-			allow(key, CHANGE_PASSWORD_TRIES, CHANGE_PASSWORD_WINDOW_MS, now);
-			return wrongCurrent();
-		}
+		const verdict = await verifyInSlot(stored, current);
+		// Counted before the slot is given up, so the next one in line sees it when it reads.
+		if (!verdict.matches) return countedWrong();
 		return ok(await hashInSlot(next.value));
 	});
 	if (!hashed.ran) return busy();

@@ -2,6 +2,12 @@ import { err, ok, type Result } from '#lib/server/result.ts';
 
 export const USERNAME_MIN = 3;
 export const USERNAME_MAX = 20;
+/**
+ * The most UTF-16 units of typed text that are looked at as a username at all. Twenty characters
+ * never need more than 120 (measured over all of Unicode), and normalising is not free: half a
+ * megabyte of it would hold up every other request.
+ */
+export const USERNAME_MAX_TYPED = 256;
 
 export type UsernameErrorCode =
 	| 'username_empty'
@@ -14,6 +20,13 @@ export type UsernameErrorCode =
 /** Letters and digits of any script, then also combining marks, dot, underscore and dash. */
 const SHAPE = /^[\p{L}\p{Nd}][\p{L}\p{M}\p{Nd}._-]*$/u;
 const STARTS_RIGHT = /^[\p{L}\p{Nd}]/u;
+/**
+ * Characters that are drawn as nothing: variation selectors (what an emoji keyboard adds to a
+ * letter), the combining grapheme joiner, Hangul fillers and the like. Unicode counts many of
+ * them as letters or marks, so the shape alone lets them through, and two names that differ only
+ * by one would look the same for ever: a username is never changed.
+ */
+const INVISIBLE = /\p{Default_Ignorable_Code_Point}/u;
 const LATIN = /\p{Script=Latin}/u;
 /** A character with a script of its own that is not Latin. Digits 0–9, dot and dash have none. */
 const ANOTHER_SCRIPT = /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u;
@@ -25,6 +38,9 @@ const RESERVED = new Set(['admin', 'support', 'catchup']);
  * (full-width letters, ligatures), lower case, and no spaces around it. Joining, choosing a
  * username, signing in and the reset-link script all go through this (the script has its own
  * copy of this line, see `scripts/reset-link.mjs`).
+ *
+ * Give it only text of at most `USERNAME_MAX_TYPED` units; `checkUsername` and `verifySignIn`
+ * look at the length first.
  */
 export function normaliseUsername(typed: string): string {
 	return typed.normalize('NFKC').toLowerCase().normalize('NFKC').trim();
@@ -34,18 +50,23 @@ export function usernameTaken() {
 	return err('username_taken', 'That one is taken. Pick another');
 }
 
+function wrongCharacters() {
+	return err('username_characters', 'No spaces or @: letters, numbers, dot, dash');
+}
+
+function wrongLength() {
+	return err('username_length', `Usernames are ${USERNAME_MIN} to ${USERNAME_MAX} characters`);
+}
+
 function shapeError(username: string): Result<never, UsernameErrorCode> | null {
 	if (username === '') return err('username_empty', 'Pick a username');
+	if (INVISIBLE.test(username)) return wrongCharacters();
 	if (!STARTS_RIGHT.test(username)) {
 		return err('username_start', 'Start with a letter or a number');
 	}
-	if (!SHAPE.test(username)) {
-		return err('username_characters', 'No spaces or @: letters, numbers, dot, dash');
-	}
+	if (!SHAPE.test(username)) return wrongCharacters();
 	const length = [...username].length;
-	if (length < USERNAME_MIN || length > USERNAME_MAX) {
-		return err('username_length', `Usernames are ${USERNAME_MIN} to ${USERNAME_MAX} characters`);
-	}
+	if (length < USERNAME_MIN || length > USERNAME_MAX) return wrongLength();
 	// A Cyrillic "а" typed by accident into a Latin name looks the same and would never be typed
 	// again: the person would have locked themselves out.
 	if (LATIN.test(username) && ANOTHER_SCRIPT.test(username)) {
@@ -67,6 +88,8 @@ export function isUsernameShaped(username: string): boolean {
  * nobody else has it is decided by the database (`users_username_unique`).
  */
 export function checkUsername(typed: string): Result<string, UsernameErrorCode> {
+	// Before anything is normalised: see `USERNAME_MAX_TYPED`.
+	if (typed.length > USERNAME_MAX_TYPED) return wrongLength();
 	const username = normaliseUsername(typed);
 	const refused = shapeError(username);
 	if (refused) return refused;

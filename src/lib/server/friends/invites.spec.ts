@@ -1,5 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { FLOOD, longestNormalised, scryptCalls } from '#lib/server/accounts/fixtures.ts';
 import { HASHES_AT_ONCE, HASHES_WAITING, withHashSlot } from '#lib/server/accounts/hash-gate.ts';
 import { verifySignIn } from '#lib/server/accounts/verify-sign-in.ts';
 import { insertUser } from '#lib/server/db/fixtures.ts';
@@ -19,14 +20,9 @@ import { resetRateLimits } from '#lib/server/rate-limit.ts';
 // The rules, not the cost: the cheapest hash the format allows. `hash.spec.ts` runs the real one.
 vi.mock('#lib/server/accounts/scrypt-params.ts', () => ({ SCRYPT: { N: 2 ** 14, r: 8, p: 1 } }));
 
-const scryptCalls = vi.hoisted(() => ({ count: 0 }));
 vi.mock('node:crypto', async (original) => {
-	const actual = await original<typeof import('node:crypto')>();
-	const counted = ((...args: Parameters<typeof actual.scrypt>) => {
-		scryptCalls.count += 1;
-		return actual.scrypt(...args);
-	}) as typeof actual.scrypt;
-	return { ...actual, scrypt: counted };
+	const { countingCrypto } = await import('#lib/server/accounts/fixtures.ts');
+	return countingCrypto(await original<typeof import('node:crypto')>());
 });
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -39,7 +35,7 @@ const from = (clientAddress: string, setupToken: string | undefined = undefined)
 
 beforeEach(() => {
 	resetRateLimits();
-	scryptCalls.count = 0;
+	scryptCalls.reset();
 });
 
 describe('findUserByInviteToken', () => {
@@ -316,6 +312,29 @@ describe('joinByInvite with a username and password', () => {
 		expect(db.select().from(users).all()).toHaveLength(1);
 		expect(db.select().from(friendships).all()).toEqual([]);
 		expect(db.select().from(passwords).all()).toEqual([]);
+	});
+
+	it('refuses an over-long username or password by its length as typed, without normalising or hashing it', async () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const codes: string[] = [];
+		const attempt = async (username: string, password: string) => {
+			codes.push(
+				await code(
+					joinByInvite(db, ana.id, { displayName: 'Bob', credentials: { username, password } }, NOW)
+				)
+			);
+		};
+
+		const longest = await longestNormalised(async () => {
+			await attempt('bob.b', FLOOD);
+			await attempt(FLOOD, PASSWORD);
+		});
+
+		expect(codes).toEqual(['password_too_long', 'username_length']);
+		expect(scryptCalls.count).toBe(0);
+		expect(longest).toBeLessThan(100);
+		expect(db.select().from(users).all()).toHaveLength(1);
 	});
 
 	it('creates nobody when the username is taken while the password is being hashed', async () => {

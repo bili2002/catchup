@@ -1,7 +1,14 @@
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { hashAtCost } from '#lib/server/accounts/fixtures.ts';
+import {
+	FLOOD,
+	hashAtCost,
+	longestNormalised,
+	scryptCalls
+} from '#lib/server/accounts/fixtures.ts';
 import { HASHES_AT_ONCE, HASHES_WAITING, withHashSlot } from '#lib/server/accounts/hash-gate.ts';
+import { PASSWORD_MAX_TYPED } from '#lib/server/accounts/password-rules.ts';
+import { USERNAME_MAX_TYPED } from '#lib/server/accounts/usernames.ts';
 import {
 	SIGN_IN_ADDRESS_TRIES,
 	SIGN_IN_ADDRESS_WINDOW_MS,
@@ -11,6 +18,7 @@ import {
 	SIGN_IN_WINDOW_MS,
 	verifySignIn
 } from '#lib/server/accounts/verify-sign-in.ts';
+import { UNKNOWN_ADDRESS } from '#lib/server/client-address.ts';
 import { insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb, type Db } from '#lib/server/db/open.ts';
 import { passwords, users } from '#lib/server/db/schema.ts';
@@ -19,14 +27,9 @@ import { resetRateLimits } from '#lib/server/rate-limit.ts';
 // The rules, not the cost: the cheapest hash the format allows. `hash.spec.ts` runs the real one.
 vi.mock('#lib/server/accounts/scrypt-params.ts', () => ({ SCRYPT: { N: 2 ** 14, r: 8, p: 1 } }));
 
-const scryptCalls = vi.hoisted(() => ({ count: 0 }));
 vi.mock('node:crypto', async (original) => {
-	const actual = await original<typeof import('node:crypto')>();
-	const counted = ((...args: Parameters<typeof actual.scrypt>) => {
-		scryptCalls.count += 1;
-		return actual.scrypt(...args);
-	}) as typeof actual.scrypt;
-	return { ...actual, scrypt: counted };
+	const { countingCrypto } = await import('#lib/server/accounts/fixtures.ts');
+	return countingCrypto(await original<typeof import('node:crypto')>());
 });
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -42,7 +45,7 @@ const BUSY = 'Catchup is busy right now. Try again in a moment.';
 
 beforeEach(() => {
 	resetRateLimits();
-	scryptCalls.count = 0;
+	scryptCalls.reset();
 });
 
 /** A person with a username and a password hashed at `cost`. */
@@ -98,7 +101,7 @@ describe('verifySignIn', () => {
 				value: { id: ana.id }
 			});
 		}
-		expect((await signIn(db, 'ana.m', 'café ｐａｓｓｗｏｒｄ')).ok).toBe(true);
+		expect((await signIn(db, 'ana.m', 'cafe\u0301 ｐａｓｓｗｏｒｄ')).ok).toBe(true);
 		// But the password itself is exact: case and spaces count.
 		expect(await signIn(db, 'ana.m', 'Café password')).toEqual(WRONG);
 		expect(await signIn(db, 'ana.m', 'café password ')).toEqual(WRONG);
@@ -117,9 +120,11 @@ describe('verifySignIn', () => {
 			// Reserved names are nobody's, and treated like any other unknown username.
 			['admin', PASSWORD]
 		]) {
-			scryptCalls.count = 0;
+			scryptCalls.reset();
 			answers.push(await signIn(db, username, password));
 			expect(scryptCalls.count, username).toBe(1);
+			// Each at the cost of a real one (here the cheap cost these specs run at).
+			expect(scryptCalls.costs, username).toEqual([CURRENT_COST.N]);
 		}
 
 		expect(answers).toEqual([WRONG, WRONG, WRONG, WRONG]);
@@ -142,6 +147,41 @@ describe('verifySignIn', () => {
 			expect(await signIn(db, username, password)).toEqual(WRONG);
 		}
 		expect(scryptCalls.count).toBe(0);
+	});
+
+	it('answers "wrong" for text longer than a username or password can need, without normalising or hashing it', async () => {
+		const db = createTestDb();
+		await account(db, 'Ana', 'ana.m');
+		const answers: unknown[] = [];
+
+		const longest = await longestNormalised(async () => {
+			answers.push(await signIn(db, 'ana.m', FLOOD));
+			answers.push(await signIn(db, FLOOD, PASSWORD));
+			answers.push(await signIn(db, 'ana.m', 'x'.repeat(PASSWORD_MAX_TYPED + 1)));
+			answers.push(await signIn(db, 'a'.repeat(USERNAME_MAX_TYPED + 1), PASSWORD));
+			answers.push(await signIn(db, FLOOD, FLOOD));
+		});
+
+		expect(answers).toEqual([WRONG, WRONG, WRONG, WRONG, WRONG]);
+		expect(scryptCalls.count).toBe(0);
+		// Not even the short half of an over-long pair was normalised.
+		expect(longest).toBe(0);
+	});
+
+	it('counts over-long text against the address only, never against the username it names', async () => {
+		const db = createTestDb();
+		await account(db, 'Ana', 'ana.m');
+		const from = '203.0.113.30';
+
+		for (let i = 0; i < SIGN_IN_ADDRESS_TRIES; i++) {
+			expect(await signIn(db, 'ana.m', FLOOD, NOW + i, from)).toEqual(WRONG);
+		}
+
+		expect(await outcome(signIn(db, 'ana.m', PASSWORD, NOW + 30, from))).toBe(
+			`refused: ${WAIT_ADDRESS}`
+		);
+		// Twenty of them named Ana's username, and it is not locked.
+		expect((await signIn(db, 'ana.m', PASSWORD, NOW + 30, '203.0.113.31')).ok).toBe(true);
 	});
 
 	it('never signs in a person who has a password but no username, whatever is typed', async () => {
@@ -257,20 +297,25 @@ describe('verifySignIn', () => {
 
 	it('does not limit the address "unknown", which everybody shares when the proxy sends none', async () => {
 		const db = createTestDb();
+		expect(UNKNOWN_ADDRESS).toBe('unknown');
 		await account(db, 'Ana', 'ana.m');
 
 		for (let i = 0; i < SIGN_IN_ADDRESS_TRIES + 5; i++) {
-			expect(await signIn(db, `guessed.name.${i}`, 'a guess', NOW + i, 'unknown')).toEqual(WRONG);
-			expect(await signIn(db, 'not a username', 'a guess', NOW + i, 'unknown')).toEqual(WRONG);
+			expect(await signIn(db, `guessed.name.${i}`, 'a guess', NOW + i, UNKNOWN_ADDRESS)).toEqual(
+				WRONG
+			);
+			expect(await signIn(db, 'not a username', 'a guess', NOW + i, UNKNOWN_ADDRESS)).toEqual(
+				WRONG
+			);
 		}
 
 		// Nobody is locked out by somebody else's guessing...
-		expect((await signIn(db, 'ana.m', PASSWORD, NOW + 60, 'unknown')).ok).toBe(true);
+		expect((await signIn(db, 'ana.m', PASSWORD, NOW + 60, UNKNOWN_ADDRESS)).ok).toBe(true);
 		// ...but each username still has its own limit there.
 		for (let i = 0; i < SIGN_IN_TRIES; i++) {
-			await signIn(db, 'ana.m', `wrong guess ${i}`, NOW + 70 + i, 'unknown');
+			await signIn(db, 'ana.m', `wrong guess ${i}`, NOW + 70 + i, UNKNOWN_ADDRESS);
 		}
-		expect(await outcome(signIn(db, 'ana.m', PASSWORD, NOW + 90, 'unknown'))).toBe(
+		expect(await outcome(signIn(db, 'ana.m', PASSWORD, NOW + 90, UNKNOWN_ADDRESS))).toBe(
 			`refused: ${WAIT_TEN}`
 		);
 	});
