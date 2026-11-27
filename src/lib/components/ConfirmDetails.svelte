@@ -75,7 +75,8 @@
 	 * they are in view already). Glides there unless the person asked for less motion.
 	 */
 	function reveal(): void {
-		if (!open) return;
+		// Asked of the element: `open` is set by a listener of its own, which may run after this.
+		if (!details.open) return;
 		const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 		details.scrollIntoView({ block: 'nearest', behavior: still ? 'instant' : 'smooth' });
 	}

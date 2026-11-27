@@ -26,7 +26,14 @@ notifications are issue #27, and each new action has a spot marked `#27` for its
 - **Week:** a `joinable` block is named after both people ("Ana & Bob") and drawn as an open slot;
   a `joined` block is drawn as an agreed call.
 - **Shared code:** `ConfirmDetails` has an optional `tone` (`danger` by default, `primary` for the
-  open confirm). The slot page's browser tests share `slot-test-helpers.ts`.
+  open confirm), and with scripts scrolls itself into view when it opens, clear of the bottom bar
+  and the floating button (a glide, or a jump for someone who asked for less motion). The slot
+  page's browser tests share `slot-test-helpers.ts`.
+- **For a screen reader:** every WhatsApp / Call link says whose it is ("WhatsApp Bob"), the
+  claimer's big buttons included. Opening a call and closing it again change neither the heading
+  nor the title, so after the viewer's own tap the status region says "Open to mutual friends" or
+  "Closed to mutual friends" (the second is on no screen).
+- **Feed:** the greeting "Hi, «name»" wraps a 40-character name instead of scrolling the page.
 - **Tests:** `group.e2e.ts` (the paths above), `share.e2e.ts` (the non-friend matrix now includes
   opened, joined and full calls; a second matrix proves a friend of the owner alone gets the same
   page and data, to the byte, for a claimed, an opened, a joined and a full call).
@@ -58,7 +65,9 @@ needs no check: the two people cannot change without them. Closing, joining and 
 their rule at top level.
 Why: Opening shows the call to the mutual friends of a specific pair, so what happens must match
 what the confirm said. The page has only a name for the claimer (no id leaves the server), so two
-friends with the same display name pass for each other; accepted.
+friends with the same display name pass for each other; accepted. The two names are compared
+with line breaks taken as one kind and whitespace around them left out (`sameName`): a browser
+posts a form's line breaks as CR LF.
 
 **[2026-11-27] Joining always goes through the slot's page**
 What: The feed card's Join is a link to the slot's page, not a form post as Claim is.

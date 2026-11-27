@@ -65,6 +65,14 @@ function joined(slot: Slot): string[] {
 	return joinersOf(seedDb(), slot.id).map((joiner) => joiner.name);
 }
 
+/**
+ * The line on screen that says a call is open to mutual friends. Not the status region, which
+ * holds the same words for a screen reader straight after the viewer opened the call.
+ */
+function openedLine(page: Page) {
+	return page.locator('p:not([role="status"])').filter({ hasText: OPENED });
+}
+
 function status(page: Page, text: string) {
 	return page.getByRole('status').filter({ hasText: text });
 }
@@ -94,7 +102,7 @@ test('the owner opens a call after a confirm, a mutual friend joins, and both se
 	await page.getByRole('button', { name: 'Yes, open it' }).click();
 
 	// Open, and still the call between the two of them. Nothing is said of nobody having joined.
-	await expect(page.getByText(OPENED, { exact: true })).toBeVisible();
+	await expect(openedLine(page)).toBeVisible();
 	await expect(page.getByRole('button', { name: CLOSE })).toBeVisible();
 	await expect(page.getByText(OPEN_IT, { exact: true })).toHaveCount(0);
 	await expect(title(page)).toHaveText(`Bob will call you ${betweenAndDay(slot)}`);
@@ -108,7 +116,7 @@ test('the owner opens a call after a confirm, a mutual friend joins, and both se
 	// Bob sees the same line on his page, and may close it too.
 	const bobPage = await openAs(browser, bob, `/slots/${slot.id}`);
 	await expect(title(bobPage)).toHaveText(`It's yours — call Ana ${betweenAndDay(slot)}`);
-	await expect(bobPage.getByText(OPENED, { exact: true })).toBeVisible();
+	await expect(openedLine(bobPage)).toBeVisible();
 	await expect(bobPage.getByRole('button', { name: CLOSE })).toBeVisible();
 	// He opened the page, he did not open the call: nothing is announced beyond the title.
 	await expect(status(bobPage, OPENED)).toHaveCount(0);
@@ -160,7 +168,7 @@ test('the owner opens a call after a confirm, a mutual friend joins, and both se
 		'https://wa.me/15550102'
 	);
 	// Still open to others, and no longer to be closed: someone is in.
-	await expect(page.getByText(OPENED, { exact: true })).toBeVisible();
+	await expect(openedLine(page)).toBeVisible();
 	await expect(page.getByRole('button', { name: CLOSE })).toHaveCount(0);
 
 	// Bob no longer calls: he reads what Mira reads, and sees her name.
@@ -196,7 +204,7 @@ test('a call open to mutual friends can be closed again while nobody has joined,
 
 	// As it was before it was opened, with no trace of having been.
 	await expect(page.getByText(OPEN_IT, { exact: true })).toBeVisible();
-	await expect(page.getByText(OPENED, { exact: true })).toHaveCount(0);
+	await expect(openedLine(page)).toHaveCount(0);
 	await expect(page).toHaveURL(`/slots/${slot.id}`);
 	expect(stored(slot).openedAt).toBeNull();
 	// Said to a screen reader only: on screen the line is simply gone.
@@ -215,7 +223,7 @@ test('a call open to mutual friends can be closed again while nobody has joined,
 	await expect(status(page, 'Someone has already joined')).toBeVisible();
 	await expect(page).toHaveURL(`/slots/${slot.id}?kept=1`);
 	await expect(page.getByRole('listitem').filter({ hasText: 'Mira' })).toBeVisible();
-	await expect(page.getByText(OPENED, { exact: true })).toBeVisible();
+	await expect(openedLine(page)).toBeVisible();
 	await expect(page.getByRole('button', { name: CLOSE })).toHaveCount(0);
 	expect(stored(slot).openedAt).not.toBeNull();
 	expect(joined(slot)).toEqual(['Mira']);
@@ -245,7 +253,7 @@ test('an owner whose page still names one friend does not open the call to anoth
 	await expect(title(page)).toHaveText(`Mira will call you ${betweenAndDay(slot)}`);
 	await expect(status(page, "Mira has it now, so it wasn't opened.")).toBeVisible();
 	await expect(page).toHaveURL(`/slots/${slot.id}?changed=1`);
-	await expect(page.getByText(OPENED, { exact: true })).toHaveCount(0);
+	await expect(openedLine(page)).toHaveCount(0);
 	// The confirm that named Bob is closed: the one that names Mira is to be opened and read.
 	await expect(page.getByRole('button', { name: 'Yes, open it' })).toBeHidden();
 	expect(stored(slot)).toMatchObject({ claimedBy: mira.id, openedAt: null });
@@ -266,7 +274,7 @@ test('an owner whose page still names one friend does not open the call to anoth
 	).toBeVisible();
 	await page.getByRole('button', { name: 'Yes, open it' }).click();
 
-	await expect(page.getByText(OPENED, { exact: true })).toBeVisible();
+	await expect(openedLine(page)).toBeVisible();
 	await expect(page).toHaveURL(`/slots/${slot.id}`);
 	// The line about who has it is not said twice.
 	await expect(status(page, 'has it now')).toHaveCount(0);
@@ -711,17 +719,22 @@ test.describe('on a 375 px phone', () => {
 
 test.describe('on a call with five others listed, on a phone', () => {
 	/**
-	 * Whether a tap on the button would reach it: at its middle and near two of its corners, the
-	 * button is what is there, and not the bar at the bottom of the screen or the button floating
-	 * over it. Asked of the page as it stands: nothing here scrolls the button into view.
+	 * Whether a tap on the button would reach it: at its middle and at the middle of each of its
+	 * four edges (its corners are rounded away), the button is what is there, and not the bar at
+	 * the bottom of the screen or the button floating over it. Asked of the page as it stands:
+	 * nothing here scrolls the button into view.
 	 */
 	function reachable(page: Page, name: string): Promise<boolean> {
 		return page.getByRole('button', { name, exact: true }).evaluate((button) => {
 			const box = button.getBoundingClientRect();
+			const across = box.left + box.width / 2;
+			const down = box.top + box.height / 2;
 			return [
-				[box.left + box.width / 2, box.top + box.height / 2],
-				[box.left + 3, box.top + 3],
-				[box.right - 3, box.bottom - 3]
+				[across, down],
+				[across, box.top + 2],
+				[across, box.bottom - 2],
+				[box.left + 2, down],
+				[box.right - 2, down]
 			].every(([x, y]) => button.contains(document.elementFromPoint(x, y)));
 		});
 	}
@@ -864,7 +877,7 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await page.getByText(OPEN_IT, { exact: true }).click();
 		await page.getByRole('button', { name: 'Yes, open it' }).click();
 
-		await expect(page.getByText(OPENED, { exact: true })).toBeVisible();
+		await expect(openedLine(page)).toBeVisible();
 		await expect(page).toHaveURL(`/slots/${slot.id}`);
 		expect(stored(slot).openedAt).not.toBeNull();
 	});
@@ -887,7 +900,7 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		).toBeVisible();
 		await page.getByRole('button', { name: 'Yes, open it' }).click();
 
-		await expect(page.getByText(OPENED, { exact: true })).toBeVisible();
+		await expect(openedLine(page)).toBeVisible();
 		// A redirect after the post: reloading this address cannot post it again.
 		await expect(page).toHaveURL(`/slots/${slot.id}`);
 		expect(stored(slot).openedAt).not.toBeNull();
@@ -900,7 +913,7 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 
 		await page.getByText(OPEN_IT, { exact: true }).click();
 		await page.getByRole('button', { name: 'Yes, open it' }).click();
-		await expect(page.getByText(OPENED, { exact: true })).toBeVisible();
+		await expect(openedLine(page)).toBeVisible();
 
 		const miraPage = await openAs(browser, mira, `/slots/${slot.id}`, { scripts: false });
 		await miraPage.getByRole('button', { name: 'Join', exact: true }).click();
