@@ -41,7 +41,7 @@
 		})}
 	>
 		<input type="hidden" name="via" value={page.url.searchParams.get('via') ?? ''} />
-		<button class="btn btn-primary btn-block connect" type="submit" disabled={sending}>
+		<button class="btn btn-primary btn-block" type="submit" disabled={sending}>
 			Connect and view
 		</button>
 	</form>
@@ -50,11 +50,6 @@
 </div>
 
 <style>
-	.connect {
-		min-height: 3.5rem;
-		font-size: var(--text-lg);
-	}
-
 	/* An empty status line stays in the page for screen readers but out of the column's spacing. */
 	.failure.idle {
 		position: absolute;

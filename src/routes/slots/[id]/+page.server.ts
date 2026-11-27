@@ -24,12 +24,16 @@ import type { Actions, PageServerLoad } from './$types';
  * It is passed on exactly as the slot rules built it, so contact details are present only on the
  * views the rules put them on.
  *
- * `share` is there only on the viewer's own slot while nobody holds it: the link to send (it
- * carries the viewer's own invite token, so it goes to nobody else), the sentence to send with
- * it, and `primary` straight after posting (`?posted=1`).
+ * `share` is in the data only on the viewer's own slot while nobody holds it: the link to send
+ * (it carries the viewer's own invite token, so it goes to nobody else), the sentence to send
+ * with it, and `primary` straight after posting (`?posted=1`).
  *
- * `sharedBy` is the name of the person whose shared link a not-yet-connected viewer opened. It
- * comes with no slot at all: the page offers to connect and shows nothing else.
+ * `sharedBy` is in the data only for a signed-in viewer who opened a shared link of a person they
+ * are not connected with: that person's name. It comes with no slot at all: the page offers to
+ * connect and shows nothing else.
+ *
+ * Neither key is sent otherwise, so what everybody else gets is what they got before there were
+ * shared links.
  */
 export const load: PageServerLoad = ({ locals, params, url }) => {
 	const me = locals.user;
@@ -42,32 +46,26 @@ export const load: PageServerLoad = ({ locals, params, url }) => {
 	if (shared.kind === 'join') redirect(303, shared.path);
 	if (!me) redirect(303, '/welcome');
 	if (shared.kind === 'connect') {
-		return { slot: null, when: null, notice: null, share: null, sharedBy: shared.sharerName };
+		return { slot: null, when: null, notice: null, sharedBy: shared.sharerName };
 	}
 
 	const slot = getSlotForViewer(db, params.id, me.id, now);
 	const when = slot ? describeWhen(slot.startsAt, slot.endsAt, locals.tz, now) : null;
-	const mineToShare = slot?.view === 'mine-open' || slot?.view === 'mine-released';
+	const page = { slot, when, notice: noticeFor(url.searchParams, slot?.view ?? null) };
+	if (!slot || !when || (slot.view !== 'mine-open' && slot.view !== 'mine-released')) return page;
+
+	// "my time" when some friend's clock shows another time at the start of the slot. Friends
+	// whose zone is not known are left out.
+	const myTime = listFriends(db, me.id).some(
+		(friend) => friend.tz !== null && !sameClockAt(slot.startsAt, friend.tz, locals.tz)
+	);
 	return {
-		slot,
-		when,
-		notice: noticeFor(url.searchParams, slot?.view ?? null),
-		share:
-			slot && when && mineToShare
-				? {
-						url: `${url.origin}/slots/${encodeURIComponent(slot.id)}?via=${encodeURIComponent(me.inviteToken)}`,
-						// "my time" when some friend's clock shows another time at the start of the slot.
-						// Friends whose zone is not known are left out.
-						text: shareText(
-							when,
-							listFriends(db, me.id).some(
-								(friend) => friend.tz !== null && !sameClockAt(slot.startsAt, friend.tz, locals.tz)
-							)
-						),
-						primary: url.searchParams.has('posted')
-					}
-				: null,
-		sharedBy: null
+		...page,
+		share: {
+			url: `${url.origin}/slots/${encodeURIComponent(slot.id)}?via=${encodeURIComponent(me.inviteToken)}`,
+			text: shareText(when, myTime),
+			primary: url.searchParams.has('posted')
+		}
 	};
 };
 
@@ -141,7 +139,7 @@ export const actions: Actions = {
 
 		const me = locals.user;
 		// Signed out in the meantime: back to the shared link, which sends them on to join.
-		if (!me) redirect(303, via ? `${url.pathname}?via=${encodeURIComponent(via)}` : '/welcome');
+		if (!me) redirect(303, `${url.pathname}?via=${encodeURIComponent(via)}`);
 
 		connectByShare(getDb(), via, me.id, Date.now());
 		redirect(303, url.pathname);

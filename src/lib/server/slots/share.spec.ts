@@ -163,8 +163,12 @@ describe('resolveShare', () => {
 				sharerName: 'Niko'
 			});
 		}
-		// Bob may see Ana's live slot anyway, so a stranger's token on it does not get in the way.
-		expect(resolveShare(db, states.live.id, niko.inviteToken, bob.id, NOW)).toEqual(PAGE);
+		// Bob may see Ana's live slots anyway, so a stranger's token on them does not get in the way.
+		// Nor does it for Ana herself: on her own slot a `via` is ignored.
+		for (const slot of [states.live, states.claimed]) {
+			expect(resolveShare(db, slot.id, niko.inviteToken, bob.id, NOW)).toEqual(PAGE);
+			expect(resolveShare(db, slot.id, niko.inviteToken, ana.id, NOW)).toEqual(PAGE);
+		}
 	});
 
 	it('offers nothing for the viewer’s own token, or for a friend’s token on someone else’s slot', () => {

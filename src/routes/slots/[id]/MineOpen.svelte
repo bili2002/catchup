@@ -2,10 +2,14 @@
 	@component
 	The viewer's own slot while nobody holds it (`mine-open`, and `mine-released` when
 	`releaserName` is given): the time, that friends can see it, a button that shares it into a
-	chat (`share`: the link, the sentence that goes with it, and `primary` straight after
-	posting, when sharing is the next thing to do), and a way to take it back. The cancel form says it was shown for an open slot (`expected`): if a friend has claimed it by the
-	time the owner confirms, the `cancel` action does not cancel, because the warning here ("Your
-	friends will stop seeing it") no longer describes what cancelling would do.
+	chat, and a way to take it back.
+
+	`share` is the link, the sentence that goes with it, and `primary` straight after posting,
+	when sharing is the next thing to do.
+
+	The cancel form says it was shown for an open slot (`expected`): if a friend has claimed it by
+	the time the owner confirms, the `cancel` action does not cancel, because the warning here
+	("Your friends will stop seeing it") no longer describes what cancelling would do.
 -->
 <script lang="ts">
 	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
@@ -16,7 +20,7 @@
 		heading: string;
 		note: string | null;
 		releaserName?: string;
-		share: { url: string; text: string; primary: boolean } | null;
+		share?: { url: string; text: string; primary: boolean };
 	};
 
 	let { heading, note, releaserName, share }: Props = $props();
