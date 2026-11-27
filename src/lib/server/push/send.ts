@@ -3,7 +3,7 @@
 
 import { eq, sql } from 'drizzle-orm';
 import { sendNotification } from 'web-push';
-import type { PushPayload } from '#lib/push/payload.ts';
+import type { Delivery, PushPayload } from '#lib/push/payload.ts';
 import type { Db } from '#lib/server/db/open.ts';
 import { pushSubscriptions, type PushSubscription } from '#lib/server/db/schema.ts';
 import type { Vapid } from '#lib/server/push/vapid.ts';
@@ -44,16 +44,6 @@ export function createSender(vapid: Vapid): Sender {
 			...(options.topic ? { topic: options.topic } : {})
 		});
 }
-
-/**
- * How one send ended. `host` is the push service's host name (never the rest of the address).
- * `status` is what it answered, or null when it did not answer at all; `reason` is its own
- * explanation, or the network error. `removed` says the subscription was deleted because the
- * push service called it gone.
- */
-export type Delivery =
-	| { ok: true; host: string; status: number }
-	| { ok: false; host: string; status: number | null; reason: string; removed: boolean };
 
 function hostOf(endpoint: string): string {
 	try {

@@ -8,6 +8,7 @@
 //
 // Nobody is told about what they did themselves.
 
+import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { PushPayload } from '#lib/push/payload.ts';
 import type { Db } from '#lib/server/db/open.ts';
@@ -23,12 +24,13 @@ import {
 	cancelledMessage,
 	claimedMessage,
 	postedMessage,
-	releasedMessage
+	releasedMessage,
+	type RecipientZone
 } from '#lib/server/push/messages.ts';
 import { deliver, type Sender } from '#lib/server/push/send.ts';
 import { allow } from '#lib/server/rate-limit.ts';
 import { getSlotForViewer, type SlotDetail } from '#lib/server/slots/index.ts';
-import { resolveTimeZone } from '#lib/time.ts';
+import { isValidTimeZone } from '#lib/time.ts';
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -62,14 +64,25 @@ function partiesOf(db: Db, slotId: string) {
 }
 
 /**
+ * The push service's `Topic` for a slot: messages with the same topic replace each other while
+ * they wait there. It travels in clear to Google, Apple or Mozilla, so it is a hash of the slot's
+ * id and not the id itself (which is also the slot's address). 32 base64url characters, the most
+ * a topic may have.
+ */
+export function topicFor(slotId: string): string {
+	return createHash('sha256').update(slotId).digest('base64url').slice(0, 32);
+}
+
+/**
  * One message per browser of `recipientId` that has the switch for `kind` on and whose session
- * is still signed in, written in the recipient's stored time zone.
+ * is still signed in, written in the recipient's stored time zone (or marked as UTC when they
+ * have none).
  */
 function targetsFor(
 	db: Db,
 	recipientId: string,
 	kind: Kind,
-	write: (tz: string) => PushPayload
+	write: (tz: RecipientZone) => PushPayload
 ): Target[] {
 	const wanted =
 		kind === 'posted' ? pushSubscriptions.notifyNewSlots : pushSubscriptions.notifyActivity;
@@ -82,7 +95,10 @@ function targetsFor(
 			and(eq(pushSubscriptions.userId, recipientId), eq(wanted, true), isNull(sessions.revokedAt))
 		)
 		.all();
-	return rows.map(({ row, tz }) => ({ row, payload: write(resolveTimeZone(null, tz)) }));
+	return rows.map(({ row, tz }) => ({
+		row,
+		payload: write(tz !== null && isValidTimeZone(tz) ? tz : null)
+	}));
 }
 
 /**
@@ -101,7 +117,7 @@ async function sendAll(
 	const options = {
 		label: kind,
 		ttlSeconds: Math.max(MIN_TTL_SECONDS, Math.ceil((slot.endsAt - now) / 1000)),
-		topic: slot.id
+		topic: topicFor(slot.id)
 	};
 	const outcomes = await Promise.allSettled(
 		targets.map(({ row, payload }) => deliver(db, sender, row, payload, options, now))

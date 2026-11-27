@@ -10,6 +10,7 @@ import {
 	setSwitch,
 	TEST_WAIT_MS,
 	testReport,
+	thisBrowser,
 	turnOff,
 	turnOn,
 	type Answer,
@@ -51,7 +52,7 @@ function fakeBrowser(
 		online?: boolean;
 		worker?: 'ok' | 'missing';
 		subscribe?: 'ok' | 'fails';
-		reply?: (call: Call) => Reply;
+		reply?: (call: Call) => Reply | Promise<Reply>;
 	} = {}
 ) {
 	const log: string[] = [];
@@ -109,7 +110,7 @@ function fakeBrowser(
 				}
 			});
 		},
-		fetch: (input, init) => {
+		fetch: async (input, init) => {
 			const call = {
 				path: input,
 				body: JSON.parse(typeof init.body === 'string' ? init.body : 'null') as Record<
@@ -123,8 +124,8 @@ function fakeBrowser(
 			});
 			log.push(`post ${input}`);
 			calls.push(call);
-			const reply = state.reply(call);
-			if (reply === 'offline') return Promise.reject(new TypeError('Failed to fetch'));
+			const reply = await state.reply(call);
+			if (reply === 'offline') throw new TypeError('Failed to fetch');
 			if (reply === 'signed-out' || reply === 'html') {
 				// A signed-out post is redirected to the welcome page, and `fetch` follows.
 				const page = new Response('<!doctype html>', { headers: { 'content-type': 'text/html' } });
@@ -132,9 +133,9 @@ function fakeBrowser(
 					redirected: { value: reply === 'signed-out' },
 					url: { value: `https://catchup.example${reply === 'signed-out' ? '/welcome' : '/'}` }
 				});
-				return Promise.resolve(page);
+				return page;
 			}
-			return Promise.resolve(Response.json(reply.body, { status: reply.status }));
+			return Response.json(reply.body, { status: reply.status });
 		},
 		online: () => state.online,
 		storage: () => ({
@@ -493,7 +494,11 @@ describe('refreshSubscription (every time the app opens)', () => {
 		});
 	});
 
-	it('two at once share one run', async () => {
+	it('the app has one browser object, which is what the sharing below goes by', () => {
+		expect(thisBrowser()).toBe(thisBrowser());
+	});
+
+	it('two at once on the same browser object share one run', async () => {
 		const device = fakeBrowser({ subscribed: true, marker });
 
 		const [first, second] = await Promise.all([
@@ -506,6 +511,63 @@ describe('refreshSubscription (every time the app opens)', () => {
 		// And the next one runs again.
 		await refreshSubscription(device.browser);
 		expect(device.calls).toHaveLength(2);
+	});
+
+	it('a slow "not yours" to an old question cannot undo a turn-on made since', async () => {
+		// The app opened on a browser that still holds someone else's subscription; the server is
+		// slow to say so. Meanwhile the person taps "Turn on notifications".
+		let answer: (reply: Reply) => void = () => {};
+		const slow = new Promise<Reply>((resolve) => (answer = resolve));
+		const device = fakeBrowser({
+			subscribed: true,
+			marker: { user: 'bob', key: SERVER_KEY },
+			reply: (call) => (call.body.resend === true ? slow : taken('ana'))
+		});
+		const stale = device.endpoint();
+
+		const refreshed = refreshSubscription(device.browser);
+		const turned = turnOn(device.browser, SERVER_KEY, 'ana');
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		// The question was put at once, as a tap requires; nothing else of the turn-on has begun.
+		expect(device.log).toEqual(['ask', 'post /api/push/subscribe']);
+
+		answer(refused(404, 'not_subscribed', 'Notifications are not on for you on this device'));
+
+		expect(await refreshed).toEqual({ kind: 'off' });
+		const on = await turned;
+		expect(device.log).toEqual([
+			'ask',
+			'post /api/push/subscribe',
+			`unsubscribe ${stale}`,
+			'subscribe',
+			'post /api/push/subscribe'
+		]);
+		expect(on.ok && on.value.endpoint).toBe(device.endpoint());
+		expect(device.endpoint()).not.toBeNull();
+		expect(device.marker()).toMatchObject({ user: 'ana' });
+	});
+
+	it('a turn-off waits for a refresh under way, so the refresh cannot bring them back', async () => {
+		let answer: (reply: Reply) => void = () => {};
+		const slow = new Promise<Reply>((resolve) => (answer = resolve));
+		const device = fakeBrowser({
+			subscribed: true,
+			marker,
+			reply: (call) =>
+				call.path.endsWith('/subscribe') ? slow : { status: 200, body: { ok: true } }
+		});
+
+		const refreshed = refreshSubscription(device.browser);
+		const turned = turnOff(device.browser);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(device.log).toEqual(['post /api/push/subscribe']);
+		answer(taken());
+
+		expect((await refreshed).kind).toBe('on');
+		expect(await turned).toEqual({ ok: true, value: null });
+		expect(device.endpoint()).toBeNull();
+		expect(device.marker()).toBeNull();
+		expect(device.log.at(-1)).toBe('post /api/push/unsubscribe');
 	});
 
 	it('survives storage that holds something else, or refuses to work', async () => {

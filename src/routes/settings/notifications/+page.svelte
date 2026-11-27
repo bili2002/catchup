@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { platformOf, type Platform } from '#lib/platform.ts';
 	import {
@@ -51,6 +51,17 @@
 		failed = isFailure;
 	}
 
+	// A tap swaps the card it was made on for another. Focus then goes to what took its place,
+	// or a keyboard or a screen reader is left at the top of the page.
+	let onHeading = $state<HTMLElement>();
+	let onButton = $state<HTMLElement>();
+	let blockedLead = $state<HTMLElement>();
+
+	async function focusOn(target: () => HTMLElement | undefined): Promise<void> {
+		await tick();
+		target()?.focus();
+	}
+
 	async function look(): Promise<void> {
 		if (!browser || !data.publicKey) return;
 		const support = browser.support();
@@ -83,7 +94,7 @@
 	// The browser's question must come straight from the tap: `turnOn` asks before it awaits
 	// anything, so nothing may be awaited here before it either.
 	async function on(): Promise<void> {
-		if (!browser || !data.publicKey || !data.user) return;
+		if (busy || !browser || !data.publicKey || !data.user) return;
 		busy = true;
 		say('');
 		test = null;
@@ -93,15 +104,17 @@
 			device = turned.value;
 			looked = 'on';
 			say('Notifications are on for this device.');
+			await focusOn(() => onHeading);
 		} else if (turned.code === 'denied') {
 			looked = 'denied';
+			await focusOn(() => blockedLead);
 		} else {
 			say(`${turned.message}.`, true);
 		}
 	}
 
 	async function off(): Promise<void> {
-		if (!browser) return;
+		if (busy || testing || !browser) return;
 		busy = true;
 		say('');
 		const turned = await turnOff(browser);
@@ -114,14 +127,19 @@
 		test = null;
 		looked = 'off';
 		say('Notifications are off for this device.');
+		await focusOn(() => onButton);
 	}
 
 	async function flip(
 		name: 'notifyNewSlots' | 'notifyActivity',
 		input: HTMLInputElement
 	): Promise<void> {
-		if (!browser || !device) return;
 		const wanted = input.checked;
+		if (busy || !browser || !device) {
+			// Still saving the last tap: this one is not taken, and the switch must not look as if.
+			input.checked = !wanted;
+			return;
+		}
 		busy = true;
 		say('');
 		const changed = await setSwitch(browser, device.endpoint, name, wanted);
@@ -137,7 +155,7 @@
 	}
 
 	async function sendTest(): Promise<void> {
-		if (!browser || !device) return;
+		if (busy || testing || !browser || !device) return;
 		testing = true;
 		say('');
 		test = { text: 'Asking the push service…', failed: false };
@@ -156,6 +174,7 @@
 			await turnOff(browser);
 			device = null;
 			looked = 'off';
+			await focusOn(() => onButton);
 		}
 	}
 </script>
@@ -204,7 +223,7 @@
 		</div>
 	{:else if screen === 'denied'}
 		<div class="card stack">
-			<p>
+			<p tabindex="-1" bind:this={blockedLead}>
 				Notifications are blocked for Catchup on this device, and it won't be asked about again
 				here.
 			</p>
@@ -229,7 +248,17 @@
 		</div>
 	{:else if screen === 'off'}
 		<div class="card stack">
-			<button class="btn btn-primary btn-block" type="button" disabled={busy} onclick={on}>
+			<!--
+				Never `disabled`, here or below: that takes focus away from the control just used.
+				While a tap is being dealt with a control says so and ignores further taps.
+			-->
+			<button
+				class="btn btn-primary btn-block"
+				type="button"
+				aria-disabled={busy}
+				bind:this={onButton}
+				onclick={on}
+			>
 				Turn on notifications
 			</button>
 			<p class="muted small">
@@ -239,14 +268,14 @@
 		</div>
 	{:else if device}
 		<div class="card stack">
-			<h2>On for this device</h2>
+			<h2 tabindex="-1" bind:this={onHeading}>On for this device</h2>
 			<label class="switch">
 				<span>A friend is free</span>
 				<input
 					type="checkbox"
 					role="switch"
 					checked={device.state.notifyNewSlots}
-					disabled={busy}
+					aria-disabled={busy}
 					onchange={(event) => flip('notifyNewSlots', event.currentTarget)}
 				/>
 			</label>
@@ -256,7 +285,7 @@
 					type="checkbox"
 					role="switch"
 					checked={device.state.notifyActivity}
-					disabled={busy}
+					aria-disabled={busy}
 					onchange={(event) => flip('notifyActivity', event.currentTarget)}
 				/>
 			</label>
@@ -264,10 +293,10 @@
 		</div>
 
 		<div class="card stack">
-			<button class="btn" type="button" disabled={busy || testing} onclick={sendTest}>
+			<button class="btn" type="button" aria-disabled={busy || testing} onclick={sendTest}>
 				Send a test notification
 			</button>
-			<button class="btn btn-quiet" type="button" disabled={busy || testing} onclick={off}>
+			<button class="btn btn-quiet" type="button" aria-disabled={busy || testing} onclick={off}>
 				Turn off on this device
 			</button>
 		</div>
@@ -349,9 +378,16 @@
 		background: var(--color-on-accent);
 	}
 
-	.switch input:disabled {
-		opacity: 0.6;
+	/* Busy, not gone: the same look as a disabled button, with focus left where it is. */
+	.switch input[aria-disabled='true'],
+	.btn[aria-disabled='true'] {
+		opacity: 0.5;
 		cursor: default;
+	}
+
+	/* Focus is put here by script after a tap, to be read out; it is not a control. */
+	[tabindex='-1']:focus {
+		outline: none;
 	}
 
 	.switch input:focus-visible {

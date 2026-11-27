@@ -6,7 +6,7 @@
 // from an app that receives pushes and shows nothing, so a payload that cannot be read gets a
 // plain "Something changed" one rather than silence.
 
-import { pushRefused, pushShown, readPayload, sitePath } from '#lib/push/payload.ts';
+import { pushRefused, pushShown, readPayload, siteUrl } from '#lib/push/payload.ts';
 
 const worker = self as unknown as ServiceWorkerGlobalScope;
 
@@ -57,11 +57,10 @@ worker.addEventListener('push', (event) => {
 });
 
 /**
- * Brings the app to the front at `path`: a window already there is focused; else an open window
- * is sent there and focused; else a new one is opened.
+ * Brings the app to the front at `target`: a window already there is focused; else an open
+ * window is sent there and focused; else a new one is opened.
  */
-async function open(path: string): Promise<void> {
-	const target = new URL(path, worker.location.origin);
+async function open(target: URL): Promise<void> {
 	const windows = await openWindows();
 	try {
 		const there = windows.find((client) => {
@@ -88,5 +87,6 @@ worker.addEventListener('notificationclick', (event) => {
 	event.notification.close();
 	const data: unknown = event.notification.data;
 	const url = typeof data === 'object' && data !== null && 'url' in data ? data.url : null;
-	event.waitUntil(open(sitePath(url)));
+	// Only ever a page of this site: `siteUrl` answers with the home page for anything else.
+	event.waitUntil(open(siteUrl(url, worker.location.origin)));
 });

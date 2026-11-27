@@ -26,6 +26,7 @@ A device can turn notifications on, and slot changes are pushed to the people wh
   content type is exactly `application/json`, and that the body is at most 4 KB. A subscription is
   tied to the caller's person and session; another person's is never changed, deleted or sent to.
   A session has one subscription. Endpoints are never sent back to a browser or written to a log.
+  The messages about a wrong VAPID variable name the variable and never print a value.
 - **Sending** is `src/lib/server/push/`; `src/lib/server/notify.ts` holds the four hooks (each
   returns at once and does its work after the caller has gone on; nothing they do can fail the
   action) and `pushSetup()`, the one place that reads the VAPID variables.
@@ -36,7 +37,8 @@ A device can turn notifications on, and slot changes are pushed to the people wh
   - released → the owner: "«Name» can't make it" / "Your slot 18:00–19:00 is open again.";
   - cancelled → the friend who had claimed it: "«Name» had to cancel 18:00–19:00";
   - the last three on devices with "Activity" on. Times are in the recipient's stored zone, with
-    the day when it is not today ("tomorrow 18:00–19:00", "Friday 18:00–19:00").
+    the day when it is not today ("tomorrow 18:00–19:00", "Friday 18:00–19:00"). A recipient whose
+    zone was never stored gets UTC times that say so ("18:00–19:00 UTC").
 - **The service worker** (`src/service-worker/index.ts`) shows one notification per push (one per
   slot on a device: a later one replaces the earlier and still buzzes) and, on a tap, focuses or
   opens the slot's page. No `fetch` handler, no cache. It is type-checked by `npm run check`
@@ -57,6 +59,9 @@ A device can turn notifications on, and slot changes are pushed to the people wh
    and still make a sound.
 4. iPhone, from the Home Screen: the same test. In Safari, not installed: the screen should say
    to install first and show no button.
+5. Post a slot, let one friend claim it, and look at another friend's phone: their "«Name» is
+   free" notification is still there, and tapping it opens "Taken". That is how web push works
+   (see below); decide whether it reads as acceptable.
 
 Not verified without devices: whether Apple's, Google's and Mozilla's services accept our signed
 requests; on an iPhone, that the question appears from the tap, that a lost subscription can be
@@ -98,6 +103,32 @@ replaced notification alerts again.
   `application/json` through (a browser must ask the server before sending that across sites,
   and this server never agrees). The endpoints refuse every other content type and compare
   `Origin` with the site's own themselves; the session cookie is SameSite=Lax besides.
+- **One spelling per endpoint.** An endpoint is stored and looked up as a URL parser writes it
+  back, so upper case, a `:443` or stray white space cannot make a second row for the same
+  subscription or get round "this one is another person's". A subscription's public key must be
+  a point on the P-256 curve, or every send to it would fail.
+- **What the push service is told about a slot** is a `Topic`, so that only the latest news about
+  a slot waits for a phone that is off. It is a hash of the slot's id, not the id: the header
+  travels in clear to Google, Apple or Mozilla, and the id is also the slot's address.
+- **One thing at a time in the browser.** A refresh, a turn-on, a turn-off and a switch all read
+  and write the browser's subscription, the marker and the server's row. They run in turn
+  (`inTurn` in `src/lib/push/client.ts`), on the one browser object `thisBrowser()` returns, so a
+  slow answer to an old question cannot undo what the person did since.
+- **On the notifications screen nothing is `disabled`** while a tap is being dealt with
+  (`aria-disabled`, and further taps are ignored), and focus moves to what replaced the tapped
+  control: disabling the control just used drops keyboard and screen-reader focus.
+- **Known limits of sending:**
+  - _A restart drops what was in flight._ Sends are started after the response and tracked
+    nowhere: a deploy or a crash in the middle of a fan-out loses the messages that had not left,
+    with no `failure_count` and no retry. The slot is in the feed all the same.
+  - _An "is free" notification is never withdrawn._ Once a slot is claimed, cancelled or over, the
+    notification stays in the other friends' trays until they tap or clear it; the tap opens the
+    slot's page, which says "Taken" or "That one's gone". Web push cannot remove a notification
+    without sending another message to show one. Given "an unclaimed slot must never look like
+    rejection", this is on the phone checklist above.
+  - _The timeout is per silence, not per send_ (10 seconds without a byte), and a fan-out opens one
+    connection per device with no limit. Bounded in practice by the cap and by activity
+    notifications having one recipient.
 - **Left out, on purpose:**
   - _Declarative Web Push_ (a payload with `"web_push": 8030`, shown by iOS 18.4+ without the
     service worker). Other browsers would simply hand such a payload to the service worker, so it

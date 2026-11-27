@@ -5,7 +5,8 @@ import {
 	pushRefused,
 	pushShown,
 	readPayload,
-	sitePath
+	sitePath,
+	siteUrl
 } from '#lib/push/payload.ts';
 
 describe('readPayload', () => {
@@ -62,6 +63,50 @@ describe('sitePath', () => {
 			7
 		]) {
 			expect(sitePath(url)).toBe('/');
+		}
+	});
+
+	it('refuses white space and control characters, which a browser would drop to make `//host`', () => {
+		for (const url of [
+			'/\t/evil.example',
+			'/\n/evil.example',
+			'/\r\n/evil.example',
+			'/ /evil.example',
+			'/slots/abc\u0000',
+			'/slots/caf\u00e9',
+			'/\u2028/evil.example'
+		]) {
+			expect(sitePath(url), JSON.stringify(url)).toBe('/');
+			expect(siteUrl(url, 'https://catchup.example').href).toBe('https://catchup.example/');
+		}
+	});
+});
+
+describe('siteUrl', () => {
+	const ORIGIN = 'https://catchup.example:8443';
+
+	it('is the path on this site', () => {
+		expect(siteUrl('/slots/abc', ORIGIN).href).toBe(`${ORIGIN}/slots/abc`);
+		expect(siteUrl('/settings/notifications?x=1', ORIGIN).href).toBe(
+			`${ORIGIN}/settings/notifications?x=1`
+		);
+	});
+
+	it('never leaves the site, whatever it is given', () => {
+		for (const url of [
+			'https://evil.example/',
+			'//evil.example/slots/abc',
+			'/\\evil.example',
+			'/\t/evil.example',
+			'/\n/evil.example',
+			'/\r\n/evil.example',
+			'javascript:alert(1)',
+			null,
+			{ url: '/slots/abc' }
+		]) {
+			const target = siteUrl(url, ORIGIN);
+			expect(target.origin, JSON.stringify(url)).toBe(ORIGIN);
+			expect(target.pathname).toBe('/');
 		}
 	});
 });

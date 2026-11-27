@@ -14,8 +14,13 @@
 
 import { isInstalled } from '#lib/installed.ts';
 import { platformOf, type Platform } from '#lib/platform.ts';
-import { isPushAck, TEST_TAG, type PushAck } from '#lib/push/payload.ts';
-import type { Delivery, SubscriptionState } from '#lib/server/push/index.ts';
+import {
+	isPushAck,
+	TEST_TAG,
+	type Delivery,
+	type PushAck,
+	type SubscriptionState
+} from '#lib/push/payload.ts';
 import { dayLabel, formatTime } from '#lib/time.ts';
 
 /** Whether this browser can have notifications at all, and if not, why. */
@@ -95,8 +100,22 @@ export type PushBrowser = {
 
 /** How long to wait for the service worker before saying it did not start. */
 const WORKER_TIMEOUT_MS = 5000;
+/** How long to wait for this app's server (which may itself wait 10 seconds on a push service). */
+const REQUEST_TIMEOUT_MS = 20_000;
 
+let own: PushBrowser | undefined;
+
+/**
+ * This browser. One object for the whole app, however often it is asked for: the app opening
+ * and the notifications screen must share it, because what is done to notifications is kept in
+ * step per browser object (see `inTurn`).
+ */
 export function thisBrowser(): PushBrowser {
+	own ??= realBrowser();
+	return own;
+}
+
+function realBrowser(): PushBrowser {
 	return {
 		support: () =>
 			pushSupport({
@@ -123,7 +142,9 @@ export function thisBrowser(): PushBrowser {
 				clearTimeout(timer);
 			}
 		},
-		fetch: (input, init) => fetch(input, init),
+		// A request that hangs must not hold up everything queued behind it.
+		fetch: (input, init) =>
+			fetch(input, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }),
 		online: () => navigator.onLine,
 		storage: () => {
 			try {
@@ -265,6 +286,26 @@ async function register(
 	return { ok: true, value: { endpoint: subscription.endpoint, state: sent.value } };
 }
 
+// --- One thing at a time -------------------------------------------------------------------
+
+const queues = new WeakMap<PushBrowser, Promise<unknown>>();
+
+/**
+ * Runs `work` once everything started earlier on this browser has finished. A refresh, a
+ * turn-on, a turn-off and a switch each read and write the same three things (the browser's
+ * subscription, the marker, the server's row); run side by side, a slow answer to an old
+ * question could undo what the person did since: a late "this subscription is not yours" would
+ * drop the one they just made. In turn, an answer always belongs to the state it was asked about.
+ */
+function inTurn<T>(browser: PushBrowser, work: () => Promise<T>): Promise<T> {
+	const run = (queues.get(browser) ?? Promise.resolve()).then(work, work);
+	queues.set(
+		browser,
+		run.catch(() => undefined)
+	);
+	return run;
+}
+
 // --- Turning on and off --------------------------------------------------------------------
 
 export type TurnedOn =
@@ -299,21 +340,28 @@ export async function turnOn(
 		return failure('dismissed', "You didn't allow them, so notifications are still off");
 	}
 
-	let subscription: SubscriptionLike;
-	try {
-		const manager = await browser.pushManager();
-		await (await manager.getSubscription())?.unsubscribe();
-		subscription = await manager.subscribe({
-			userVisibleOnly: true,
-			applicationServerKey: keyBytes(publicKey)
-		});
-	} catch (error) {
-		return failure('browser', `This browser couldn't subscribe (${causeOf(error)})`);
-	}
+	// The question had to be put at once. The rest waits its turn: a refresh still under way
+	// finishes first, so its answer cannot land on the subscription made here.
+	return inTurn(browser, async () => {
+		let subscription: SubscriptionLike;
+		try {
+			const manager = await browser.pushManager();
+			await (await manager.getSubscription())?.unsubscribe();
+			subscription = await manager.subscribe({
+				userVisibleOnly: true,
+				applicationServerKey: keyBytes(publicKey)
+			});
+		} catch (error) {
+			return failure('browser', `This browser couldn't subscribe (${causeOf(error)})`);
+		}
 
-	const registered = await register(browser, subscription, publicKey, { resend: false, userId });
-	if (!registered.ok) await subscription.unsubscribe().catch(() => false);
-	return registered;
+		const registered = await register(browser, subscription, publicKey, {
+			resend: false,
+			userId
+		});
+		if (!registered.ok) await subscription.unsubscribe().catch(() => false);
+		return registered;
+	});
 }
 
 /**
@@ -322,40 +370,44 @@ export async function turnOn(
  * again. Telling the server comes second and may fail quietly (it finds out by itself the next
  * time the push service answers "gone").
  */
-export async function turnOff(browser: PushBrowser): Promise<Answer<null>> {
-	try {
-		const subscription = await (await browser.pushManager()).getSubscription();
-		writeMarker(browser, null);
-		if (subscription) {
-			await subscription.unsubscribe();
-			await call(browser, 'unsubscribe', { endpoint: subscription.endpoint });
+export function turnOff(browser: PushBrowser): Promise<Answer<null>> {
+	return inTurn(browser, async () => {
+		try {
+			const subscription = await (await browser.pushManager()).getSubscription();
+			writeMarker(browser, null);
+			if (subscription) {
+				await subscription.unsubscribe();
+				await call(browser, 'unsubscribe', { endpoint: subscription.endpoint });
+			}
+			return { ok: true, value: null };
+		} catch (error) {
+			return failure('browser', `This browser couldn't turn them off (${causeOf(error)})`);
 		}
-		return { ok: true, value: null };
-	} catch (error) {
-		return failure('browser', `This browser couldn't turn them off (${causeOf(error)})`);
-	}
+	});
 }
 
 /** Sets one switch. The marker follows, so a repaired subscription keeps the choice. */
-export async function setSwitch(
+export function setSwitch(
 	browser: PushBrowser,
 	endpoint: string,
 	name: 'notifyNewSlots' | 'notifyActivity',
 	value: boolean
 ): Promise<Answer<SubscriptionState>> {
-	const changed = await call<SubscriptionState>(browser, 'preferences', {
-		endpoint,
-		[name]: value
-	});
-	const marker = readMarker(browser);
-	if (changed.ok && marker) {
-		writeMarker(browser, {
-			...marker,
-			newSlots: changed.value.notifyNewSlots,
-			activity: changed.value.notifyActivity
+	return inTurn(browser, async () => {
+		const changed = await call<SubscriptionState>(browser, 'preferences', {
+			endpoint,
+			[name]: value
 		});
-	}
-	return changed;
+		const marker = readMarker(browser);
+		if (changed.ok && marker) {
+			writeMarker(browser, {
+				...marker,
+				newSlots: changed.value.notifyNewSlots,
+				activity: changed.value.notifyActivity
+			});
+		}
+		return changed;
+	});
 }
 
 // --- Keeping the server's copy fresh -------------------------------------------------------
@@ -420,13 +472,16 @@ const refreshing = new WeakMap<PushBrowser, Promise<Refreshed>>();
  *   subscription is dropped and forgotten: off.
  *
  * `publicKey` is the server's key when the caller has it (the notifications screen does; the app
- * opening does not, and goes by what the browser remembers). Two calls at once (the app opening
- * straight onto the notifications screen) share one run.
+ * opening does not, and goes by what the browser remembers).
+ *
+ * Calls for the same browser object share one run while one is waiting or under way: the app
+ * opening straight onto the notifications screen asks twice and posts once. That, and the order
+ * `inTurn` keeps, depend on both callers using `thisBrowser()`, which is one object.
  */
 export function refreshSubscription(browser: PushBrowser, publicKey?: string): Promise<Refreshed> {
 	let running = refreshing.get(browser);
 	if (!running) {
-		running = refresh(browser, publicKey)
+		running = inTurn(browser, () => refresh(browser, publicKey))
 			.catch((error: unknown): Refreshed => {
 				return { kind: 'unknown', code: 'browser', message: causeOf(error) };
 			})

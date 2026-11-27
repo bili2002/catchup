@@ -31,15 +31,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** A slash, then printable ASCII only: no space, no tab or line break, nothing above `~`. */
+const PRINTABLE_PATH = /^\/[\x21-\x7e]*$/;
+
 /**
- * `url` if it is a path on this site, else `/`. An absolute address, a scheme-relative one
- * (`//host`) or anything with a backslash (which browsers read as a slash) never gets through, so
- * a tap on a notification cannot be made to open another site.
+ * `url` if it is plainly a path on this site, else `/`. Refused: anything not starting with one
+ * slash (an absolute address, a scheme-relative `//host`), a backslash (which browsers read as a
+ * slash), and any character that is not printable ASCII. That last rule matters: browsers drop
+ * tabs and line breaks when they read an address, so `/<tab>/host` would become `//host`.
  */
 export function sitePath(url: unknown): string {
-	if (typeof url !== 'string' || !url.startsWith('/')) return '/';
+	if (typeof url !== 'string' || !PRINTABLE_PATH.test(url)) return '/';
 	if (url.startsWith('//') || url.includes('\\')) return '/';
 	return url;
+}
+
+/**
+ * The address a tap on a notification opens: `url` on `origin`, or the site's home page. Checked
+ * twice over: `sitePath` first, and then the address it resolves to must still be on `origin`,
+ * whatever a browser's reading of it turned out to be.
+ */
+export function siteUrl(url: unknown, origin: string): URL {
+	const target = new URL(sitePath(url), origin);
+	return target.origin === new URL(origin).origin ? target : new URL('/', origin);
 }
 
 /**
@@ -58,6 +72,29 @@ export function readPayload(input: unknown): PushPayload {
 		url: sitePath(input.url)
 	};
 }
+
+/** The two switches. Per browser, not per person. */
+export type PushPreferences = { notifyNewSlots: boolean; notifyActivity: boolean };
+
+/**
+ * What the server tells a browser about its own subscription. Never the endpoint or the keys.
+ */
+export type SubscriptionState = PushPreferences & {
+	/** Whose it is: the browser keeps this, to tell later whether it is still that person's. */
+	userId: string;
+	/** When a push service last accepted a message for this browser, or null. */
+	lastSuccessAt: number | null;
+};
+
+/**
+ * How one send to a push service ended; also what the test button is answered with. `host` is
+ * the push service's host name (never the rest of the address). `status` is what it answered, or
+ * null when it did not answer at all; `reason` is its own explanation, or the network error.
+ * `removed` says the subscription was deleted because the push service called it gone.
+ */
+export type Delivery =
+	| { ok: true; host: string; status: number }
+	| { ok: false; host: string; status: number | null; reason: string; removed: boolean };
 
 /**
  * What the service worker posts to every open page after a push arrived: whether the device

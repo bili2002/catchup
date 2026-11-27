@@ -11,7 +11,8 @@ import {
 	announcePosted,
 	announceReleased,
 	POSTED_PUSH_LIMIT,
-	POSTED_PUSH_WINDOW_MS
+	POSTED_PUSH_WINDOW_MS,
+	topicFor
 } from '#lib/server/push/slot-events.ts';
 import { resetRateLimits } from '#lib/server/rate-limit.ts';
 
@@ -67,7 +68,37 @@ describe('announcePosted', () => {
 			url: `/slots/${slot.id}`
 		});
 		// Kept by the push service until the slot ends, replacing older news about the same slot.
-		expect(sent[0].options).toEqual({ ttlSeconds: 5 * 60 * 60, topic: slot.id });
+		expect(sent[0].options).toEqual({ ttlSeconds: 5 * 60 * 60, topic: topicFor(slot.id) });
+	});
+
+	it('gives the push service a topic that is the same for one slot and is not its id', async () => {
+		insertSubscription(db, bob, {}, NOW);
+		insertSubscription(db, ana, {}, NOW);
+		const slot = insertSlot(db, ana.id, AT_FOUR, NOW);
+		const other = insertSlot(db, ana.id, { ...AT_FOUR, claimedBy: bob.id }, NOW);
+		const { sender, sent } = fakeSender();
+
+		await announcePosted(db, sender, slot.id, NOW);
+		await announceClaimed(db, sender, other.id, NOW);
+
+		const [posted, claimed] = sent.map((one) => one.options.topic);
+		expect(posted).toBe(topicFor(slot.id));
+		expect(posted).toMatch(/^[A-Za-z0-9_-]{32}$/);
+		expect(posted).not.toContain(slot.id);
+		expect(claimed).toBe(topicFor(other.id));
+		expect(claimed).not.toBe(posted);
+	});
+
+	it('marks the time as UTC for a friend whose zone is not known', async () => {
+		const teo = insertUser(db, { displayName: 'Teo' });
+		addFriendship(db, ana.id, teo.id, NOW);
+		insertSubscription(db, teo, {}, NOW);
+		const slot = insertSlot(db, ana.id, AT_FOUR, NOW);
+		const { sender, sent } = fakeSender();
+
+		await announcePosted(db, sender, slot.id, NOW);
+
+		expect(sent.map((one) => one.payload.title)).toEqual(['Ana is free 16:00–17:00 UTC']);
 	});
 
 	it('respects "A friend is free": a browser with it off is skipped, whatever "Activity" says', async () => {
@@ -206,7 +237,7 @@ describe('announceClaimed', () => {
 					tag: `slot-${slot.id}`,
 					url: `/slots/${slot.id}`
 				},
-				options: { ttlSeconds: 5 * 60 * 60, topic: slot.id }
+				options: { ttlSeconds: 5 * 60 * 60, topic: topicFor(slot.id) }
 			}
 		]);
 	});

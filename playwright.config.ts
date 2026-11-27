@@ -14,8 +14,13 @@ process.env.CATCHUP_E2E_DATABASE ??= path.join(
 process.env.DATABASE_URL = process.env.CATCHUP_E2E_DATABASE;
 
 // The server under test has push set up, with a key pair made for this run and kept nowhere:
-// without keys the notifications screen only ever says "not set up". Nothing is really sent in
-// the browser tests (their subscriptions are made up, and no test taps "Send a test").
+// without keys the notifications screen only ever says "not set up".
+//
+// That server sends for real: its sender is the production one, and a test's made-up
+// subscription names a real push service's host. So in ANY browser test, a person with a push
+// subscription must never have a friend or a slot (no slot change may be addressed to them), the
+// subscription must be deleted when the test ends, and "Send a test notification" is never
+// tapped. See the top of `src/routes/settings/notifications/notifications.e2e.ts`.
 if (!process.env.CATCHUP_E2E_VAPID_PUBLIC_KEY) {
 	const keys = generateVAPIDKeys();
 	process.env.CATCHUP_E2E_VAPID_PUBLIC_KEY = keys.publicKey;

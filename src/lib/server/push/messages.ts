@@ -8,13 +8,23 @@ import type { SlotCore } from '#lib/server/slots/index.ts';
 import { dayLabel, formatTime, formatTimeRange } from '#lib/time.ts';
 
 /**
+ * The recipient's stored time zone, or `null` when none is known (somebody whose browser has
+ * never reported one). Times are then given in UTC and say so.
+ */
+export type RecipientZone = string | null;
+
+/**
  * "18:00–19:00" for a slot that starts today or is under way, else the day first: "tomorrow
  * 18:00–19:00", "Friday 18:00–19:00", "Fri 4 Dec 18:00–19:00". The day is the recipient's: a
  * slot at 23:30 in one zone is tomorrow's 00:30 in the next.
+ *
+ * With no zone to go by the times are UTC and are marked: "18:00–19:00 UTC". A clock time that
+ * looks local and is not would send someone to the phone at the wrong hour.
  */
-export function whenText(startsAt: number, endsAt: number, tz: string, now: number): string {
-	const range = formatTimeRange(startsAt, endsAt, tz);
-	const day = dayLabel(Math.max(startsAt, now), tz, now);
+export function whenText(startsAt: number, endsAt: number, tz: RecipientZone, now: number): string {
+	const zone = tz ?? 'UTC';
+	const range = formatTimeRange(startsAt, endsAt, zone) + (tz === null ? ' UTC' : '');
+	const day = dayLabel(Math.max(startsAt, now), zone, now);
 	return day === 'today' ? range : `${day} ${range}`;
 }
 
@@ -24,7 +34,7 @@ function forSlot(slot: SlotCore, title: string, body: string): PushPayload {
 }
 
 /** To a friend of the owner: the slot is there to claim. The body is the owner's note, if any. */
-export function postedMessage(slot: SlotCore, tz: string, now: number): PushPayload {
+export function postedMessage(slot: SlotCore, tz: RecipientZone, now: number): PushPayload {
 	return forSlot(
 		slot,
 		`${slot.ownerName} is free ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
@@ -35,7 +45,7 @@ export function postedMessage(slot: SlotCore, tz: string, now: number): PushPayl
 /** To the owner: a friend took the slot. */
 export function claimedMessage(
 	slot: SlotCore & { claimerName: string },
-	tz: string,
+	tz: RecipientZone,
 	now: number
 ): PushPayload {
 	return forSlot(
@@ -48,7 +58,7 @@ export function claimedMessage(
 /** To the owner: the friend who had the slot gave it back. */
 export function releasedMessage(
 	slot: SlotCore & { releaserName: string },
-	tz: string,
+	tz: RecipientZone,
 	now: number
 ): PushPayload {
 	return forSlot(
@@ -59,7 +69,7 @@ export function releasedMessage(
 }
 
 /** To the friend who had claimed the slot: the owner cancelled it. */
-export function cancelledMessage(slot: SlotCore, tz: string, now: number): PushPayload {
+export function cancelledMessage(slot: SlotCore, tz: RecipientZone, now: number): PushPayload {
 	return forSlot(
 		slot,
 		`${slot.ownerName} had to cancel ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,

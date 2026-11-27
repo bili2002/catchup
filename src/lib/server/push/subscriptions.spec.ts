@@ -64,11 +64,36 @@ describe('parseSubscription', () => {
 			'fcm.googleapis.com.example.org',
 			'notfcm.googleapis.com',
 			'fcm.googleapis.com.',
+			// A suffix entry needs a real name in front of it.
+			'.push.apple.com',
+			'..push.apple.com',
+			'a..push.apple.com',
 			'localhost',
 			'100.102.96.122'
 		]) {
 			expect(isPushServiceHost(host), host).toBe(false);
 		}
+	});
+
+	it('gives every spelling of one address back as the same one', () => {
+		const keys = subscriptionKeys('web.push.apple.com');
+		const rest = keys.endpoint.slice('https://web.push.apple.com'.length);
+		for (const spelling of [
+			` ${keys.endpoint} `,
+			`\t${keys.endpoint}\n`,
+			`HTTPS://Web.Push.Apple.COM${rest}`,
+			`https://web.push.apple.com:443${rest}`,
+			`https://web.pu\nsh.apple.com${rest}`
+		]) {
+			const parsed = parseSubscription(posted({ ...keys, endpoint: spelling }));
+			expect(parsed.ok && parsed.value.endpoint, JSON.stringify(spelling)).toBe(keys.endpoint);
+		}
+		expect(
+			parseSubscription(posted({ ...keys, endpoint: 'https://.push.apple.com/a' }))
+		).toMatchObject({
+			ok: false,
+			error: { code: 'unknown_host' }
+		});
 	});
 
 	it('refuses an address that is not plain https on the default port', () => {
@@ -94,6 +119,11 @@ describe('parseSubscription', () => {
 			posted({ ...keys, p256dh: keys.p256dh.slice(4) }),
 			// 65 bytes, but not an uncompressed point.
 			posted({ ...keys, p256dh: Buffer.alloc(65, 2).toString('base64url') }),
+			// The right shape, and not a point on the curve: every send to it would throw.
+			posted({
+				...keys,
+				p256dh: Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 7)]).toString('base64url')
+			}),
 			posted({ ...keys, auth: keys.auth.slice(2) }),
 			posted({ ...keys, auth: `${keys.auth.slice(0, -1)}+` }),
 			{ endpoint: keys.endpoint },
@@ -195,6 +225,39 @@ describe('saveSubscription', () => {
 			error: { code: 'taken', message: 'This browser is subscribed for another person' }
 		});
 		expect(rows(db)).toEqual(stored);
+	});
+
+	it('knows an address in another spelling: still one row, and still taken for anyone else', () => {
+		const ana = insertUser(db, { displayName: 'Ana' });
+		const bob = insertUser(db, { displayName: 'Bob' });
+		const caller = signedIn(db, ana, NOW);
+		const keys = subscriptionKeys();
+		saveSubscription(db, caller, keys, {}, NOW);
+		const shouted = keys.endpoint.replace(
+			'https://fcm.googleapis.com',
+			'HTTPS://FCM.GoogleApis.com:443'
+		);
+		const padded = ` ${keys.endpoint}\n`;
+
+		for (const endpoint of [shouted, padded]) {
+			expect(
+				saveSubscription(db, signedIn(db, bob, NOW), { ...keys, endpoint }, {}, NOW)
+			).toMatchObject({
+				ok: false,
+				error: { code: 'taken' }
+			});
+			expect(saveSubscription(db, caller, { ...keys, endpoint }, {}, NOW).ok).toBe(true);
+			expect(findOwnSubscription(db, ana.id, endpoint)?.endpoint).toBe(keys.endpoint);
+			expect(findOwnSubscription(db, bob.id, endpoint)).toBeNull();
+		}
+		expect(rows(db)).toEqual([
+			expect.objectContaining({ userId: ana.id, endpoint: keys.endpoint })
+		]);
+
+		expect(setPreferences(db, ana.id, shouted, { notifyActivity: false }).ok).toBe(true);
+		expect(removeSubscription(db, bob.id, padded)).toBe(false);
+		expect(removeSubscription(db, ana.id, padded)).toBe(true);
+		expect(rows(db)).toEqual([]);
 	});
 
 	it('keeps one subscription per session: a new address replaces the old one', () => {

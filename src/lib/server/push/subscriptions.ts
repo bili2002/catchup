@@ -4,7 +4,9 @@
 // An endpoint is a capability: whoever has the address and the two keys can make that phone
 // buzz. It is never sent back to any browser and never written to a log.
 
+import { createECDH } from 'node:crypto';
 import { and, eq, ne } from 'drizzle-orm';
+import type { PushPreferences, SubscriptionState } from '#lib/push/payload.ts';
 import type { Db } from '#lib/server/db/open.ts';
 import { pushSubscriptions, type PushSubscription } from '#lib/server/db/schema.ts';
 import { newId } from '#lib/server/ids.ts';
@@ -41,24 +43,47 @@ const BASE64URL = /^[A-Za-z0-9_-]+$/;
 /** What a browser hands over when it subscribes: `PushSubscription.toJSON()`, flattened. */
 export type SubscriptionKeys = { endpoint: string; p256dh: string; auth: string };
 
-/** The two switches. Per browser, not per person. */
-export type PushPreferences = { notifyNewSlots: boolean; notifyActivity: boolean };
-
-/** What a browser may know about its own subscription. Never the endpoint or the keys. */
-export type SubscriptionState = PushPreferences & {
-	/** Whose it is: the browser keeps this, to tell later whether it is still that person's. */
-	userId: string;
-	/** When a push service last accepted a message for this browser, or null. */
-	lastSuccessAt: number | null;
-};
+export type { PushPreferences, SubscriptionState } from '#lib/push/payload.ts';
 
 /** The person and the session a request came from. */
 export type Caller = { userId: string; sessionId: string };
 
+/** One or more host name labels: what must stand in front of a suffix entry. */
+const LABELS = /^[a-z0-9-]+(\.[a-z0-9-]+)*$/;
+
 export function isPushServiceHost(host: string): boolean {
 	return PUSH_SERVICE_HOSTS.some((entry) =>
-		entry.startsWith('.') ? host.endsWith(entry) : host === entry
+		entry.startsWith('.')
+			? host.endsWith(entry) && LABELS.test(host.slice(0, -entry.length))
+			: host === entry
 	);
+}
+
+/**
+ * The one spelling of an endpoint that is stored and looked up: the address as a URL parser
+ * writes it back (lower-case scheme and host, no default port, no stray white space). Without
+ * it, two spellings of one address would be two subscriptions, and "this one is another
+ * person's" could be sidestepped. Something that is not an address is returned as it is (and
+ * matches no row).
+ */
+function canonical(endpoint: string): string {
+	try {
+		return new URL(endpoint).href;
+	} catch {
+		return endpoint;
+	}
+}
+
+/** True for the bytes of a point on the P-256 curve, which is what a browser's key is. */
+function isCurvePoint(key: Buffer): boolean {
+	try {
+		const ours = createECDH('prime256v1');
+		ours.generateKeys();
+		ours.computeSecret(key);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -75,7 +100,9 @@ function decode(value: unknown): Buffer | null {
  * Checks what a browser sent as its subscription (the JSON of a `PushSubscription`):
  * - `endpoint` is an `https:` address of at most 2048 characters, without credentials or a port,
  *   on one of `PUSH_SERVICE_HOSTS` (`unknown_host` otherwise, naming the host);
- * - `keys.p256dh` is a 65-byte P-256 public key and `keys.auth` a 16-byte secret, in base64url.
+ * - `keys.p256dh` is a P-256 public key (65 bytes, a point on the curve: a key that is not one
+ *   would make every send fail) and `keys.auth` a 16-byte secret, both in base64url.
+ * The endpoint comes back in its canonical spelling.
  */
 export function parseSubscription(
 	input: unknown
@@ -106,13 +133,13 @@ export function parseSubscription(
 
 	const keys = isRecord(input.keys) ? input.keys : {};
 	const p256dh = decode(keys.p256dh);
-	if (!p256dh || p256dh.length !== P256DH_BYTES || p256dh[0] !== 0x04) {
+	if (!p256dh || p256dh.length !== P256DH_BYTES || p256dh[0] !== 0x04 || !isCurvePoint(p256dh)) {
 		return invalid('its public key is not a P-256 key');
 	}
 	const auth = decode(keys.auth);
 	if (!auth || auth.length !== AUTH_BYTES) return invalid('its auth secret is not 16 bytes');
 
-	return ok({ endpoint, p256dh: keys.p256dh as string, auth: keys.auth as string });
+	return ok({ endpoint: url.href, p256dh: keys.p256dh as string, auth: keys.auth as string });
 }
 
 function stateOf(row: PushSubscription): SubscriptionState {
@@ -148,12 +175,13 @@ export function saveSubscription(
 	options: { preferences?: Partial<PushPreferences>; resendFor?: string | null },
 	now: number
 ): Result<SubscriptionState, 'taken' | 'not_subscribed'> {
+	const endpoint = canonical(subscription.endpoint);
 	return db.transaction(
 		(tx) => {
 			const existing = tx
 				.select()
 				.from(pushSubscriptions)
-				.where(eq(pushSubscriptions.endpoint, subscription.endpoint))
+				.where(eq(pushSubscriptions.endpoint, endpoint))
 				.get();
 			if (existing && existing.userId !== caller.userId) {
 				return err('taken', 'This browser is subscribed for another person');
@@ -166,7 +194,7 @@ export function saveSubscription(
 				.where(
 					and(
 						eq(pushSubscriptions.sessionId, caller.sessionId),
-						ne(pushSubscriptions.endpoint, subscription.endpoint)
+						ne(pushSubscriptions.endpoint, endpoint)
 					)
 				)
 				.run();
@@ -189,6 +217,7 @@ export function saveSubscription(
 							userId: caller.userId,
 							sessionId: caller.sessionId,
 							...subscription,
+							endpoint,
 							notifyNewSlots: options.preferences?.notifyNewSlots ?? true,
 							notifyActivity: options.preferences?.notifyActivity ?? true,
 							createdAt: now
@@ -201,17 +230,21 @@ export function saveSubscription(
 	);
 }
 
+/** This endpoint, in whatever spelling, when it is `userId`'s own. */
+function ownRow(userId: string, endpoint: string) {
+	return and(
+		eq(pushSubscriptions.endpoint, canonical(endpoint)),
+		eq(pushSubscriptions.userId, userId)
+	);
+}
+
 /** The caller's own row for `endpoint`. Nobody else's is ever returned. */
 export function findOwnSubscription(
 	db: Db,
 	userId: string,
 	endpoint: string
 ): PushSubscription | null {
-	const row = db
-		.select()
-		.from(pushSubscriptions)
-		.where(and(eq(pushSubscriptions.endpoint, endpoint), eq(pushSubscriptions.userId, userId)))
-		.get();
+	const row = db.select().from(pushSubscriptions).where(ownRow(userId, endpoint)).get();
 	return row ?? null;
 }
 
@@ -238,9 +271,6 @@ export function setPreferences(
 
 /** Deletes the caller's own subscription. True if there was one; another person's stays. */
 export function removeSubscription(db: Db, userId: string, endpoint: string): boolean {
-	const result = db
-		.delete(pushSubscriptions)
-		.where(and(eq(pushSubscriptions.endpoint, endpoint), eq(pushSubscriptions.userId, userId)))
-		.run();
+	const result = db.delete(pushSubscriptions).where(ownRow(userId, endpoint)).run();
 	return result.changes === 1;
 }

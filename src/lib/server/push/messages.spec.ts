@@ -38,6 +38,18 @@ describe('whenText', () => {
 		);
 	});
 
+	it('says UTC when the reader has no zone, instead of passing UTC off as their own time', () => {
+		expect(whenText(slot.startsAt, slot.endsAt, null, NOW)).toBe('16:00–17:00 UTC');
+		const sunday = Date.UTC(2026, 10, 29, 16, 0);
+		expect(whenText(sunday, sunday + HOUR_MS, null, NOW)).toBe('Sunday 16:00–17:00 UTC');
+		expect(postedMessage(slot, null, NOW).title).toBe('Ana is free 16:00–17:00 UTC');
+		expect(releasedMessage({ ...slot, releaserName: 'Bob' }, null, NOW).body).toBe(
+			'Your slot 16:00–17:00 UTC is open again.'
+		);
+		// Someone whose zone really is UTC is told the time like anyone else.
+		expect(whenText(slot.startsAt, slot.endsAt, 'UTC', NOW)).toBe('16:00–17:00');
+	});
+
 	it('is today for a slot under way, also one that began before midnight', () => {
 		const began = Date.UTC(2026, 10, 27, 10, 30);
 		const ends = Date.UTC(2026, 10, 27, 12, 30);
