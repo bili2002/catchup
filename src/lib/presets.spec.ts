@@ -114,35 +114,64 @@ describe('the "tonight" preset', () => {
 });
 
 describe('presetWindow', () => {
-	it('reads back every preset on offer', () => {
+	it('reads back every preset on offer, in each zone', () => {
 		const now = sofia(17, 40, 12);
-		for (const preset of presets(now, SOFIA)) {
-			expect(presetWindow(preset.value, now)).toEqual({
-				id: preset.id,
-				startsAt: preset.startsAt,
-				endsAt: preset.endsAt
-			});
+		for (const tz of [SOFIA, NEW_YORK]) {
+			const offered = presets(now, tz);
+			expect(offered).toHaveLength(3);
+			for (const preset of offered) {
+				expect(presetWindow(preset.value, now, tz)).toEqual({
+					id: preset.id,
+					startsAt: preset.startsAt,
+					endsAt: preset.endsAt
+				});
+			}
 		}
 	});
 
 	it('works out "now" at the tap, but keeps the hour a "tonight" button named', () => {
 		const shown = presets(sofia(17, 55), SOFIA);
 		const tapped = sofia(18, 2, 30);
-		expect(presetWindow(shown[0].value, tapped)).toMatchObject({
+		expect(presetWindow(shown[0].value, tapped, SOFIA)).toMatchObject({
 			startsAt: sofia(18, 2),
 			endsAt: sofia(18, 32)
 		});
-		expect(presetWindow(shown[2].value, tapped)).toMatchObject({
+		expect(presetWindow(shown[2].value, tapped, SOFIA)).toMatchObject({
 			id: 'tonight',
 			startsAt: sofia(18, 0),
 			endsAt: sofia(19, 0)
 		});
+		// Also once that hour is over: saying so is the slot rules' job.
+		expect(presetWindow(shown[2].value, sofia(23, 30), SOFIA)).toMatchObject({ id: 'tonight' });
+	});
+
+	it('takes as "tonight" only a full hour from 18:00 to 21:00 of today in the zone', () => {
+		const now = sofia(17, 40);
+		const tonight = (startsAt: number, tz = SOFIA) => presetWindow(`tonight-${startsAt}`, now, tz);
+		for (const hour of [18, 19, 20, 21]) {
+			expect(tonight(sofia(hour, 0))).toEqual({
+				id: 'tonight',
+				startsAt: sofia(hour, 0),
+				endsAt: sofia(hour + 1, 0)
+			});
+		}
+		expect(tonight(sofia(17, 0))).toBeNull();
+		expect(tonight(sofia(22, 0))).toBeNull();
+		expect(tonight(sofia(18, 30))).toBeNull();
+		expect(tonight(sofia(18, 0) + 1)).toBeNull();
+		expect(tonight(sofia(18, 0, 23))).toBeNull();
+		// Tomorrow's and yesterday's evenings are not tonight.
+		expect(tonight(sofia(18, 0) + 24 * HOUR)).toBeNull();
+		expect(tonight(sofia(18, 0) - 24 * HOUR)).toBeNull();
+		// 18:00 in Sofia is 11:00 in New York, and 21:30 in Kolkata.
+		expect(tonight(sofia(18, 0), NEW_YORK)).toBeNull();
+		expect(tonight(sofia(18, 0), KOLKATA)).toBeNull();
 	});
 
 	it.each(['', 'now', 'now-45', 'tonight', 'tonight-', 'tonight-abc', 'tonight--5', 'tonight-1e3'])(
 		'refuses %j',
 		(value) => {
-			expect(presetWindow(value, LATE)).toBeNull();
+			expect(presetWindow(value, LATE, SOFIA)).toBeNull();
 		}
 	);
 });

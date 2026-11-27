@@ -1,73 +1,24 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { getDb } from '#lib/server/db/index.ts';
-import type { User } from '#lib/server/db/schema.ts';
 import { notifySlotPosted } from '#lib/server/notify.ts';
-import {
-	createSlot,
-	SLOT_NOTE_MAX_LENGTH,
-	type CreateSlotError,
-	type CreateSlotErrorCode
-} from '#lib/server/slots/index.ts';
+import { SLOT_NOTE_MAX_LENGTH } from '#lib/server/slots/index.ts';
 import { updateProfile } from '#lib/server/users/index.ts';
-import { customWindow, presetWindow, type SlotWindow } from '#lib/presets.ts';
-import { formatTime, formatTimeRange } from '#lib/time.ts';
+import { customWindow, presetWindow } from '#lib/presets.ts';
+import {
+	CONTACT_FIELD_FOR,
+	FIELD_FOR,
+	hasContact,
+	postSlot,
+	refusalText,
+	type ContactField,
+	type CustomField
+} from './post.ts';
 import type { Actions, PageServerLoad } from './$types';
 
-/** The parts of the custom row a refusal can be about. */
-type CustomField = 'when' | 'length' | 'note';
-type ContactField = 'phone' | 'reachNote' | 'form';
-
-/** Which part of the custom row each `createSlot` refusal is shown beside. */
-const FIELD_FOR: Record<CreateSlotErrorCode, CustomField> = {
-	invalid_time: 'when',
-	already_ended: 'when',
-	too_little_left: 'when',
-	too_far_ahead: 'when',
-	overlap: 'when',
-	end_before_start: 'length',
-	too_short: 'length',
-	too_long: 'length',
-	note_too_long: 'note'
-};
-
-/** A friend who claims a slot needs one way to reach its owner. */
-function hasContact(user: User): boolean {
-	return Boolean(user.phone || user.reachNote);
-}
+// The rules of posting (who may, what a repeat is, when friends are told) are in ./post.ts.
 
 function text(value: FormDataEntryValue | null): string {
 	return typeof value === 'string' ? value : '';
-}
-
-/** A refusal in words. Only `overlap` needs help: its message cannot name a clock time itself. */
-function refusal(error: CreateSlotError, tz: string): string {
-	if (error.code !== 'overlap') return error.message;
-	const { startsAt, endsAt } = error.clash;
-	return `You already have a slot from ${formatTime(startsAt, tz)} to ${formatTime(endsAt, tz)}`;
-}
-
-/**
- * Posts the slot and sends its owner to its page; comes back only when the rules refused it.
- *
- * Asking again for exactly a slot that is already there (a second tap before the first answer
- * arrived) is not a refusal: it leads to that slot, and friends are not told twice.
- */
-function post(ownerId: string, window: SlotWindow, note: string | null): CreateSlotError {
-	const { startsAt, endsAt } = window;
-	const created = createSlot(getDb(), ownerId, { startsAt, endsAt, note }, Date.now());
-	if (created.ok) {
-		notifySlotPosted(created.value.id);
-		redirect(303, `/slots/${created.value.id}?posted=1`);
-	}
-	const { error } = created;
-	if (
-		error.code === 'overlap' &&
-		error.clash.startsAt === startsAt &&
-		error.clash.endsAt === endsAt
-	) {
-		redirect(303, `/slots/${error.clash.id}?posted=1`);
-	}
-	return error;
 }
 
 /**
@@ -109,12 +60,7 @@ export const actions: Actions = {
 			...(phone && { phone }),
 			...(reachNote && { reachNote })
 		});
-		if (!saved.ok) {
-			const { code, message } = saved.error;
-			const field =
-				code === 'reach_note_too_long' ? 'reachNote' : code === 'user_not_found' ? 'form' : 'phone';
-			return refused(field, message);
-		}
+		if (!saved.ok) return refused(CONTACT_FIELD_FOR[saved.error.code], saved.error.message);
 		// The load that follows a plain form post reads `locals.user`: give it the row as it is now,
 		// so the answer to this post is already the posting screen.
 		locals.user = saved.value;
@@ -125,20 +71,22 @@ export const actions: Actions = {
 	preset: async ({ locals, request }) => {
 		const me = locals.user;
 		if (!me) redirect(303, '/welcome');
-		if (!hasContact(me)) return fail(400, { needsContact: true });
+		const now = Date.now();
 
-		const window = presetWindow(text((await request.formData()).get('preset')), Date.now());
+		const window = presetWindow(text((await request.formData()).get('preset')), now, locals.tz);
 		if (!window) {
-			return fail(400, { preset: { id: null, message: 'Pick one of the times on offer' } });
+			return fail(400, {
+				preset: { id: null, message: 'Pick one of the times on offer', clashId: null }
+			});
 		}
-		const error = post(me.id, window, null);
-		// The page that comes back may no longer show the time that was tapped, so name it.
-		const range = formatTimeRange(window.startsAt, window.endsAt, locals.tz);
+		const outcome = postSlot(getDb(), me, window, now, notifySlotPosted);
+		if (outcome.kind === 'posted') redirect(303, `/slots/${outcome.slotId}?posted=1`);
+		if (outcome.kind === 'needs-contact') return fail(400, { needsContact: true });
+		const { error } = outcome;
 		return fail(400, {
 			preset: {
 				id: window.id,
-				message:
-					error.code === 'overlap' ? refusal(error, locals.tz) : `${error.message} (${range})`,
+				message: refusalText(error, locals.tz, window),
 				clashId: error.code === 'overlap' ? error.clash.id : null
 			}
 		});
@@ -152,7 +100,6 @@ export const actions: Actions = {
 	custom: async ({ locals, request }) => {
 		const me = locals.user;
 		if (!me) redirect(303, '/welcome');
-		if (!hasContact(me)) return fail(400, { needsContact: true });
 
 		const form = await request.formData();
 		const values = {
@@ -168,10 +115,19 @@ export const actions: Actions = {
 
 		const window = customWindow(values, locals.tz);
 		if (!window) return refused('when', 'Pick a day, a start time and a length from the lists');
-		const error = post(me.id, window, values.note);
+		const outcome = postSlot(
+			getDb(),
+			me,
+			{ ...window, note: values.note },
+			Date.now(),
+			notifySlotPosted
+		);
+		if (outcome.kind === 'posted') redirect(303, `/slots/${outcome.slotId}?posted=1`);
+		if (outcome.kind === 'needs-contact') return fail(400, { needsContact: true });
+		const { error } = outcome;
 		return refused(
 			FIELD_FOR[error.code],
-			refusal(error, locals.tz),
+			refusalText(error, locals.tz),
 			error.code === 'overlap' ? error.clash.id : null
 		);
 	}

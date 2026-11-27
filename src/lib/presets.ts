@@ -9,7 +9,7 @@ const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MINUTES = 24 * 60;
 
 /** The custom row offers start times this many minutes apart. */
-export const STEP_MINUTES = 15;
+const STEP_MINUTES = 15;
 /** Today, tomorrow and the five days after. */
 const DAYS_OFFERED = 7;
 /** "Tonight" starts on a full hour from 18:00 to 21:00. */
@@ -39,11 +39,7 @@ export type Preset = SlotWindow & {
 	id: PresetId;
 	/** What its button posts; `presetWindow` reads it back. */
 	value: string;
-	/** "Now · 30 min" or "Tonight ·" */
-	name: string;
-	/** "(17:40–18:10)" or "18:00–19:00", in the viewer's zone. */
-	time: string;
-	/** The two together: "Now · 30 min (17:40–18:10)", "Tonight · 18:00–19:00". */
+	/** The button's text, with the clock range in the viewer's zone: "Now · 30 min (17:40–18:10)". */
 	label: string;
 };
 
@@ -73,24 +69,30 @@ export function tonightWindow(now: number, tz: string): SlotWindow | null {
 	return { startsAt, endsAt: startsAt + HOUR_MS };
 }
 
+/** True for the start of a full hour from 18:00 to 21:00 of today in the zone. */
+function isTonightStart(startsAt: number, now: number, tz: string): boolean {
+	const today = datePartsInZone(now, tz);
+	for (let hour = TONIGHT_FIRST_HOUR; hour <= TONIGHT_LAST_HOUR; hour++) {
+		if (zonedTimeToUtc({ ...today, hour, minute: 0 }, tz) === startsAt) return true;
+	}
+	return false;
+}
+
 /** The presets to offer at `now`, labelled with their clock ranges in the zone. */
 export function presets(now: number, tz: string): Preset[] {
 	const offered: Preset[] = NOW_PRESETS.map(({ id, minutes, name }) => {
 		const window = nowWindow(minutes, now);
-		const time = `(${formatTimeRange(window.startsAt, window.endsAt, tz)})`;
-		return { ...window, id, value: id, name, time, label: `${name} ${time}` };
+		const range = formatTimeRange(window.startsAt, window.endsAt, tz);
+		return { ...window, id, value: id, label: `${name} (${range})` };
 	});
 	const tonight = tonightWindow(now, tz);
 	if (tonight) {
-		const time = formatTimeRange(tonight.startsAt, tonight.endsAt, tz);
 		offered.push({
 			...tonight,
 			id: 'tonight',
 			// The hour itself, so a tap posts the hour the button showed even if the page is old.
 			value: `tonight-${tonight.startsAt}`,
-			name: 'Tonight ·',
-			time,
-			label: `Tonight · ${time}`
+			label: `Tonight · ${formatTimeRange(tonight.startsAt, tonight.endsAt, tz)}`
 		});
 	}
 	return offered;
@@ -98,15 +100,21 @@ export function presets(now: number, tz: string): Preset[] {
 
 /**
  * The window a tapped preset stands for, from the `value` its button posted. A "now" preset is
- * worked out from `now`, the moment of the tap; "tonight" is the hour its button named. `null`
- * for anything else.
+ * worked out from `now`, the moment of the tap. "Tonight" is the hour its button named, which
+ * may have begun or passed since the page was made but must be one a button could have named:
+ * a full hour from 18:00 to 21:00 of today in the zone. `null` for anything else.
  */
-export function presetWindow(value: string, now: number): (SlotWindow & { id: PresetId }) | null {
+export function presetWindow(
+	value: string,
+	now: number,
+	tz: string
+): (SlotWindow & { id: PresetId }) | null {
 	const nowPreset = NOW_PRESETS.find((preset) => preset.id === value);
 	if (nowPreset) return { id: nowPreset.id, ...nowWindow(nowPreset.minutes, now) };
 	const tonight = TONIGHT_VALUE.exec(value);
 	if (!tonight) return null;
 	const startsAt = Number(tonight[1]);
+	if (!isTonightStart(startsAt, now, tz)) return null;
 	return { id: 'tonight', startsAt, endsAt: startsAt + HOUR_MS };
 }
 

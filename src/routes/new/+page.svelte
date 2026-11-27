@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { enhance } from '$app/forms';
+	import { onMount, tick } from 'svelte';
+	import { browser } from '$app/env';
+	import { enhance, type SubmitFunction } from '$app/forms';
 	import { resolve } from '$app/paths';
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 	import {
@@ -15,28 +16,59 @@
 
 	let { data, form }: PageProps = $props();
 
-	/** How often the clock times on the screen are worked out again. */
-	const TICK_MS = 20_000;
+	const MINUTE_MS = 60 * 1000;
 
 	// The moment the screen's times are worked out from: the server's as the page arrives, then
-	// kept moving here, so "Now · 30 min" names the minute it is tapped in. It follows the server's
-	// clock (this device's, corrected by how far the two were apart), because the server's clock
-	// is the one that decides what "now" is when a preset is posted.
+	// moved on here each time a minute begins, so "Now · 30 min" names the minute it is tapped in.
+	// It follows the server's clock (this device's, corrected by how far the two were apart when
+	// the page started), because the server's clock decides what "now" is when a preset is posted.
 	let ticked = $state<number | null>(null);
 	let scripted = $state(false);
 	onMount(() => {
 		scripted = true;
 		const serverAhead = data.now - Date.now();
-		const tick = () => (ticked = Date.now() + serverAhead);
-		const timer = setInterval(tick, TICK_MS);
-		// A phone that comes back to the page after a while must not show the old times.
-		document.addEventListener('visibilitychange', tick);
+		let timer: ReturnType<typeof setTimeout>;
+		const untilNextMinute = () => MINUTE_MS - ((Date.now() + serverAhead) % MINUTE_MS);
+		const advance = () => {
+			ticked = Date.now() + serverAhead;
+			clearTimeout(timer);
+			timer = setTimeout(advance, untilNextMinute());
+		};
+		timer = setTimeout(advance, untilNextMinute());
+		// Timers sleep while a phone has the page in the background: catch up when it is back.
+		document.addEventListener('visibilitychange', advance);
 		return () => {
-			clearInterval(timer);
-			document.removeEventListener('visibilitychange', tick);
+			clearTimeout(timer);
+			document.removeEventListener('visibilitychange', advance);
 		};
 	});
 	const now = $derived(ticked ?? data.now);
+
+	type FieldName = 'day' | 'start' | 'length' | 'note' | 'phone' | 'reachNote';
+	type FormName = 'contact' | 'preset' | 'custom';
+
+	/**
+	 * What is in the page's fields before its scripts take over. The page arrives working, so a
+	 * person may have picked a day or typed a note by then, and starting the scripts must not put
+	 * the fields back. (Empty on the server, and when the page was reached from another screen.)
+	 */
+	function enteredEarly(): Partial<Record<FieldName, string>> {
+		if (!browser) return {};
+		const early: Record<string, string> = {};
+		for (const name of ['contact', 'custom']) {
+			const fields = document.querySelector<HTMLFormElement>(`form[action="?/${name}"]`);
+			for (const [field, value] of fields ? new FormData(fields) : []) {
+				if (typeof value === 'string') early[field] = value;
+			}
+		}
+		return early;
+	}
+
+	// What the person entered on this screen. A field shows this first, then what a refused post
+	// sent back (the only source before scripts run), then its default.
+	let entered = $state(enteredEarly());
+	const enter = (field: FieldName) => (event: { currentTarget: { value: string } }) =>
+		(entered[field] = event.currentTarget.value);
 
 	// The server refuses a post from someone it cannot give friends a way to reach, also when this
 	// page was loaded while they still had one.
@@ -48,31 +80,61 @@
 
 	const days = $derived(dayOptions(now, data.tz));
 	const custom = $derived(form?.custom);
-	// What the person chose on this screen; until then, what a refused post sent back.
-	let picked = $state<{ day?: string; start?: string }>({});
 	const day = $derived.by(() => {
-		const wanted = picked.day ?? custom?.values.day;
+		const wanted = entered.day ?? custom?.values.day;
 		return days.find((option) => option.value === wanted) ?? days[0];
 	});
 	// Past times today are left out once scripts run. Before that the list cannot follow the day
 	// field, so it holds the whole day and the server refuses a time that has passed.
 	const starts = $derived(startOptions(scripted ? day.firstStart : 0));
 	const start = $derived.by(() => {
-		const wanted = picked.start ?? custom?.values.start ?? '';
+		const wanted = entered.start ?? custom?.values.start ?? '';
 		return starts.includes(wanted) ? wanted : nextStart(now, data.tz);
 	});
 
 	// With scripts running: a second tap while a post is on its way does nothing, and a post that
 	// never reached the server (no signal) leaves the screen as it is and says so in that form.
-	type FormName = 'contact' | 'preset' | 'custom';
 	let posting = $state(false);
-	let undelivered = $state<{ form: FormName; message: string } | null>(null);
-	const inPlace = (form: FormName, unchanged: string) =>
-		enhanceInPlace({
-			onfailure: (message) => (undelivered = { form, message }),
-			onsending: (sending) => (posting = sending),
+	let undelivered = $state<{ which: FormName; message: string } | null>(null);
+	const forms: Partial<Record<FormName, HTMLFormElement>> = {};
+	let tapped: HTMLElement | null = null;
+	let refused = false;
+
+	const inPlace = (which: FormName, unchanged: string): SubmitFunction => {
+		const submit = enhanceInPlace({
+			onfailure: (message) => (undelivered = { which, message }),
+			onsending: (sending) => {
+				posting = sending;
+				// Once the page shows the answer and the buttons work again.
+				if (!sending) void tick().then(() => restoreFocus(which));
+			},
+			ondone: (result) => (refused = result.type === 'failure'),
 			unchanged
 		});
+		return (input) => {
+			tapped = input.submitter;
+			refused = false;
+			return submit(input);
+		};
+	};
+
+	/**
+	 * After a post that did not go through. A refusal moves focus to the first field it is about,
+	 * where its reason is read out. Otherwise focus goes back to the button that was tapped if the
+	 * browser dropped it (some do when a focused button is switched off while its post is under way).
+	 */
+	function restoreFocus(which: FormName): void {
+		const atFault = refused
+			? forms[which]?.querySelector<HTMLElement>('[aria-invalid="true"]')
+			: null;
+		if (atFault) atFault.focus();
+		else if (document.activeElement === document.body && tapped?.isConnected) tapped.focus();
+	}
+
+	/** The ids of the messages that describe a field, for `aria-describedby`. */
+	function describedBy(...ids: (string | false | null | undefined)[]): string | undefined {
+		return ids.filter(Boolean).join(' ') || undefined;
+	}
 </script>
 
 <svelte:head>
@@ -80,16 +142,17 @@
 </svelte:head>
 
 <!-- Always in the page, so that screen readers announce its text when it changes. -->
-{#snippet undeliveredLine(form: FormName)}
-	{@const message = undelivered?.form === form ? undelivered.message : ''}
+{#snippet undeliveredLine(which: FormName)}
+	{@const message = undelivered?.which === which ? undelivered.message : ''}
 	<p class="error-text status" class:idle={!message} role="status">{message}</p>
 {/snippet}
 
 <!--
-	Why a slot was not posted. When one of the person's own slots is in the way, there is a link to
-	it: cancelling that one is how its time is changed.
+	Why something was not saved or posted, read out when it appears. `id` is what the fields it is
+	about point at. When one of the person's own slots is in the way (`clashId`), there is a link
+	to it: cancelling that one is how its time is changed.
 -->
-{#snippet refusal(message: string, clashId?: string | null, id?: string)}
+{#snippet refusal(id: string, message: string, clashId?: string | null)}
 	<div class="refusal" role="alert">
 		<p class="error-text" {id}>{message}</p>
 		{#if clashId}
@@ -105,6 +168,7 @@
 	</p>
 
 	{#if asksContact}
+		{@const errors = contact?.errors ?? {}}
 		<h1 class="page-title">How can a friend reach you?</h1>
 		<p>
 			When a friend takes your slot, they call or message you. Add a phone number, a short note, or
@@ -114,6 +178,7 @@
 			class="card stack"
 			method="POST"
 			action="?/contact"
+			bind:this={forms.contact}
 			use:enhance={inPlace('contact', 'nothing was saved')}
 		>
 			<div class="field">
@@ -124,12 +189,16 @@
 					type="tel"
 					autocomplete="tel"
 					placeholder="+15550100"
-					value={contact?.values.phone ?? ''}
-					aria-invalid={contact?.errors.phone ? 'true' : undefined}
-					aria-describedby={contact?.errors.phone ? 'phone-error' : undefined}
+					value={entered.phone ?? contact?.values.phone ?? ''}
+					oninput={enter('phone')}
+					aria-invalid={errors.phone || errors.form ? 'true' : undefined}
+					aria-describedby={describedBy(
+						errors.phone && 'phone-error',
+						errors.form && 'contact-error'
+					)}
 				/>
-				{#if contact?.errors.phone}
-					<p class="error-text" id="phone-error">{contact.errors.phone}</p>
+				{#if errors.phone}
+					{@render refusal('phone-error', errors.phone)}
 				{/if}
 			</div>
 
@@ -140,18 +209,22 @@
 					name="reachNote"
 					autocomplete="off"
 					placeholder="WhatsApp is best"
-					value={contact?.values.reachNote ?? ''}
-					aria-invalid={contact?.errors.reachNote ? 'true' : undefined}
-					aria-describedby={contact?.errors.reachNote ? 'reachNote-error' : undefined}
+					value={entered.reachNote ?? contact?.values.reachNote ?? ''}
+					oninput={enter('reachNote')}
+					aria-invalid={errors.reachNote || errors.form ? 'true' : undefined}
+					aria-describedby={describedBy(
+						errors.reachNote && 'reachNote-error',
+						errors.form && 'contact-error'
+					)}
 				/>
-				{#if contact?.errors.reachNote}
-					<p class="error-text" id="reachNote-error">{contact.errors.reachNote}</p>
+				{#if errors.reachNote}
+					{@render refusal('reachNote-error', errors.reachNote)}
 				{/if}
 			</div>
 
 			<p class="muted hint">Only the friend who claims your slot sees this.</p>
-			{#if contact?.errors.form}
-				<p class="error-text">{contact.errors.form}</p>
+			{#if errors.form}
+				{@render refusal('contact-error', errors.form)}
 			{/if}
 			<button class="btn btn-primary btn-block" type="submit" disabled={posting}>
 				Save and continue
@@ -159,6 +232,7 @@
 			{@render undeliveredLine('contact')}
 		</form>
 	{:else}
+		{@const errors = custom?.errors ?? {}}
 		<h1 class="page-title">I'm free</h1>
 		<p class="muted">One tap, and your friends see you're around for a call.</p>
 
@@ -166,6 +240,7 @@
 			class="presets"
 			method="POST"
 			action="?/preset"
+			bind:this={forms.preset}
 			use:enhance={inPlace('preset', 'nothing was posted')}
 		>
 			{#each offered as preset (preset.id)}
@@ -176,16 +251,15 @@
 					value={preset.value}
 					disabled={posting}
 				>
-					<span>{preset.name}</span>
-					<span>{preset.time}</span>
+					{preset.label}
 				</button>
 				{#if presetError?.id === preset.id}
-					{@render refusal(presetError.message, presetError.clashId)}
+					{@render refusal('preset-error', presetError.message, presetError.clashId)}
 				{/if}
 			{/each}
 			<!-- A refusal about a preset that is no longer on offer (tonight's, late in the evening). -->
 			{#if presetError && !offered.some((preset) => preset.id === presetError.id)}
-				{@render refusal(presetError.message)}
+				{@render refusal('preset-error', presetError.message, presetError.clashId)}
 			{/if}
 			{@render undeliveredLine('preset')}
 		</form>
@@ -194,6 +268,7 @@
 			class="card stack"
 			method="POST"
 			action="?/custom"
+			bind:this={forms.custom}
 			use:enhance={inPlace('custom', 'nothing was posted')}
 		>
 			<h2>Or pick a time</h2>
@@ -205,7 +280,9 @@
 						id="day"
 						name="day"
 						value={day.value}
-						onchange={(event) => (picked.day = event.currentTarget.value)}
+						onchange={enter('day')}
+						aria-invalid={errors.when ? 'true' : undefined}
+						aria-describedby={describedBy(errors.when && 'when-error')}
 					>
 						{#each days as option (option.value)}
 							<option value={option.value}>{option.label}</option>
@@ -219,9 +296,9 @@
 						id="start"
 						name="start"
 						value={start}
-						onchange={(event) => (picked.start = event.currentTarget.value)}
-						aria-invalid={custom?.errors.when ? 'true' : undefined}
-						aria-describedby={custom?.errors.when ? 'when-error' : undefined}
+						onchange={enter('start')}
+						aria-invalid={errors.when ? 'true' : undefined}
+						aria-describedby={describedBy(errors.when && 'when-error')}
 					>
 						{#each starts as option (option)}
 							<option value={option}>{option}</option>
@@ -234,9 +311,10 @@
 					<select
 						id="length"
 						name="length"
-						value={custom?.values.length ?? String(DEFAULT_LENGTH_MINUTES)}
-						aria-invalid={custom?.errors.length ? 'true' : undefined}
-						aria-describedby={custom?.errors.length ? 'length-error' : undefined}
+						value={entered.length ?? custom?.values.length ?? String(DEFAULT_LENGTH_MINUTES)}
+						onchange={enter('length')}
+						aria-invalid={errors.length ? 'true' : undefined}
+						aria-describedby={describedBy(errors.length && 'length-error')}
 					>
 						{#each LENGTHS as length (length.minutes)}
 							<option value={String(length.minutes)}>{length.label}</option>
@@ -244,11 +322,11 @@
 					</select>
 				</div>
 
-				{#if custom?.errors.when}
-					{@render refusal(custom.errors.when, custom.clashId, 'when-error')}
+				{#if errors.when}
+					{@render refusal('when-error', errors.when, custom?.clashId)}
 				{/if}
-				{#if custom?.errors.length}
-					<p class="error-text" id="length-error">{custom.errors.length}</p>
+				{#if errors.length}
+					{@render refusal('length-error', errors.length)}
 				{/if}
 			</div>
 
@@ -261,12 +339,13 @@
 					autocomplete="off"
 					enterkeyhint="send"
 					placeholder="walking the dog, happy to chat"
-					value={custom?.values.note ?? ''}
-					aria-invalid={custom?.errors.note ? 'true' : undefined}
-					aria-describedby={custom?.errors.note ? 'note-error note-hint' : 'note-hint'}
+					value={entered.note ?? custom?.values.note ?? ''}
+					oninput={enter('note')}
+					aria-invalid={errors.note ? 'true' : undefined}
+					aria-describedby={describedBy(errors.note && 'note-error', 'note-hint')}
 				/>
-				{#if custom?.errors.note}
-					<p class="error-text" id="note-error">{custom.errors.note}</p>
+				{#if errors.note}
+					{@render refusal('note-error', errors.note)}
 				{/if}
 				<p class="muted hint" id="note-hint">
 					Up to {data.noteMaxLength} characters. Your friends see it with the time.
@@ -305,11 +384,9 @@
 
 	/* The main thing on the screen: big enough to hit without aiming. */
 	.preset {
-		flex-wrap: wrap;
-		column-gap: var(--space-2);
-		row-gap: 0;
 		min-height: 3.5rem;
 		font-size: var(--text-lg);
+		text-align: center;
 	}
 
 	/* The day on a line of its own; start and length side by side below it. */
@@ -320,8 +397,7 @@
 	}
 
 	.when .day,
-	.when .refusal,
-	.when > .error-text {
+	.when .refusal {
 		grid-column: 1 / -1;
 	}
 
