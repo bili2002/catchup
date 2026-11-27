@@ -10,7 +10,7 @@ first for where we are, then `DECISIONS.md` for "why", then `IDEAS.md` for "what
 
 ## Key facts
 
-- **Stack:** SvelteKit 3 (Svelte 5 runes, TypeScript) + `adapter-node`; SQLite via
+- **Stack:** SvelteKit 3 (3.4.1 installed; Svelte 5 runes, TypeScript) + `adapter-node`; SQLite via
   `better-sqlite3` + Drizzle ORM; `web-push` for notifications. One Node process serves UI, API
   and push. Runs as one Docker container on the owner's home server (`serverche`), public through
   Tailscale Funnel.
@@ -22,7 +22,8 @@ first for where we are, then `DECISIONS.md` for "why", then `IDEAS.md` for "what
   truly needs a new dependency, say so in the PR body; otherwise don't touch `package.json`.
 - **Friends are per-person connections**, not one shared group. A slot is visible only to its
   owner's friends. Every query that returns slots or people must filter by friendship; a test must
-  prove a non-friend can't see or claim.
+  prove a non-friend can't see or claim. The one deliberate exception is `sharePreview` in
+  `src/lib/server/slots/share.ts` (name and note for a holder of the owner's invite link).
 - **No accounts.** People join through an invite link and pick a name; a server-set HttpOnly
   cookie holds the session. Only token hashes are stored.
 - **Times are stored as UTC epoch milliseconds** and rendered in the viewer's time zone with
@@ -70,13 +71,62 @@ Checked against the installed packages; trust these over memory.
 - **Cookies:** defaults are HttpOnly, SameSite=Lax, and Secure except in dev and on
   `http://localhost`. Don't pass `secure` yourself.
 - **Service worker:** lives at `src/service-worker/index.ts`, is auto-registered as a module and
-  served in dev. `$service-worker` is removed; use `version` from `$app/env`.
+  served in dev. `$service-worker` is removed; use `version` from `$app/env`. It has its own
+  `tsconfig.json`; `npm run check` type-checks it with a second `tsc`.
+- **Refreshing:** `invalidateAll` is deprecated in favour of `refreshAll`. A failed data refresh
+  makes SvelteKit do a full page reload (onto the browser's offline page when there is no
+  signal), so never refresh on a timer yourself: use `autoRefresh` from `#lib/auto-refresh.ts`.
+- **JSON endpoints:** SvelteKit's cross-site check covers form content types only, not
+  `application/json`. The guard in `src/routes/api/push/request.ts` shows what a JSON route needs
+  (session, exact content type, `Origin` equal to `url.origin`, a size limit).
+- **`event.getClientAddress()` throws** in production if the proxy omits the address header. Key
+  rate limits with `clientAddress(event)` from `#lib/server/client-address.ts`.
 - **Database:** Drizzle `migrate()` works on `:memory:`; with better-sqlite3 `.run().changes` is
-  synchronous. better-sqlite3 13 ships prebuilt binaries (no compiler needed).
+  synchronous. better-sqlite3 13 ships prebuilt binaries, but `npm ci` still tries to compile it
+  unless given `--ignore-scripts` (the Docker image uses that flag; this box works without it
+  only because Python is installed).
 - **Build:** adapter-node bundles everything except `dependencies` (`better-sqlite3`, `web-push`);
   `build/` does not contain `drizzle/`. `web-push` 4 has named ESM exports only.
 - The share and clipboard browser APIs need a secure context, which the plain-http tailnet dev
   address is not.
+
+## Rules learnt in wave 1
+
+Each of these was a review finding at least once.
+
+- **`/join/*`, `/device/*` and `/slots/*` are public to the route guard.** Every load and action
+  there checks `locals.user` itself.
+- **Never return `locals.user` whole from a load** (it carries the phone number and invite
+  token). After an action changes the signed-in person's own row, write the change into
+  `locals.user`, or a form post without scripts renders stale data.
+- **Load data is part of the privacy surface.** The slot page's responses are compared byte for
+  byte across slot states for people who are not the owner's friend. Add a field only on the
+  views it applies to, never unconditionally.
+- **Tokens are capabilities.** Never print or log a URL or path under `/join/` or `/device/`
+  (`handleError` logs the route id). Only manifest codes pass `sessionId` to `createDeviceLink`.
+  Switch a browser's session only through `signInAs`.
+- **Forms work before scripts load.** Named actions, POST then redirect, `<details>` confirms
+  (`ConfirmDetails`), values typed before hydration kept. Scripted posts use `enhanceInPlace` so
+  a tap with no signal keeps the page. Status lines are always rendered and only their text
+  changes; a control is never `disabled` while it has focus.
+- **A positioned element inside a card needs `isolation: isolate`** on the card, or it takes
+  taps above the sticky bottom bar.
+- **Push:** `notify*` return at once and never throw; recipients are chosen through
+  `getSlotForViewer` at send time; endpoint URLs and keys are never logged or returned.
+- **Browser tests**
+  - One server, one database and one in-memory rate limiter are shared by every test: never
+    browser-test a limit; keep dead invite links and wrong sign-in codes to the documented few.
+  - The server has real VAPID keys and a real sender: a test person with a subscription row
+    never has a friend or a slot, and no test taps "Send a test notification" (`e2e/push.ts`).
+  - Time: seed "tomorrow" at fixed hours of tomorrow's UTC date, never `now + N hours`; word days
+    at assertion time; for timers, stop the page clock before the page loads and advance only
+    with `fastForward`; never assert an order between rows with equal start times.
+  - Pin a `userAgent` when behaviour depends on the platform (the Docker browser says Linux).
+  - Absence checks on page source use long distinctive names, not short ones that can occur in
+    a random id or a hashed asset name.
+  - `[id]` in a Playwright path filter is a regex class; filter with `slots/`.
+- **A worker pushes a work-in-progress commit early and often.** A session restart once lost a
+  worker with thirteen uncommitted files.
 
 ## Layout
 
