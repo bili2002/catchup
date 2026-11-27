@@ -34,8 +34,8 @@
 	}
 
 	// A signed-in page on an iPhone or iPad carries a sign-in code in its manifest address, so
-	// that the copy added to the Home Screen can start as the same person. The code goes nowhere
-	// else on the page.
+	// that the copy added to the Home Screen can start as the same person. This link is the only
+	// use of `data.manifestCode`: never show it, log it or put it in an address people see.
 	const manifestHref = $derived(
 		resolve('/manifest.webmanifest') +
 			(data.manifestCode ? `?c=${encodeURIComponent(data.manifestCode)}` : '')
