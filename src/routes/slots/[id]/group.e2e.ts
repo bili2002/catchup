@@ -1,0 +1,722 @@
+import { expect, test, type Page } from '@playwright/test';
+import type { Slot, User } from '#lib/server/db/schema.ts';
+import { claimSlot, joinSlot, leaveSlot, releaseSlot } from '#lib/server/slots/index.ts';
+import { joinersOf } from '#lib/server/slots/seats.ts';
+import { formatTime, formatTimeRange } from '#lib/time.ts';
+import { hydrated } from '../../../../e2e/hydration.ts';
+import { befriend, seedDb, seedSlot, seedUser, signIn } from '../../../../e2e/seed.ts';
+import { dayPhrase } from './slot-page.ts';
+import {
+	openAs,
+	openWithClockStopped,
+	overflowing,
+	postAction,
+	stored,
+	title
+} from './slot-test-helpers.ts';
+
+// A claimed call that its two people open to the friends they both have: opening, closing,
+// joining, leaving, and who starts the call.
+//
+// No person here ever has a push subscription (see `e2e/push.ts`): the server under test sends
+// for real, and these people have friends and slots.
+
+// The times on the page are in the browser's zone: pin it, so the expected text can be worked out.
+test.use({ timezoneId: 'UTC' });
+
+const FEED_LINK = 'See who else is free';
+const OPEN_IT = 'Let mutual friends join';
+const OPENED = 'Open to mutual friends';
+const CLOSE = 'Close it again';
+const NUMBERS = 'On WhatsApp, everyone on the call sees your number.';
+const FULL = 'This one filled up a moment ago';
+
+/**
+ * That hour of tomorrow's date (UTC). Slots are seeded at fixed hours of tomorrow, never some
+ * hours from now, so what the page says of them does not depend on the hour the tests run at.
+ */
+function tomorrowAt(hour: number): number {
+	const today = new Date();
+	return Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1, hour);
+}
+
+/** "tomorrow", worked out when the test asks: a run across midnight then expects "today". */
+function day(slot: Slot): string {
+	return dayPhrase(slot.startsAt, 'UTC', Date.now());
+}
+
+/** "18:00–19:00 tomorrow" */
+function rangeAndDay(slot: Slot): string {
+	return `${formatTimeRange(slot.startsAt, slot.endsAt, 'UTC')} ${day(slot)}`;
+}
+
+/** "between 18:00 and 19:00 tomorrow" */
+function betweenAndDay(slot: Slot): string {
+	return `between ${formatTime(slot.startsAt, 'UTC')} and ${formatTime(slot.endsAt, 'UTC')} ${day(slot)}`;
+}
+
+/** Ana, who posts the slots here, and Bob, her friend who claims them. */
+function anaAndBob(): { ana: User; bob: User } {
+	const ana = seedUser({ displayName: 'Ana', phone: '+15550100' });
+	const bob = seedUser({ displayName: 'Bob', phone: '+15550101' });
+	befriend(ana, bob);
+	return { ana, bob };
+}
+
+/** A friend of both Ana and Bob: someone who may join a call of theirs. */
+function mutualFriend(ana: User, bob: User, displayName: string, phone?: string): User {
+	const friend = seedUser({ displayName, phone });
+	befriend(ana, friend);
+	befriend(bob, friend);
+	return friend;
+}
+
+/** Ana's slot tomorrow from 18:00 to 19:00, held by Bob. */
+function seedCall(ana: User, bob: User, input: Parameters<typeof seedSlot>[1] = {}): Slot {
+	return seedSlot(ana, { startsAt: tomorrowAt(18), claimedBy: bob.id, ...input });
+}
+
+/** The names of the friends who joined, in the order they did. */
+function joined(slot: Slot): string[] {
+	return joinersOf(seedDb(), slot.id).map((joiner) => joiner.name);
+}
+
+function status(page: Page, text: string) {
+	return page.getByRole('status').filter({ hasText: text });
+}
+
+test('the owner opens a call after a confirm, a mutual friend joins, and both see her name and who starts', async ({
+	page,
+	context,
+	browser
+}) => {
+	const { ana, bob } = anaAndBob();
+	const mira = mutualFriend(ana, bob, 'Mira', '+15550102');
+	// Teo is a friend of both too, but not of Mira.
+	const teo = mutualFriend(ana, bob, 'Teo', '+15550103');
+	const slot = seedCall(ana, bob, { note: 'walking the dog' });
+	await signIn(context, ana);
+	await page.goto(`/slots/${slot.id}`);
+	await hydrated(page);
+
+	// Behind a confirm that says who will see it and that Bob is told.
+	await expect(page.getByRole('button', { name: 'Yes, open it' })).toBeHidden();
+	await page.getByText(OPEN_IT, { exact: true }).click();
+	await expect(
+		page.getByText('Friends you and Bob both have will see this and can join. Bob is told.')
+	).toBeVisible();
+	expect(stored(slot).openedAt).toBeNull();
+
+	await page.getByRole('button', { name: 'Yes, open it' }).click();
+
+	// Open, and still the call between the two of them. Nothing is said of nobody having joined.
+	await expect(page.getByText(OPENED, { exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: CLOSE })).toBeVisible();
+	await expect(page.getByText(OPEN_IT, { exact: true })).toHaveCount(0);
+	await expect(title(page)).toHaveText(`Bob will call you ${betweenAndDay(slot)}`);
+	await expect(page).toHaveURL(`/slots/${slot.id}`);
+	expect(await page.getByRole('main').innerText()).not.toMatch(/nobody|no one|yet|\b0\b/i);
+	expect(stored(slot).openedAt).not.toBeNull();
+
+	// Bob sees the same line on his page, and may close it too.
+	const bobPage = await openAs(browser, bob, `/slots/${slot.id}`);
+	await expect(title(bobPage)).toHaveText(`It's yours — call Ana ${betweenAndDay(slot)}`);
+	await expect(bobPage.getByText(OPENED, { exact: true })).toBeVisible();
+	await expect(bobPage.getByRole('button', { name: CLOSE })).toBeVisible();
+
+	// Mira is a friend of both: who is catching up, who will call, and the one caveat.
+	const miraPage = await openAs(browser, mira, `/slots/${slot.id}`);
+	await expect(title(miraPage)).toHaveText(`Ana and Bob are catching up ${rangeAndDay(slot)}`);
+	await expect(miraPage.getByText('walking the dog', { exact: true })).toBeVisible();
+	await expect(miraPage.getByText('Ana will call you.', { exact: true })).toBeVisible();
+	await expect(miraPage.getByText(NUMBERS, { exact: true })).toBeVisible();
+	// Nobody has joined, and nothing says so.
+	await expect(miraPage.getByText(/^With /)).toHaveCount(0);
+	// She is not on the call yet: how to reach the two is not in her page, seen or unseen.
+	const before = await miraPage.content();
+	expect(before).not.toContain('15550100');
+	expect(before).not.toContain('15550101');
+
+	await miraPage.getByRole('button', { name: 'Join', exact: true }).click();
+
+	await expect(title(miraPage)).toHaveText(`You're in — Ana will call you ${betweenAndDay(slot)}`);
+	await expect(miraPage).toHaveURL(`/slots/${slot.id}`);
+	await expect(miraPage.getByRole('link', { name: 'WhatsApp Ana' })).toHaveAttribute(
+		'href',
+		'https://wa.me/15550100'
+	);
+	await expect(miraPage.getByRole('link', { name: 'Call Bob' })).toHaveAttribute(
+		'href',
+		'tel:+15550101'
+	);
+	expect(joined(slot)).toEqual(['Mira']);
+
+	// Ana now starts the call: Bob's number is the big button, and Mira is on the list.
+	await page.reload();
+	await expect(title(page)).toHaveText(`You start the call ${betweenAndDay(slot)}`);
+	await expect(page.getByText('Call Bob, then add the others.', { exact: true })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveAttribute(
+		'href',
+		'https://wa.me/15550101'
+	);
+	await expect(page.getByRole('link', { name: 'WhatsApp Mira' })).toHaveAttribute(
+		'href',
+		'https://wa.me/15550102'
+	);
+	// Still open to others, and no longer to be closed: someone is in.
+	await expect(page.getByText(OPENED, { exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: CLOSE })).toHaveCount(0);
+
+	// Bob no longer calls: he reads what Mira reads, and sees her name.
+	await bobPage.reload();
+	await expect(title(bobPage)).toHaveText(`You're in — Ana will call you ${betweenAndDay(slot)}`);
+	await expect(bobPage.getByRole('link', { name: 'WhatsApp Ana' })).toBeVisible();
+	await expect(bobPage.getByRole('link', { name: 'WhatsApp Mira' })).toBeVisible();
+	await expect(bobPage.getByRole('button', { name: CLOSE })).toHaveCount(0);
+	await bobPage.context().close();
+
+	// Teo joins too. Mira sees his name, and no way to reach him: they are not friends.
+	expect(joinSlot(seedDb(), slot.id, teo.id, Date.now()).ok).toBe(true);
+	await miraPage.reload();
+	await expect(miraPage.getByRole('listitem').filter({ hasText: 'Teo' })).toBeVisible();
+	await expect(miraPage.getByRole('link', { name: 'WhatsApp Teo' })).toHaveCount(0);
+	await expect(miraPage.getByRole('link', { name: 'Call Teo' })).toHaveCount(0);
+	expect(await miraPage.content()).not.toContain('15550103');
+	await miraPage.context().close();
+});
+
+test('a call open to mutual friends can be closed again while nobody has joined, and not after', async ({
+	page,
+	context
+}) => {
+	const { ana, bob } = anaAndBob();
+	const mira = mutualFriend(ana, bob, 'Mira');
+	const slot = seedCall(ana, bob, { openedAt: Date.now() });
+	await signIn(context, ana);
+	// Stopped, so the page cannot learn of Mira joining by refreshing before Ana taps.
+	await openWithClockStopped(page, `/slots/${slot.id}`);
+
+	await page.getByRole('button', { name: CLOSE }).click();
+
+	// As it was before it was opened, with no trace of having been.
+	await expect(page.getByText(OPEN_IT, { exact: true })).toBeVisible();
+	await expect(page.getByText(OPENED, { exact: true })).toHaveCount(0);
+	await expect(page).toHaveURL(`/slots/${slot.id}`);
+	expect(stored(slot).openedAt).toBeNull();
+
+	await page.getByText(OPEN_IT, { exact: true }).click();
+	await page.getByRole('button', { name: 'Yes, open it' }).click();
+	await expect(page.getByRole('button', { name: CLOSE })).toBeVisible();
+
+	// Mira joins while Ana's page still offers to close.
+	expect(joinSlot(seedDb(), slot.id, mira.id, Date.now()).ok).toBe(true);
+	await page.getByRole('button', { name: CLOSE }).click();
+
+	await expect(status(page, 'Someone has already joined')).toBeVisible();
+	await expect(page).toHaveURL(`/slots/${slot.id}?kept=1`);
+	await expect(page.getByRole('listitem').filter({ hasText: 'Mira' })).toBeVisible();
+	await expect(page.getByText(OPENED, { exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: CLOSE })).toHaveCount(0);
+	expect(stored(slot).openedAt).not.toBeNull();
+	expect(joined(slot)).toEqual(['Mira']);
+});
+
+test('an owner whose page still names one friend does not open the call to another friend’s circle', async ({
+	page,
+	context,
+	baseURL
+}) => {
+	const { ana, bob } = anaAndBob();
+	const mira = seedUser({ displayName: 'Mira' });
+	befriend(ana, mira);
+	const slot = seedSlot(ana, { startsAt: tomorrowAt(18), claimedBy: bob.id });
+	await signIn(context, ana);
+	// Stopped, so the page cannot learn of the change by refreshing: the tab stays stale.
+	await openWithClockStopped(page, `/slots/${slot.id}`);
+	await page.getByText(OPEN_IT, { exact: true }).click();
+	await expect(page.getByText('Friends you and Bob both have will see this')).toBeVisible();
+
+	// Bob gives it back and Mira takes it, while Ana's confirm still names Bob.
+	expect(releaseSlot(seedDb(), slot.id, bob.id, Date.now()).ok).toBe(true);
+	expect(claimSlot(seedDb(), slot.id, mira.id, Date.now()).ok).toBe(true);
+	await page.getByRole('button', { name: 'Yes, open it' }).click();
+
+	// Not opened: the warning was about the friends Ana shares with Bob.
+	await expect(title(page)).toHaveText(`Mira will call you ${betweenAndDay(slot)}`);
+	await expect(status(page, "Mira has it now, so it wasn't opened.")).toBeVisible();
+	await expect(page).toHaveURL(`/slots/${slot.id}?changed=1`);
+	await expect(page.getByText(OPENED, { exact: true })).toHaveCount(0);
+	// The confirm that named Bob is closed: the one that names Mira is to be opened and read.
+	await expect(page.getByRole('button', { name: 'Yes, open it' })).toBeHidden();
+	expect(stored(slot)).toMatchObject({ claimedBy: mira.id, openedAt: null });
+
+	// A post that names nobody, or the wrong person, opens nothing either.
+	for (const form of [{}, { expected: 'Bob' }]) {
+		expect(await postAction(page.request, `/slots/${slot.id}?/open`, baseURL!, form)).toBe(
+			`/slots/${slot.id}?changed=1`
+		);
+	}
+	expect(stored(slot).openedAt).toBeNull();
+
+	// From here the warning names Mira, and confirming it opens the call.
+	await page.getByText(OPEN_IT, { exact: true }).click();
+	await expect(
+		page.getByText('Friends you and Mira both have will see this and can join. Mira is told.')
+	).toBeVisible();
+	await page.getByRole('button', { name: 'Yes, open it' }).click();
+
+	await expect(page.getByText(OPENED, { exact: true })).toBeVisible();
+	await expect(page).toHaveURL(`/slots/${slot.id}`);
+	// The line about who has it is not said twice.
+	await expect(status(page, 'has it now')).toHaveCount(0);
+	expect(stored(slot)).toMatchObject({ claimedBy: mira.id });
+	expect(stored(slot).openedAt).not.toBeNull();
+});
+
+test('the last seat goes to whoever taps first, and the other is told it filled up', async ({
+	page,
+	context,
+	browser
+}) => {
+	const { ana, bob } = anaAndBob();
+	const seated = ['Teo', 'Teo the second', 'Teo the third'].map((name) =>
+		mutualFriend(ana, bob, name)
+	);
+	const mira = mutualFriend(ana, bob, 'Mira');
+	const niko = mutualFriend(ana, bob, 'Niko');
+	// Five of six on the call: one seat left.
+	const slot = seedCall(ana, bob, { joiners: seated.map((friend) => friend.id) });
+	await signIn(context, niko);
+	// Stopped, so Niko's page cannot learn of Mira joining by refreshing before Niko taps.
+	await openWithClockStopped(page, `/slots/${slot.id}`);
+	const miraPage = await openAs(browser, mira, `/slots/${slot.id}`);
+
+	// Both have the button in front of them. Niko knows none of the three who are in: he is told
+	// how many they are, and no name.
+	await expect(page.getByRole('button', { name: 'Join', exact: true })).toBeVisible();
+	await expect(page.getByText('With 3 others', { exact: true })).toBeVisible();
+	await expect(page.getByText('Teo')).toHaveCount(0);
+	await miraPage.getByRole('button', { name: 'Join', exact: true }).click();
+	await expect(title(miraPage)).toContainText("You're in");
+	await miraPage.context().close();
+
+	await page.getByRole('button', { name: 'Join', exact: true }).click();
+
+	await expect(title(page)).toHaveText(FULL);
+	await expect(page).toHaveURL(`/slots/${slot.id}?full=1`);
+	await expect(page.getByText(`Ana · ${rangeAndDay(slot)}`)).toBeVisible();
+	await expect(page.getByRole('link', { name: FEED_LINK })).toHaveAttribute('href', '/');
+	await expect(page.getByRole('button', { name: 'Join', exact: true })).toHaveCount(0);
+	expect(joined(slot)).toEqual(['Teo', 'Teo the second', 'Teo the third', 'Mira']);
+
+	// Opened again later, it is simply taken, in the feed as well: no Join anywhere.
+	await page.goto(`/slots/${slot.id}`);
+	await expect(title(page)).toHaveText('Taken');
+	await page.goto('/');
+	await expect(page.getByRole('article').getByText('Taken', { exact: true })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Join', exact: true })).toHaveCount(0);
+});
+
+test('a friend who joined leaves after a confirm, and may join again', async ({
+	page,
+	context,
+	baseURL
+}) => {
+	const { ana, bob } = anaAndBob();
+	const mira = mutualFriend(ana, bob, 'Mira');
+	const slot = seedCall(ana, bob, { joiners: [mira.id] });
+	await signIn(context, mira);
+	await page.goto(`/slots/${slot.id}`);
+	await hydrated(page);
+	await expect(title(page)).toHaveText(`You're in — Ana will call you ${betweenAndDay(slot)}`);
+
+	await expect(page.getByRole('button', { name: 'Yes, leave' })).toBeHidden();
+	await page.getByText("Can't make it", { exact: true }).click();
+	await expect(page.getByText('Leave this call?')).toBeVisible();
+	// Nothing happens until the confirm.
+	expect(joined(slot)).toEqual(['Mira']);
+
+	await page.getByRole('button', { name: 'Yes, leave' }).click();
+
+	await expect(status(page, "You're out.")).toBeVisible();
+	await expect(page).toHaveURL(`/slots/${slot.id}?left=1`);
+	// Her seat is free again, for her as for anyone.
+	await expect(title(page)).toHaveText(`Ana and Bob are catching up ${rangeAndDay(slot)}`);
+	await expect(page.getByRole('button', { name: 'Join', exact: true })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'WhatsApp Ana' })).toHaveCount(0);
+	expect(joined(slot)).toEqual([]);
+	expect(stored(slot).openedAt).not.toBeNull();
+
+	// Loaded afresh, the page no longer carries how to reach Ana at all.
+	await page.reload();
+	expect(await page.content()).not.toContain('15550100');
+
+	// A second leave (the double tap) finds no seat to give up: the page, no error.
+	expect(await postAction(page.request, `/slots/${slot.id}?/leave`, baseURL!)).toBe(
+		`/slots/${slot.id}`
+	);
+
+	await page.getByRole('button', { name: 'Join', exact: true }).click();
+	await expect(title(page)).toContainText("You're in");
+	// Joining twice is joining once.
+	expect(await postAction(page.request, `/slots/${slot.id}?/join`, baseURL!)).toBe(
+		`/slots/${slot.id}`
+	);
+	expect(joined(slot)).toEqual(['Mira']);
+});
+
+test('the claimer gives a group call back: the others carry on, and the next friend has the call without a word', async ({
+	page,
+	context,
+	browser
+}) => {
+	const { ana, bob } = anaAndBob();
+	const mira = mutualFriend(ana, bob, 'Mira', '+15550102');
+	const teo = mutualFriend(ana, bob, 'Teo');
+	const slot = seedCall(ana, bob, { joiners: [mira.id, teo.id] });
+	await signIn(context, bob);
+	await page.goto(`/slots/${slot.id}`);
+	await hydrated(page);
+
+	await page.getByText("Can't make it", { exact: true }).click();
+	await expect(page.getByText('Give it back? The others carry on without you.')).toBeVisible();
+	await page.getByRole('button', { name: 'Yes, give it back' }).click();
+
+	// Bob is off it. It is a call between Ana and Mira now, which he may join like any friend.
+	await expect(status(page, "You're out.")).toBeVisible();
+	await expect(page).toHaveURL(`/slots/${slot.id}?left=1`);
+	await expect(title(page)).toHaveText(`Ana and Mira are catching up ${rangeAndDay(slot)}`);
+	await expect(page.getByText('With Teo', { exact: true })).toBeVisible();
+	// Mira joined first, so the call is hers; nothing records who left.
+	expect(stored(slot)).toMatchObject({ status: 'claimed', claimedBy: mira.id, releasedBy: null });
+	expect(joined(slot)).toEqual(['Teo']);
+
+	// Mira reads what she read before: Teo is still in, so Ana still starts the call.
+	const miraPage = await openAs(browser, mira, `/slots/${slot.id}`);
+	await expect(title(miraPage)).toHaveText(`You're in — Ana will call you ${betweenAndDay(slot)}`);
+	expect(await miraPage.getByRole('main').innerText()).not.toMatch(/claim|promot|Bob/i);
+
+	// Ana is not told who left: her page names the people on the call, and Bob is not one.
+	const anaPage = await openAs(browser, ana, `/slots/${slot.id}`);
+	await expect(title(anaPage)).toHaveText(`You start the call ${betweenAndDay(slot)}`);
+	await expect(anaPage.getByText('Call Mira, then add the others.', { exact: true })).toBeVisible();
+	expect(await anaPage.getByRole('main').innerText()).not.toMatch(/can't make it|Bob/i);
+
+	// Teo leaves as well: a call between two again, and the friend who holds it is the one to call.
+	expect(leaveSlot(seedDb(), slot.id, teo.id, Date.now()).ok).toBe(true);
+	await miraPage.reload();
+	await expect(title(miraPage)).toHaveText(`It's yours — call Ana ${betweenAndDay(slot)}`);
+	await expect(miraPage.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveAttribute(
+		'href',
+		'https://wa.me/15550100'
+	);
+	await miraPage.context().close();
+	await anaPage.reload();
+	await expect(title(anaPage)).toHaveText(`Mira will call you ${betweenAndDay(slot)}`);
+	await anaPage.context().close();
+});
+
+test('the owner cancels a group call for everyone, after a confirm that says so', async ({
+	page,
+	context,
+	browser
+}) => {
+	const { ana, bob } = anaAndBob();
+	const mira = mutualFriend(ana, bob, 'Mira');
+	const niko = seedUser({ displayName: 'Niko' });
+	befriend(ana, niko);
+	const slot = seedCall(ana, bob, { joiners: [mira.id] });
+	await signIn(context, ana);
+	await page.goto(`/slots/${slot.id}`);
+	await hydrated(page);
+
+	await page.getByText('Cancel', { exact: true }).click();
+	await expect(page.getByText('Cancel it for everyone on the call?')).toBeVisible();
+	expect(stored(slot).status).toBe('claimed');
+	await page.getByRole('button', { name: 'Yes, cancel it' }).click();
+
+	await expect(title(page)).toHaveText('Cancelled');
+	expect(stored(slot).status).toBe('cancelled');
+
+	// The friend who had it and the friend who joined are both told; nobody else sees it at all.
+	for (const [friend, heading] of [
+		[bob, 'Ana had to cancel this one'],
+		[mira, 'Ana had to cancel this one'],
+		[niko, "That one's gone"]
+	] as const) {
+		const theirs = await openAs(browser, friend, `/slots/${slot.id}`);
+		await expect(title(theirs), friend.displayName).toHaveText(heading);
+		// The call is off, and so is the way to reach Ana.
+		expect(await theirs.content()).not.toContain('15550100');
+		await theirs.context().close();
+	}
+});
+
+test('the owner sees a friend join within 15 seconds, and hears who starts the call now', async ({
+	page,
+	context
+}) => {
+	const { ana, bob } = anaAndBob();
+	const mira = mutualFriend(ana, bob, 'Mira');
+	const slot = seedCall(ana, bob, { openedAt: Date.now() });
+	await signIn(context, ana);
+	await openWithClockStopped(page, `/slots/${slot.id}`);
+	await expect(title(page)).toHaveText(`Bob will call you ${betweenAndDay(slot)}`);
+	let loads = 0;
+	page.on('load', () => loads++);
+
+	expect(joinSlot(seedDb(), slot.id, mira.id, Date.now()).ok).toBe(true);
+	await page.clock.fastForward(15_000);
+
+	await expect(title(page)).toHaveText(`You start the call ${betweenAndDay(slot)}`);
+	await expect(page.getByRole('listitem').filter({ hasText: 'Mira' })).toBeVisible();
+	// Her view of the slot is the same one, so only the heading changed: the status region says
+	// it for a screen reader, which hears nothing of a heading that changes by itself.
+	await expect(status(page, `You start the call ${betweenAndDay(slot)}`)).toHaveCount(1);
+	expect(loads).toBe(0);
+});
+
+test('the feed says where a group call stands, and Join opens the page that says who will call', async ({
+	page,
+	context
+}) => {
+	const { ana, bob } = anaAndBob();
+	const mira = mutualFriend(ana, bob, 'Mira');
+	const others = ['Teo', 'Teo the second', 'Teo the third', 'Teo the fourth'].map((name) =>
+		mutualFriend(ana, bob, name)
+	);
+	const ids = others.map((friend) => friend.id);
+	const toJoin = seedCall(ana, bob, {
+		note: 'to join',
+		startsAt: tomorrowAt(8),
+		openedAt: Date.now()
+	});
+	seedCall(ana, bob, { note: 'in already', startsAt: tomorrowAt(10), joiners: [mira.id] });
+	seedCall(ana, bob, { note: 'full up', startsAt: tomorrowAt(12), joiners: ids });
+	seedSlot(mira, {
+		note: 'mine, grown',
+		startsAt: tomorrowAt(14),
+		claimedBy: bob.id,
+		joiners: [ana.id]
+	});
+	seedSlot(bob, {
+		note: 'held, grown',
+		startsAt: tomorrowAt(16),
+		claimedBy: mira.id,
+		joiners: [ana.id]
+	});
+	// Open to join with nobody in yet: the card of each of its two people says what it always said.
+	seedSlot(mira, {
+		note: 'mine, opened',
+		startsAt: tomorrowAt(18),
+		claimedBy: bob.id,
+		openedAt: Date.now()
+	});
+	seedSlot(bob, {
+		note: 'held, opened',
+		startsAt: tomorrowAt(20),
+		claimedBy: mira.id,
+		openedAt: Date.now()
+	});
+	await signIn(context, mira);
+	await page.goto('/');
+	const card = (note: string) => page.getByRole('article').filter({ hasText: note });
+
+	await expect(page.getByRole('article')).toHaveCount(7);
+	await expect(card('to join').getByText('Catching up with Bob', { exact: true })).toBeVisible();
+	await expect(card('in already').getByText("You're in", { exact: true })).toBeVisible();
+	await expect(card('full up').getByText('Taken', { exact: true })).toBeVisible();
+	await expect(card('mine, grown').getByText('You start the call', { exact: true })).toBeVisible();
+	await expect(card('held, grown').getByText("You're in", { exact: true })).toBeVisible();
+	await expect(card('mine, opened').getByText('Bob will call you', { exact: true })).toBeVisible();
+	await expect(card('held, opened').getByText("You're calling Bob", { exact: true })).toBeVisible();
+	// Who joined a call she is not on is for its page, and a full one says nothing of anyone.
+	await expect(card('full up')).toContainClass('muted');
+	await expect(card('full up').getByText('Teo')).toHaveCount(0);
+
+	// One call can be joined, so there is one Join, and no form posts it: it is a link to the
+	// slot's page, a thumb tall, named for the card it is on.
+	const join = page.getByRole('link', { name: 'Join', exact: true });
+	await expect(join).toHaveCount(1);
+	await expect(page.getByRole('button')).toHaveCount(0);
+	await expect(join).toHaveAccessibleDescription(/Ana/);
+	expect((await join.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+	await card('to join').getByRole('link', { name: 'Join', exact: true }).click();
+
+	await expect(page).toHaveURL(`/slots/${toJoin.id}`);
+	await expect(title(page)).toHaveText(`Ana and Bob are catching up ${rangeAndDay(toJoin)}`);
+	await expect(page.getByText(NUMBERS, { exact: true })).toBeVisible();
+	// Tapping it on the card joined nothing.
+	expect(joined(toJoin)).toEqual([]);
+});
+
+test('a Join tapped while offline says so and can be tapped again', async ({ page, context }) => {
+	const { ana, bob } = anaAndBob();
+	const mira = mutualFriend(ana, bob, 'Mira');
+	const slot = seedCall(ana, bob, { openedAt: Date.now() });
+	await signIn(context, mira);
+	await page.goto(`/slots/${slot.id}`);
+	await hydrated(page);
+	const join = page.getByRole('button', { name: 'Join', exact: true });
+
+	await context.setOffline(true);
+	await join.click();
+
+	await expect(
+		status(page, "You're offline, so you haven't joined yet. Tap again in a moment.")
+	).toBeVisible();
+	await expect(join).toBeEnabled();
+	expect(joined(slot)).toEqual([]);
+
+	await context.setOffline(false);
+	await join.click();
+
+	await expect(title(page)).toContainText("You're in");
+	expect(joined(slot)).toEqual(['Mira']);
+});
+
+test('a signed-out visitor can open, close, join and leave nothing', async ({
+	request,
+	baseURL
+}) => {
+	const { ana, bob } = anaAndBob();
+	const mira = mutualFriend(ana, bob, 'Mira');
+	const closed = seedCall(ana, bob);
+	const opened = seedCall(ana, bob, { startsAt: tomorrowAt(20), joiners: [mira.id] });
+
+	for (const [slot, action] of [
+		[closed, 'open'],
+		[opened, 'close'],
+		[opened, 'join'],
+		[opened, 'leave']
+	] as const) {
+		expect(await postAction(request, `/slots/${slot.id}?/${action}`, baseURL!), action).toBe(
+			'/welcome'
+		);
+	}
+	expect(stored(closed).openedAt).toBeNull();
+	expect(stored(opened).openedAt).not.toBeNull();
+	expect(joined(opened)).toEqual(['Mira']);
+});
+
+test.describe('on a 375 px phone', () => {
+	test.use({ viewport: { width: 375, height: 740 } });
+
+	test('names of the greatest length, with no spaces, stay inside every group page', async ({
+		page,
+		context,
+		browser
+	}) => {
+		// 40 characters is the longest name.
+		const long = (name: string) => `${name}${name.at(-1)!.repeat(40 - name.length)}`;
+		const ana = seedUser({ displayName: long('Ana'), phone: '+15550100' });
+		const bob = seedUser({ displayName: long('Bob'), phone: '+15550101' });
+		befriend(ana, bob);
+		const mira = mutualFriend(ana, bob, long('Mira'), '+15550102');
+		const teo = mutualFriend(ana, bob, long('Teo'), '+15550103');
+		const niko = mutualFriend(ana, bob, long('Niko'));
+		befriend(mira, teo);
+		befriend(niko, teo);
+		const slot = seedCall(ana, bob, { note: 'n'.repeat(80), joiners: [mira.id, teo.id] });
+		const closed = seedCall(ana, bob, { startsAt: tomorrowAt(20) });
+
+		// A friend who may join: both long names in the heading, and the joiners he knows.
+		await signIn(context, niko);
+		await page.goto(`/slots/${slot.id}`);
+		await expect(title(page)).toContainText('are catching up');
+		await expect(page.getByText(/^With /)).toBeVisible();
+		expect(await overflowing(page)).toEqual([]);
+		const join = page.getByRole('button', { name: 'Join', exact: true });
+		expect((await join.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+		// A friend who joined: everyone on the call, with buttons beside or under each long name.
+		const miraPage = await openAs(browser, mira, `/slots/${slot.id}`);
+		await expect(title(miraPage)).toContainText("You're in");
+		await miraPage.getByText("Can't make it", { exact: true }).click();
+		await expect(miraPage.getByText('Leave this call?')).toBeVisible();
+		expect(await overflowing(miraPage)).toEqual([]);
+		for (const link of await miraPage.getByRole('listitem').getByRole('link').all()) {
+			const box = (await link.boundingBox())!;
+			expect(box.height).toBeGreaterThanOrEqual(44);
+			expect(box.width).toBeGreaterThanOrEqual(44);
+		}
+		await miraPage.context().close();
+
+		// The owner, starting the call, with the cancel confirm open.
+		const anaPage = await openAs(browser, ana, `/slots/${slot.id}`);
+		await expect(title(anaPage)).toContainText('You start the call');
+		await anaPage.getByText('Cancel', { exact: true }).click();
+		await expect(anaPage.getByText('Cancel it for everyone on the call?')).toBeVisible();
+		expect(await overflowing(anaPage)).toEqual([]);
+
+		// And her call that is not opened yet, with the confirm that names the friend who has it.
+		await anaPage.goto(`/slots/${closed.id}`);
+		await anaPage.getByText(OPEN_IT, { exact: true }).click();
+		await expect(anaPage.getByText('both have will see this')).toBeVisible();
+		expect(await overflowing(anaPage)).toEqual([]);
+		await anaPage.getByRole('button', { name: 'Yes, open it' }).click();
+		await expect(anaPage.getByRole('button', { name: CLOSE })).toBeVisible();
+		expect(await overflowing(anaPage)).toEqual([]);
+		expect(
+			(await anaPage.getByRole('button', { name: CLOSE }).boundingBox())!.height
+		).toBeGreaterThanOrEqual(44);
+		await anaPage.context().close();
+	});
+});
+
+test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
+	test.use({ javaScriptEnabled: false });
+
+	test('opening, closing, joining and leaving all work as plain form posts', async ({
+		page,
+		context,
+		browser
+	}) => {
+		const { ana, bob } = anaAndBob();
+		const mira = mutualFriend(ana, bob, 'Mira');
+		const slot = seedCall(ana, bob);
+		// Bob, the friend who has the call, may open it as Ana may.
+		await signIn(context, bob);
+		await page.goto(`/slots/${slot.id}`);
+
+		await page.getByText(OPEN_IT, { exact: true }).click();
+		await expect(
+			page.getByText('Friends you and Ana both have will see this and can join. Ana is told.')
+		).toBeVisible();
+		await page.getByRole('button', { name: 'Yes, open it' }).click();
+
+		await expect(page.getByText(OPENED, { exact: true })).toBeVisible();
+		// A redirect after the post: reloading this address cannot post it again.
+		await expect(page).toHaveURL(`/slots/${slot.id}`);
+		expect(stored(slot).openedAt).not.toBeNull();
+
+		await page.getByRole('button', { name: CLOSE }).click();
+
+		await expect(page.getByText(OPEN_IT, { exact: true })).toBeVisible();
+		await expect(page).toHaveURL(`/slots/${slot.id}`);
+		expect(stored(slot).openedAt).toBeNull();
+
+		await page.getByText(OPEN_IT, { exact: true }).click();
+		await page.getByRole('button', { name: 'Yes, open it' }).click();
+		await expect(page.getByText(OPENED, { exact: true })).toBeVisible();
+
+		const miraPage = await openAs(browser, mira, `/slots/${slot.id}`, { scripts: false });
+		await miraPage.getByRole('button', { name: 'Join', exact: true }).click();
+
+		await expect(title(miraPage)).toHaveText(
+			`You're in — Ana will call you ${betweenAndDay(slot)}`
+		);
+		await expect(miraPage).toHaveURL(`/slots/${slot.id}`);
+		expect(joined(slot)).toEqual(['Mira']);
+
+		await miraPage.getByText("Can't make it", { exact: true }).click();
+		await miraPage.getByRole('button', { name: 'Yes, leave' }).click();
+
+		await expect(status(miraPage, "You're out.")).toBeVisible();
+		await expect(miraPage).toHaveURL(`/slots/${slot.id}?left=1`);
+		await expect(miraPage.getByRole('button', { name: 'Join', exact: true })).toBeVisible();
+		expect(joined(slot)).toEqual([]);
+		await miraPage.context().close();
+	});
+});

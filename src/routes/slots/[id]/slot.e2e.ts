@@ -1,10 +1,17 @@
-import { expect, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
-import { eq } from 'drizzle-orm';
-import { slots, type Slot, type User } from '#lib/server/db/schema.ts';
+import { expect, test, type Page } from '@playwright/test';
+import type { Slot } from '#lib/server/db/schema.ts';
 import { cancelSlot, claimSlot } from '#lib/server/slots/index.ts';
 import { dayLabel, formatTime, formatTimeRange } from '#lib/time.ts';
 import { hydrated } from '../../../../e2e/hydration.ts';
 import { befriend, seedDb, seedSlot, seedUser, signIn } from '../../../../e2e/seed.ts';
+import {
+	openAs,
+	openWithClockStopped,
+	overflowing,
+	postAction,
+	stored,
+	title
+} from './slot-test-helpers.ts';
 
 // The times on the page are in the browser's zone: pin it, so the expected text can be worked out.
 test.use({ timezoneId: 'UTC' });
@@ -23,55 +30,6 @@ function rangeAndDay(slot: Slot): string {
 function betweenAndDay(slot: Slot): string {
 	const day = dayLabel(slot.startsAt, 'UTC', Date.now());
 	return `between ${formatTime(slot.startsAt, 'UTC')} and ${formatTime(slot.endsAt, 'UTC')} ${day}`;
-}
-
-function stored(slot: Slot): Slot {
-	return seedDb().select().from(slots).where(eq(slots.id, slot.id)).get()!;
-}
-
-function title(page: Page) {
-	return page.getByRole('heading', { level: 1 });
-}
-
-/**
- * Opens `path` with the page's clock stopped from before it loads: time on the page moves only
- * when the test calls `page.clock.fastForward`. So the page never refreshes by itself while the
- * test is busy, however slow the machine, and its 15-second timer starts at exactly zero.
- */
-async function openWithClockStopped(page: Page, path: string): Promise<void> {
-	// The clock runs from the moment it is installed, so it is installed a minute back and then
-	// stopped at this moment. Stopping it at the time it was installed with fails ("Cannot
-	// fast-forward to the past") whenever a tick gets in between, as on a busy machine.
-	const start = Date.now();
-	await page.clock.install({ time: start - 60_000 });
-	await page.clock.pauseAt(start);
-	await page.goto(path);
-	await hydrated(page);
-}
-
-/** A second person's browser, signed in and on `path`. Close its context when done. */
-async function openAs(browser: Browser, user: User, path: string): Promise<Page> {
-	const context = await browser.newContext({ timezoneId: 'UTC' });
-	await signIn(context, user);
-	const page = await context.newPage();
-	await page.goto(path);
-	return page;
-}
-
-/**
- * Posts one of the page's form actions with no page and no button, as a second tap or a script
- * would, and says where the action sends the sender next. (A form post that does not ask for
- * HTML gets the action's redirect as JSON.)
- */
-async function postAction(
-	request: APIRequestContext,
-	path: string,
-	origin: string
-): Promise<string | undefined> {
-	const response = await request.post(path, { form: {}, headers: { origin } });
-	expect(response.status()).toBe(200);
-	const result = (await response.json()) as { type: string; location?: string };
-	return result.type === 'redirect' ? result.location : undefined;
 }
 
 test('a friend claims and sees the call buttons; the owner sees who is calling', async ({
@@ -762,18 +720,6 @@ test('what one slot page remembers does not move on to the next slot', async ({
 
 test.describe('on a 375 px phone', () => {
 	test.use({ viewport: { width: 375, height: 740 } });
-
-	/** What sticks out past the right edge of the screen, if anything. */
-	function overflowing(page: Page): Promise<string[]> {
-		return page.evaluate(() => {
-			const sticking = [...document.querySelectorAll('main *')]
-				.filter((element) => element.getBoundingClientRect().right > window.innerWidth + 0.5)
-				.map((element) => `${element.tagName.toLowerCase()}: ${element.textContent?.trim()}`);
-			if (document.documentElement.scrollWidth > window.innerWidth)
-				sticking.push('the page scrolls');
-			return sticking;
-		});
-	}
 
 	test('names and notes of the greatest length, with no spaces, stay inside the page', async ({
 		page,

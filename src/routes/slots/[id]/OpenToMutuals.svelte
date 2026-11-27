@@ -49,17 +49,23 @@
 	<!-- Always in the page, so that screen readers announce its text when it changes. -->
 	<p class="error-text failure" class:idle={!failure} role="status">{failure}</p>
 {:else}
-	<ConfirmDetails
-		label="Let mutual friends join"
-		action="?/open"
-		confirmLabel="Yes, open it"
-		cancelLabel="Not now"
-		fields={expected === undefined ? {} : { expected }}
-		tone="primary"
-		button
-	>
-		Friends you and {otherName} both have will see this and can join. {otherName} is told.
-	</ConfirmDetails>
+	<!--
+		Keyed by the name: a warning that comes to name someone else (the slot changed hands while
+		it was open) starts closed again, to be opened and read.
+	-->
+	{#key otherName}
+		<ConfirmDetails
+			label="Let mutual friends join"
+			action="?/open"
+			confirmLabel="Yes, open it"
+			cancelLabel="Not now"
+			fields={expected === undefined ? {} : { expected }}
+			tone="primary"
+			button
+		>
+			Friends you and {otherName} both have will see this and can join. {otherName} is told.
+		</ConfirmDetails>
+	{/key}
 {/if}
 
 <style>
