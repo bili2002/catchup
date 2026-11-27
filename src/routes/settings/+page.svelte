@@ -113,6 +113,12 @@
 		<p><a class="btn" href={resolve('/settings/install')}>How to install</a></p>
 	</section>
 
+	<section class="card stack" aria-labelledby="notifications-heading">
+		<h2 id="notifications-heading">Notifications</h2>
+		<p class="muted">Hear at once when a friend is free or someone takes your slot.</p>
+		<p><a class="btn" href={resolve('/settings/notifications')}>Set up notifications</a></p>
+	</section>
+
 	<section class="card stack" aria-labelledby="device-heading">
 		<h2 id="device-heading">Add another device</h2>
 		<p class="muted">
