@@ -12,8 +12,8 @@ import type { PageServerLoad } from './$types';
  * page keeps no clock and asks again every half minute, as the feed does.
  *
  * Of each slot the page gets its id, the owner's name or "You", its times, a style and a
- * position (`weekSlot` picks them). Never the row: a note, or who claimed a slot, is not for
- * this screen.
+ * position (`weekSlot` picks them). Never the row: a note, or who joined a call, is not for this
+ * screen, and who claimed a slot is named only on a call the viewer may join.
  */
 export const load: PageServerLoad = ({ locals }) => {
 	const me = locals.user;

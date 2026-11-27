@@ -51,6 +51,11 @@
 </section>
 
 <style>
+	/* A name may be 40 characters with no space in it: break it, never scroll. */
+	.page-title {
+		overflow-wrap: anywhere;
+	}
+
 	section section {
 		gap: var(--space-2);
 	}

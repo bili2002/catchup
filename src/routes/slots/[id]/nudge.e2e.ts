@@ -5,6 +5,7 @@ import { TZ_COOKIE } from '#lib/time.ts';
 import { hydrated } from '../../../../e2e/hydration.ts';
 import { asked, fakePush, subscriptionsOf } from '../../../../e2e/push.ts';
 import { befriend, seedSlot, seedUser, signIn } from '../../../../e2e/seed.ts';
+import { tomorrowAt } from './slot-test-helpers.ts';
 
 // The one quiet line under a slot: "Want to hear about this straight away? Turn on notifications".
 //
@@ -150,6 +151,52 @@ test('a friend who only looks, a friend too late, and a stranger get no line and
 		expect(await dataKeys(nikos, slot.id)).toEqual(['notice', 'slot', 'when']);
 	}
 	await nikos.close();
+});
+
+test('a friend who may join a call, and one who joined it, get no line and no key for it', async ({
+	browser
+}) => {
+	const ana = connected('Ana');
+	const bob = connected('Bob');
+	const mira = connected('Mira');
+	befriend(ana, bob);
+	befriend(ana, mira);
+	befriend(bob, mira);
+	const toJoin = seedSlot(ana, {
+		startsAt: tomorrowAt(18),
+		claimedBy: bob.id,
+		openedAt: Date.now()
+	});
+	const joined = seedSlot(ana, {
+		startsAt: tomorrowAt(20),
+		claimedBy: bob.id,
+		joiners: [mira.id]
+	});
+
+	const miras = await browser.newContext();
+	await signIn(miras, mira);
+	await fakePush(miras);
+	const page = await miras.newPage();
+	await openAndLook(page, `/slots/${toJoin.id}`);
+	await expect(page.getByRole('button', { name: 'Join', exact: true })).toBeVisible();
+	await expect(nudge(page)).toHaveCount(0);
+	// On the call, but sent nothing yet: the group notifications issue turns the line on.
+	await openAndLook(page, `/slots/${joined.id}`);
+	await expect(page.getByRole('heading', { level: 1 })).toContainText("You're in");
+	await expect(nudge(page)).toHaveCount(0);
+	// What the group screens show is all inside `slot`: the page's data has no key of theirs.
+	for (const slot of [toJoin, joined]) {
+		expect(await dataKeys(miras, slot.id)).toEqual(['notice', 'slot', 'when']);
+	}
+	await miras.close();
+
+	// Its two people keep the line, and get no new key either, opened or joined.
+	const anas = await browser.newContext();
+	await signIn(anas, ana);
+	for (const slot of [toJoin, joined]) {
+		expect(await dataKeys(anas, slot.id)).toEqual(['notice', 'pushReady', 'slot', 'when']);
+	}
+	await anas.close();
 });
 
 test('no line where notifications are already on in this browser', async ({ page, context }) => {
