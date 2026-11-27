@@ -591,6 +591,37 @@ describe('releaseSlot', () => {
 		expect(stored(db, cancelled.id)).toEqual(cancelled);
 	});
 
+	it('answers a former claimer or joiner who is no longer a friend as a made-up id, also on a slot that is over', () => {
+		const db = createTestDb();
+		const { ana, bob, mira } = people(db);
+		const over = insertSlot(
+			db,
+			ana.id,
+			{ startsAt: NOW - HOUR, endsAt: NOW, claimedBy: bob.id, joiners: [mira.id] },
+			NOW - HOUR
+		);
+		const cancelled = insertSlot(
+			db,
+			ana.id,
+			{ status: 'cancelled', claimedBy: bob.id, joiners: [mira.id] },
+			NOW
+		);
+		expect(code(releaseSlot(db, over.id, bob.id, NOW))).toBe('ended');
+		removeFriendship(db, ana.id, bob.id, NOW);
+		removeFriendship(db, ana.id, mira.id, NOW);
+
+		const madeUp = releaseSlot(db, 'no-such-slot', bob.id, NOW);
+		expect(code(madeUp)).toBe('not_found');
+		for (const slot of [over, cancelled]) {
+			for (const former of [bob, mira]) {
+				expect(releaseSlot(db, slot.id, former.id, NOW)).toEqual(madeUp);
+				// Cancelling was never theirs: the same answer as for anyone but the owner.
+				expect(code(cancelSlot(db, slot.id, former.id, NOW))).toBe('not_found');
+			}
+			expect(stored(db, slot.id)).toEqual(slot);
+		}
+	});
+
 	it('says nothing about a slot to a former claimer who is no longer a friend', () => {
 		const db = createTestDb();
 		const { ana, bob } = people(db);

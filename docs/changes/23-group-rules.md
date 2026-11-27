@@ -11,7 +11,8 @@ as before.
   `slots.opened_at`, and `slot_participants(slot_id, user_id, joined_at)` for the joiners, which
   goes with its slot and with its person. The claimer stays in `slots.claimed_by`.
 - **Who is on a call:** `src/lib/server/slots/seats.ts`, the only module that reads or writes
-  `slot_participants`: `peopleOnCall`, `joinersOf`, `vacateClaim`, `GROUP_MAX_PEOPLE` (6).
+  `slot_participants`: `peopleOnCall`, `joinersOf`, `vacateClaim`, `GROUP_MAX_PEOPLE` (6) and
+  `hasFreeSeat`.
 - **Rules** (`src/lib/server/slots/group.ts`, exported from `#lib/server/slots/index.ts`):
   `openToMutuals`, `closeToMutuals`, `joinSlot`, `leaveSlot`. `releaseSlot` now returns
   `{ promotedId }` and `cancelSlot` also returns `joinerIds`.
@@ -20,6 +21,21 @@ as before.
   until #25 writes the screens.
 - **Unfriending** (`removeFriendship`) takes a joiner off the former friend's live catch-ups, and
   puts the earliest joiner in the place of a claimer who is no longer the owner's friend.
+- **Cleanup:** the hourly `cleanUp` clears `opened_at` on slots that ended with nobody having
+  joined.
+
+For the screens issue (#25), two things the rules leave to the screen:
+
+- **Call the rules at top level or inside an `immediate` transaction.** Each rule opens an
+  `immediate` transaction of its own. Inside a caller's `immediate` transaction that is a
+  savepoint under the caller's lock, which is fine (the slot page's `cancel` action does this).
+  Inside a DEFERRED transaction that has already read, the `immediate` is silently a savepoint
+  with no lock of its own, and the rule throws `SQLITE_BUSY_SNAPSHOT` if another process wrote in
+  between.
+- **Never offer Join on a `taken` card.** A mutual friend sees a full catch-up as plain `taken`,
+  the same as one that was never opened; if they try to join it anyway, `joinSlot` answers
+  `full`. Join belongs to the `joinable` view only; `full` is for someone whose page said
+  `joinable` and who lost the last seat.
 
 Known and left as it was: a claimed slot whose claimer's account was deleted stays `claimed` with
 nobody in that seat (see 1-foundation). If such a slot had joiners, nobody else can join it and
@@ -99,8 +115,20 @@ stranger does not.
 What: Closing sets `opened_at` back to empty and the row is what it was before; closing a slot
 that is not open answers the same as closing one that is. A slot that goes back to `open` is no
 longer opened. The two people on it are given `opened: true` and an empty list, never a count.
+A slot that ends still opened, with nobody having joined, is a kept row (ended claimed slots are
+never deleted): the hourly `cleanUp` clears its `opened_at`. One that was joined keeps it, since
+its joiner rows say as much.
 Why: The same reason an unclaimed slot disappears without a trace: asking and not being answered
 must not look like rejection, to anyone, later.
+
+**[2026-11-27] A former friend gets the answer of a made-up id from every rule**
+What: Someone who is no longer the owner's friend gets `not_found` / `not_visible` / `not_joined`
+from `openToMutuals`, `closeToMutuals`, `joinSlot`, `leaveSlot` and `releaseSlot`, whatever they
+were to the slot (its claimer, a joiner) and whatever became of it (cancelled, over). The
+friendship is tested before anything is said of the slot's state.
+Why: Unfriending leaves cancelled and ended slots as they are, with the former friend still on
+the row. Their page shows nothing; a refusal that said "cancelled" or "ended" would tell them
+what the page does not.
 
 **[2026-11-27] Refusals that screens must not show as errors**
 What:

@@ -4,7 +4,9 @@ import { insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb, type Db } from '#lib/server/db/open.ts';
 import { slots } from '#lib/server/db/schema.ts';
 import {
+	forgetUnjoinedOpenings,
 	GROUP_MAX_PEOPLE,
+	hasFreeSeat,
 	joinersOf,
 	peopleOnCall,
 	seatJoiner,
@@ -33,8 +35,9 @@ function vacate(db: Db, slotId: string, now: number) {
 }
 
 describe('peopleOnCall', () => {
-	it('is six people at most', () => {
+	it('is six people at most: a seat is free until four have joined the two', () => {
 		expect(GROUP_MAX_PEOPLE).toBe(6);
+		expect([0, 3, 4, 5].map(hasFreeSeat)).toEqual([true, true, false, false]);
 	});
 
 	it('lists the owner, the claimer and the joiners in the order they joined, each since they came on', () => {
@@ -213,5 +216,37 @@ describe('vacateClaim', () => {
 			expect(joinersOf(db, slot.id)).toEqual(before);
 		}
 		expect(vacate(db, 'no-such-slot', NOW)).toEqual({ promotedId: null });
+	});
+});
+
+describe('forgetUnjoinedOpenings', () => {
+	it('clears `opened_at` on slots that are over and that nobody joined, and on nothing else', () => {
+		const db = createTestDb();
+		const { ana, bob, mira } = people(db);
+		const past = { startsAt: NOW - 2 * HOUR, endsAt: NOW };
+		const overAndUnjoined = insertSlot(
+			db,
+			ana.id,
+			{ ...past, claimedBy: bob.id, openedAt: NOW - HOUR },
+			NOW - 2 * HOUR
+		);
+		const untouched = [
+			// Over, and joined: the joiner's row says it was opened anyway.
+			insertSlot(db, ana.id, { ...past, claimedBy: bob.id, joiners: [mira.id] }, NOW - 2 * HOUR),
+			// Still on, opened, nobody yet: somebody may join in the next millisecond.
+			insertSlot(
+				db,
+				ana.id,
+				{ startsAt: NOW - HOUR, endsAt: NOW + 1, claimedBy: bob.id, openedAt: NOW - HOUR },
+				NOW - HOUR
+			),
+			insertSlot(db, ana.id, { ...past, claimedBy: bob.id }, NOW - 2 * HOUR)
+		];
+
+		db.transaction((tx) => forgetUnjoinedOpenings(tx, NOW));
+
+		expect(stored(db, overAndUnjoined.id)).toEqual({ ...overAndUnjoined, openedAt: null });
+		for (const slot of untouched) expect(stored(db, slot.id)).toEqual(slot);
+		expect(joinersOf(db, untouched[0].id).map((joiner) => joiner.userId)).toEqual([mira.id]);
 	});
 });

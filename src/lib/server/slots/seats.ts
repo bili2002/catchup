@@ -10,12 +10,20 @@
 // This module imports only the schema, so the friends module can use it without a cycle. Whether
 // someone MAY join, leave, open or close is decided in group.ts; what anyone may see, in views.ts.
 
-import { and, asc, eq, gt } from 'drizzle-orm';
+import { and, asc, eq, gt, isNotNull, lte, notExists, sql } from 'drizzle-orm';
 import type { Db } from '#lib/server/db/open.ts';
 import { slotParticipants, slots, users } from '#lib/server/db/schema.ts';
 
 /** The most people on one call: the owner, the claimer and four joiners. */
 export const GROUP_MAX_PEOPLE = 6;
+
+/**
+ * True while a catch-up that `joinerCount` people have joined has a seat left. The one test both
+ * for offering to join (views.ts) and for joining (group.ts).
+ */
+export function hasFreeSeat(joinerCount: number): boolean {
+	return 2 + joinerCount < GROUP_MAX_PEOPLE;
+}
 
 export type SeatRole = 'owner' | 'claimer' | 'joiner';
 
@@ -123,4 +131,27 @@ export function vacateClaim(tx: Db, slotId: string, now: number): { promotedId: 
 		.where(live)
 		.run();
 	return { promotedId: null };
+}
+
+/**
+ * For the hourly cleanup: a slot that ended while opened, with nobody having joined, stops saying
+ * it was opened. Ended claimed slots are kept for good, and nothing is to record that a catch-up
+ * was opened and nobody came. One with joiners keeps `opened_at`: its joiner rows say as much.
+ */
+export function forgetUnjoinedOpenings(tx: Db, now: number): void {
+	tx.update(slots)
+		.set({ openedAt: null })
+		.where(
+			and(
+				lte(slots.endsAt, now),
+				isNotNull(slots.openedAt),
+				notExists(
+					tx
+						.select({ found: sql`1` })
+						.from(slotParticipants)
+						.where(eq(slotParticipants.slotId, slots.id))
+				)
+			)
+		)
+		.run();
 }

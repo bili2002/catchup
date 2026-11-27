@@ -212,6 +212,40 @@ describe('openToMutuals', () => {
 	});
 });
 
+describe('openToMutuals and closeToMutuals, asked by someone who was on the call', () => {
+	it('answer a former claimer and a former joiner as they answer a made-up id, on a cancelled slot and on one that is over', () => {
+		const db = createTestDb();
+		const { ana, bob, mira } = people(db);
+		const cancelled = insertSlot(db, ana.id, { claimedBy: bob.id, joiners: [mira.id] }, NOW);
+		cancelSlot(db, cancelled.id, ana.id, NOW);
+		const over = insertSlot(
+			db,
+			ana.id,
+			{ startsAt: NOW - HOUR, endsAt: NOW, claimedBy: bob.id, joiners: [mira.id] },
+			NOW - HOUR
+		);
+		// While Bob is Ana's friend he is told which it is.
+		for (const rule of [openToMutuals, closeToMutuals]) {
+			expect(code(rule(db, cancelled.id, bob.id, NOW))).toBe('cancelled');
+			expect(code(rule(db, over.id, bob.id, NOW))).toBe('ended');
+		}
+
+		// Neither slot is live, so unfriending leaves both exactly as they are.
+		removeFriendship(db, ana.id, bob.id, NOW);
+		removeFriendship(db, ana.id, mira.id, NOW);
+
+		for (const slot of [cancelled, over]) {
+			expect(stored(db, slot.id).claimedBy).toBe(bob.id);
+			expect(joinerIds(db, slot.id)).toEqual([mira.id]);
+			for (const former of [bob, mira]) {
+				expect(openToMutuals(db, slot.id, former.id, NOW)).toEqual(GONE);
+				expect(closeToMutuals(db, slot.id, former.id, NOW)).toEqual(GONE);
+			}
+		}
+		expect(openToMutuals(db, 'no-such-slot', bob.id, NOW)).toEqual(GONE);
+	});
+});
+
 describe('closeToMutuals', () => {
 	it('closes a slot nobody joined and leaves no trace that it was ever open', () => {
 		const db = createTestDb();
@@ -355,7 +389,7 @@ describe('joinSlot', () => {
 
 	it('has six seats: the fourth joiner gets in, the fifth is told it is full', () => {
 		const db = createTestDb();
-		const { ana, bob } = people(db);
+		const { ana, bob, niko, onlyAnas, onlyBobs } = people(db);
 		const [first, second, third, fourth, fifth] = mutualFriends(db, ana, bob, 5);
 		const slot = insertSlot(db, ana.id, { claimedBy: bob.id, openedAt: NOW }, NOW);
 
@@ -370,6 +404,10 @@ describe('joinSlot', () => {
 		});
 		expect(joinerIds(db, slot.id)).not.toContain(fifth.id);
 		expect(peopleOnCall(db, slot.id)).toHaveLength(GROUP_MAX_PEOPLE);
+		// Only a friend of both learns that it is full: nobody else learns that it is there.
+		for (const other of [onlyAnas, onlyBobs, niko]) {
+			expect(joinSlot(db, slot.id, other.id, NOW + 2)).toEqual(NOT_VISIBLE);
+		}
 
 		// A seat given up is a seat again.
 		leaveSlot(db, slot.id, second.id, NOW + 3);
@@ -461,6 +499,43 @@ describe('joinSlot', () => {
 		// Bob knows both Ana and Mira: he may come back, as a joiner this time.
 		expect(code(joinSlot(db, slot.id, bob.id, NOW + 8))).toBe('ok');
 		expect(joinerIds(db, slot.id)).toEqual([lateFriend.id, bob.id]);
+	});
+
+	it('answers a former claimer and a former joiner as it answers a made-up id, on a cancelled slot and on one that is over', () => {
+		const db = createTestDb();
+		const { ana, bob, mira } = people(db);
+		const cancelled = insertSlot(db, ana.id, { claimedBy: bob.id, joiners: [mira.id] }, NOW);
+		cancelSlot(db, cancelled.id, ana.id, NOW);
+		const over = insertSlot(
+			db,
+			ana.id,
+			{ startsAt: NOW - HOUR, endsAt: NOW, claimedBy: bob.id, joiners: [mira.id] },
+			NOW - HOUR
+		);
+		// One that ended without ever having been opened, too.
+		const overForTwo = insertSlot(
+			db,
+			ana.id,
+			{ startsAt: NOW - HOUR, endsAt: NOW, claimedBy: bob.id },
+			NOW - HOUR
+		);
+		// While they are Ana's friends, the people who were on it are told that it is over.
+		expect(code(joinSlot(db, over.id, bob.id, NOW))).toBe('ended');
+		expect(code(joinSlot(db, over.id, mira.id, NOW))).toBe('ended');
+		expect(code(joinSlot(db, overForTwo.id, bob.id, NOW))).toBe('ended');
+
+		// Neither slot is live, so unfriending leaves them exactly as they are.
+		removeFriendship(db, ana.id, bob.id, NOW);
+		removeFriendship(db, ana.id, mira.id, NOW);
+
+		for (const slot of [cancelled, over]) {
+			expect(stored(db, slot.id).claimedBy).toBe(bob.id);
+			expect(joinerIds(db, slot.id)).toEqual([mira.id]);
+			expect(joinSlot(db, slot.id, bob.id, NOW)).toEqual(NOT_VISIBLE);
+			expect(joinSlot(db, slot.id, mira.id, NOW)).toEqual(NOT_VISIBLE);
+		}
+		expect(joinSlot(db, overForTwo.id, bob.id, NOW)).toEqual(NOT_VISIBLE);
+		expect(joinSlot(db, 'no-such-slot', bob.id, NOW)).toEqual(NOT_VISIBLE);
 	});
 
 	it('cannot be used on a slot that went back to open, even by someone who was on it', () => {
@@ -556,7 +631,7 @@ describe('leaveSlot', () => {
 		expect(code(leaveSlot(db, slot.id, mira.id, NOW))).toBe('ok');
 	});
 
-	it('says nothing about a cancelled slot to a joiner who is no longer the owner’s friend', () => {
+	it('says nothing about a cancelled slot, or one that is over, to a joiner who is no longer the owner’s friend', () => {
 		const db = createTestDb();
 		const { ana, bob, mira } = people(db);
 		const cancelled = insertSlot(
@@ -565,8 +640,19 @@ describe('leaveSlot', () => {
 			{ status: 'cancelled', claimedBy: bob.id, joiners: [mira.id] },
 			NOW
 		);
+		const over = insertSlot(
+			db,
+			ana.id,
+			{ startsAt: NOW - HOUR, endsAt: NOW, claimedBy: bob.id, joiners: [mira.id] },
+			NOW - HOUR
+		);
 		removeFriendship(db, ana.id, mira.id, NOW);
 
 		expect(leaveSlot(db, cancelled.id, mira.id, NOW)).toEqual(NOT_JOINED);
+		expect(leaveSlot(db, over.id, mira.id, NOW)).toEqual(NOT_JOINED);
+		expect(leaveSlot(db, 'no-such-slot', mira.id, NOW)).toEqual(NOT_JOINED);
+		// Her rows are still there: it is the answer that is held back, not the seat that went.
+		expect(joinerIds(db, cancelled.id)).toEqual([mira.id]);
+		expect(joinerIds(db, over.id)).toEqual([mira.id]);
 	});
 });

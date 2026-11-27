@@ -2,14 +2,9 @@
 // Not for application code.
 
 import type { Db } from '#lib/server/db/open.ts';
-import {
-	slotParticipants,
-	slots,
-	type Slot,
-	type SlotStatus,
-	type User
-} from '#lib/server/db/schema.ts';
+import { slots, type Slot, type SlotStatus, type User } from '#lib/server/db/schema.ts';
 import { newId } from '#lib/server/ids.ts';
+import { seatJoiner } from '#lib/server/slots/seats.ts';
 import { createUser, updateProfile } from '#lib/server/users/index.ts';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -79,11 +74,7 @@ export function insertSlot(
 			})
 			.returning()
 			.get();
-		joiners.forEach((userId, index) => {
-			tx.insert(slotParticipants)
-				.values({ slotId: slot.id, userId, joinedAt: now + index })
-				.run();
-		});
+		joiners.forEach((userId, index) => seatJoiner(tx, slot.id, userId, now + index));
 		return slot;
 	});
 }

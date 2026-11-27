@@ -15,7 +15,7 @@ import { alias } from 'drizzle-orm/sqlite-core';
 import type { Db } from '#lib/server/db/open.ts';
 import { slots, users } from '#lib/server/db/schema.ts';
 import { areFriends, listFriends } from '#lib/server/friends/index.ts';
-import { GROUP_MAX_PEOPLE, joinersOf } from '#lib/server/slots/seats.ts';
+import { hasFreeSeat, joinersOf } from '#lib/server/slots/seats.ts';
 
 /** What every viewer of a slot gets. Times are UTC epoch milliseconds. */
 export type SlotCore = {
@@ -224,7 +224,7 @@ function classify(
 	}
 	// A mutual friend may join while there is a seat. They are told who claimed (their friend),
 	// which joiners they know, and only a number for the rest.
-	if (opened && isFriendOfViewer(row.claimedBy) && 2 + joiners.length < GROUP_MAX_PEOPLE) {
+	if (opened && isFriendOfViewer(row.claimedBy) && hasFreeSeat(joiners.length)) {
 		const known = joiners.filter((joiner) => isFriendOfViewer(joiner.userId));
 		return {
 			...core,

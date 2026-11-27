@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { createDeviceLink, redeemDeviceLink } from '#lib/server/auth/device-links.ts';
 import {
@@ -35,6 +36,26 @@ describe('cleanUp', () => {
 		expect(cleanUp(db, NOW).slots).toBe(3);
 		const left = db.select({ id: slots.id }).from(slots).all();
 		expect(left.map((slot) => slot.id).sort()).toEqual(keep.map((slot) => slot.id).sort());
+	});
+
+	it('forgets that a slot was opened to mutual friends once it has ended with nobody having joined', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		const mira = insertUser(db, { displayName: 'Mira' }, NOW);
+		const ended = { startsAt: NOW - 2 * HOUR, endsAt: NOW - HOUR, claimedBy: bob.id };
+		const nobodyJoined = insertSlot(db, ana.id, { ...ended, openedAt: NOW - 2 * HOUR }, NOW);
+		const joined = insertSlot(db, ana.id, { ...ended, joiners: [mira.id] }, NOW);
+		const stillOn = insertSlot(db, ana.id, { claimedBy: bob.id, openedAt: NOW }, NOW);
+		const row = (id: string) => db.select().from(slots).where(eq(slots.id, id)).get();
+
+		// Kept, as every ended claimed slot is: none of these counts as deleted.
+		expect(cleanUp(db, NOW).slots).toBe(0);
+
+		// The row is now what it would be had it never been opened.
+		expect(row(nobodyJoined.id)).toEqual({ ...nobodyJoined, openedAt: null });
+		expect(row(joined.id)).toEqual(joined);
+		expect(row(stillOn.id)).toEqual(stillOn);
 	});
 
 	it('deletes device links a day after they expired or were used', () => {

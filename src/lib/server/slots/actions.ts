@@ -185,8 +185,11 @@ export function cancelSlot(
 	);
 }
 
-/** A fresh object each time: callers own the result they get. */
-function notVisible() {
+/**
+ * The one answer for a slot the person may not see, whatever the reason (also `joinSlot`'s, in
+ * group.ts). A fresh object each time: callers own the result they get.
+ */
+export function notVisible() {
 	return err('not_visible', "That one's gone — see who else is free");
 }
 
