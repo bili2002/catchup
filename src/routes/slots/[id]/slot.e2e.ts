@@ -33,6 +33,19 @@ function title(page: Page) {
 	return page.getByRole('heading', { level: 1 });
 }
 
+/**
+ * Opens `path` with the page's clock stopped from before it loads: time on the page moves only
+ * when the test calls `page.clock.fastForward`. So the page never refreshes by itself while the
+ * test is busy, however slow the machine, and its 15-second timer starts at exactly zero.
+ */
+async function openWithClockStopped(page: Page, path: string): Promise<void> {
+	const start = new Date();
+	await page.clock.install({ time: start });
+	await page.clock.pauseAt(start);
+	await page.goto(path);
+	await hydrated(page);
+}
+
 /** A second person's browser, signed in and on `path`. Close its context when done. */
 async function openAs(browser: Browser, user: User, path: string): Promise<Page> {
 	const context = await browser.newContext({ timezoneId: 'UTC' });
@@ -81,6 +94,9 @@ test('a friend claims and sees the call buttons; the owner sees who is calling',
 
 	await expect(title(page)).toHaveText(`It's yours — call Ana ${betweenAndDay(slot)}`);
 	await expect(page).toHaveURL(`/slots/${slot.id}`);
+	// Bob's own action: a screen reader hears the new title once, not a status line as well.
+	await expect(page).toHaveTitle(`It's yours — call Ana ${betweenAndDay(slot)} · Catchup`);
+	await expect(page.getByRole('status').filter({ hasText: "It's yours" })).toHaveCount(0);
 	await expect(page.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveAttribute(
 		'href',
 		'https://wa.me/15550100'
@@ -106,7 +122,11 @@ test('a friend claims and sees the call buttons; the owner sees who is calling',
 	await anaPage.context().close();
 });
 
-test('a third friend sees "Taken" without the name of who has it', async ({ page, context }) => {
+test('a third friend sees "Taken" without the name of who has it, and can change nothing', async ({
+	page,
+	context,
+	baseURL
+}) => {
 	const ana = seedUser({ displayName: 'Ana', phone: '+15550100', reachNote: 'WhatsApp is best' });
 	const bob = seedUser({ displayName: 'Bob', phone: '+15550101' });
 	const niko = seedUser({ displayName: 'Niko' });
@@ -126,6 +146,14 @@ test('a third friend sees "Taken" without the name of who has it', async ({ page
 	expect(source).not.toContain('15550100');
 	expect(source).not.toContain('15550101');
 	expect(source).not.toContain('WhatsApp');
+
+	// A friend, but neither the holder nor the owner: giving back and cancelling are not his.
+	for (const action of ['release', 'cancel', 'claim']) {
+		expect(await postAction(page.request, `/slots/${slot.id}?/${action}`, baseURL!), action).toBe(
+			action === 'claim' ? `/slots/${slot.id}?lost=1` : `/slots/${slot.id}`
+		);
+	}
+	expect(stored(slot)).toMatchObject({ status: 'claimed', claimedBy: bob.id, releasedBy: null });
 });
 
 test('the friend who taps a moment too late gets the kind message, not an error', async ({
@@ -140,8 +168,8 @@ test('the friend who taps a moment too late gets the kind message, not an error'
 	befriend(ana, niko);
 	const slot = seedSlot(ana);
 	await signIn(context, niko);
-	await page.goto(`/slots/${slot.id}`);
-	await hydrated(page);
+	// Stopped, so Niko's page cannot learn of Bob's claim by refreshing before Niko taps.
+	await openWithClockStopped(page, `/slots/${slot.id}`);
 	const bobPage = await openAs(browser, bob, `/slots/${slot.id}`);
 
 	// Both have the button in front of them. Bob is first.
@@ -387,9 +415,7 @@ test.describe('staying fresh', () => {
 		befriend(ana, bob);
 		const slot = seedSlot(ana);
 		await signIn(context, ana);
-		await page.clock.install();
-		await page.goto(`/slots/${slot.id}`);
-		await hydrated(page);
+		await openWithClockStopped(page, `/slots/${slot.id}`);
 		await expect(page.getByText('Open to your friends')).toBeVisible();
 		let loads = 0;
 		page.on('load', () => loads++);
@@ -398,13 +424,17 @@ test.describe('staying fresh', () => {
 
 		expect(claimSlot(seedDb(), slot.id, bob.id, Date.now()).ok).toBe(true);
 		// Not yet: the page asks every 15 seconds, not more often.
-		await page.clock.fastForward(14_000);
+		await page.clock.fastForward(14_999);
 		expect(requests).toEqual([]);
 		await expect(page.getByText('Open to your friends')).toBeVisible();
 
-		await page.clock.fastForward(1_000);
+		await page.clock.fastForward(1);
 
 		await expect(title(page)).toHaveText(`Bob will call you ${betweenAndDay(slot)}`);
+		// Nobody navigated, so nothing announces the new title: the status region says it instead.
+		await expect(
+			page.getByRole('status').filter({ hasText: `Bob will call you ${betweenAndDay(slot)}` })
+		).toHaveCount(1);
 		await expect(page.getByRole('link', { name: 'WhatsApp', exact: true })).toHaveAttribute(
 			'href',
 			'https://wa.me/15550101'
@@ -421,10 +451,8 @@ test.describe('staying fresh', () => {
 		befriend(ana, bob);
 		const slot = seedSlot(ana);
 		await signIn(context, ana);
-		await page.clock.install();
 		const setVisible = await controlVisibility(page);
-		await page.goto(`/slots/${slot.id}`);
-		await hydrated(page);
+		await openWithClockStopped(page, `/slots/${slot.id}`);
 		await expect(page.getByText('Open to your friends')).toBeVisible();
 		const requests: string[] = [];
 		page.on('request', (request) => requests.push(new URL(request.url()).pathname));
@@ -441,15 +469,38 @@ test.describe('staying fresh', () => {
 		await expect(title(page)).toHaveText(`Bob will call you ${betweenAndDay(slot)}`);
 	});
 
+	test('coming back to the window brings the news at once, without waiting for the timer', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		const bob = seedUser({ displayName: 'Bob' });
+		befriend(ana, bob);
+		const slot = seedSlot(ana);
+		await signIn(context, ana);
+		await openWithClockStopped(page, `/slots/${slot.id}`);
+		await expect(page.getByText('Open to your friends')).toBeVisible();
+		const requests: string[] = [];
+		page.on('request', (request) => requests.push(new URL(request.url()).pathname));
+
+		expect(claimSlot(seedDb(), slot.id, bob.id, Date.now()).ok).toBe(true);
+		// What a browser fires when its window is clicked back into: often both, one refresh.
+		await page.evaluate(() => {
+			window.dispatchEvent(new Event('focus'));
+			window.dispatchEvent(new Event('pageshow'));
+		});
+
+		await expect(title(page)).toHaveText(`Bob will call you ${betweenAndDay(slot)}`);
+		expect(requests.filter((path) => path === '/health')).toHaveLength(1);
+	});
+
 	test('losing the connection leaves the call buttons on screen', async ({ page, context }) => {
 		const ana = seedUser({ displayName: 'Ana', phone: '+15550100' });
 		const bob = seedUser({ displayName: 'Bob' });
 		befriend(ana, bob);
 		const slot = seedSlot(ana, { claimedBy: bob.id });
 		await signIn(context, bob);
-		await page.clock.install();
-		await page.goto(`/slots/${slot.id}`);
-		await hydrated(page);
+		await openWithClockStopped(page, `/slots/${slot.id}`);
 		const whatsApp = page.getByRole('link', { name: 'WhatsApp', exact: true });
 		await expect(whatsApp).toBeVisible();
 		let loads = 0;
@@ -474,6 +525,9 @@ test.describe('staying fresh', () => {
 		await page.clock.fastForward(15_000);
 
 		await expect(title(page)).toHaveText('Ana had to cancel this one');
+		await expect(
+			page.getByRole('status').filter({ hasText: 'Ana had to cancel this one' })
+		).toHaveCount(1);
 		await expect(whatsApp).toHaveCount(0);
 		expect(loads).toBe(0);
 	});
@@ -505,6 +559,252 @@ test('a claim tapped while offline says so and can be tapped again', async ({ pa
 
 	await expect(title(page)).toContainText("It's yours — call Ana");
 	expect(stored(slot)).toMatchObject({ status: 'claimed', claimedBy: bob.id });
+});
+
+test('a confirm tapped while offline keeps the call buttons, says so, and works when back', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana', phone: '+15550100' });
+	const bob = seedUser({ displayName: 'Bob' });
+	befriend(ana, bob);
+	const slot = seedSlot(ana, { claimedBy: bob.id });
+	await signIn(context, bob);
+	await page.goto(`/slots/${slot.id}`);
+	await hydrated(page);
+	const whatsApp = page.getByRole('link', { name: 'WhatsApp', exact: true });
+	const giveBack = page.getByRole('button', { name: 'Yes, give it back' });
+	await page.getByText("Can't make it", { exact: true }).click();
+
+	await context.setOffline(true);
+	await giveBack.click();
+
+	await expect(
+		page.getByRole('status').filter({
+			hasText: "You're offline, so nothing was changed. Tap again in a moment."
+		})
+	).toBeVisible();
+	// Still the same page: the way to start the call is not lost to an error page.
+	await expect(page).toHaveURL(`/slots/${slot.id}`);
+	await expect(whatsApp).toBeVisible();
+	await expect(giveBack).toBeEnabled();
+	expect(stored(slot)).toMatchObject({ status: 'claimed', claimedBy: bob.id });
+
+	await context.setOffline(false);
+	await giveBack.click();
+
+	await expect(page.getByRole('status').filter({ hasText: 'You gave it back.' })).toBeVisible();
+	expect(stored(slot)).toMatchObject({ status: 'open', claimedBy: null, releasedBy: bob.id });
+});
+
+test('a claim the server refuses before the action runs shows the server’s reason', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	const bob = seedUser({ displayName: 'Bob' });
+	befriend(ana, bob);
+	const slot = seedSlot(ana);
+	await signIn(context, bob);
+	await page.goto(`/slots/${slot.id}`);
+	await hydrated(page);
+	// What SvelteKit answers when the Origin header is not the site's own.
+	await page.route(
+		(url) => url.search.startsWith('?/claim'),
+		(route) =>
+			route.fulfill({
+				status: 403,
+				contentType: 'application/json',
+				body: JSON.stringify({ message: 'Cross-site POST form submissions are forbidden' })
+			})
+	);
+
+	await page.getByRole('button', { name: 'Claim this call' }).click();
+
+	await expect(
+		page.getByRole('status').filter({
+			hasText: "Cross-site POST form submissions are forbidden, so the call isn't yours yet."
+		})
+	).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Claim this call' })).toBeEnabled();
+	expect(stored(slot).status).toBe('open');
+});
+
+test('the confirm button is off while its post is under way, so a double tap is one post', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	const bob = seedUser({ displayName: 'Bob' });
+	befriend(ana, bob);
+	const slot = seedSlot(ana, { claimedBy: bob.id });
+	await signIn(context, bob);
+	await page.goto(`/slots/${slot.id}`);
+	await hydrated(page);
+	let posts = 0;
+	let letThrough: () => void = () => {};
+	const held = new Promise<void>((resolve) => (letThrough = resolve));
+	await page.route(
+		(url) => url.search.startsWith('?/release'),
+		async (route) => {
+			posts++;
+			await held;
+			await route.continue();
+		}
+	);
+	const giveBack = page.getByRole('button', { name: 'Yes, give it back' });
+	await page.getByText("Can't make it", { exact: true }).click();
+
+	await giveBack.click();
+	await expect(giveBack).toBeDisabled();
+	// The second tap of a double tap lands on a button that is off.
+	await giveBack.click({ force: true });
+	letThrough();
+
+	// With two posts the second would answer without the acknowledgement and win.
+	await expect(
+		page.getByRole('status').filter({ hasText: "You gave it back. Ana sees it's open again." })
+	).toBeVisible();
+	await expect(page).toHaveURL(`/slots/${slot.id}?released=1`);
+	expect(posts).toBe(1);
+});
+
+test('an owner whose page still shows the slot as open does not cancel a call claimed meanwhile', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	const bob = seedUser({ displayName: 'Bob', phone: '+15550101' });
+	befriend(ana, bob);
+	const slot = seedSlot(ana);
+	await signIn(context, ana);
+	// Stopped, so the page cannot learn of the claim by refreshing: the tab stays stale.
+	await openWithClockStopped(page, `/slots/${slot.id}`);
+	await expect(page.getByText('Open to your friends')).toBeVisible();
+	expect(claimSlot(seedDb(), slot.id, bob.id, Date.now()).ok).toBe(true);
+
+	await page.getByText('Cancel', { exact: true }).click();
+	await expect(page.getByText('Cancel this one? Your friends will stop seeing it.')).toBeVisible();
+	await page.getByRole('button', { name: 'Yes, cancel it' }).click();
+
+	// Not cancelled: the warning was for a slot nobody had taken.
+	await expect(title(page)).toHaveText(`Bob will call you ${betweenAndDay(slot)}`);
+	await expect(
+		page.getByRole('status').filter({
+			hasText: 'Bob just claimed this — cancel again if you still need to'
+		})
+	).toBeVisible();
+	await expect(page).toHaveURL(`/slots/${slot.id}?claimed=1`);
+	expect(stored(slot)).toMatchObject({ status: 'claimed', claimedBy: bob.id });
+
+	// From here the warning says what cancelling does, and confirming it cancels.
+	await expect(page.getByRole('button', { name: 'Yes, cancel it' })).toBeHidden();
+	await page.getByText('Cancel', { exact: true }).click();
+	await expect(
+		page.getByText('Cancel this one? Bob will see that you had to cancel.')
+	).toBeVisible();
+	await page.getByRole('button', { name: 'Yes, cancel it' }).click();
+
+	await expect(title(page)).toHaveText('Cancelled');
+	expect(stored(slot)).toMatchObject({ status: 'cancelled', claimedBy: bob.id });
+});
+
+test('what one slot page remembers does not move on to the next slot', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	const first = seedSlot(ana, { note: 'first' });
+	const second = seedSlot(ana, { note: 'second', startsAt: Date.now() + 3 * HOUR_MS });
+	await signIn(context, ana);
+	await page.goto(`/slots/${first.id}`);
+	await hydrated(page);
+	await page.getByText('Cancel', { exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Yes, cancel it' })).toBeVisible();
+	let loads = 0;
+	page.on('load', () => loads++);
+
+	// Followed inside the app, as from the feed or a notification: the same view, another slot.
+	await page.evaluate((href) => {
+		const link = Object.assign(document.createElement('a'), { href, textContent: 'next' });
+		document.body.append(link);
+		link.click();
+	}, `/slots/${second.id}`);
+
+	await expect(page.getByText('“second”')).toBeVisible();
+	expect(loads).toBe(0);
+	// An open confirm here would cancel the second slot on one tap.
+	await expect(page.getByRole('button', { name: 'Yes, cancel it' })).toBeHidden();
+});
+
+test.describe('on a 375 px phone', () => {
+	test.use({ viewport: { width: 375, height: 740 } });
+
+	/** What sticks out past the right edge of the screen, if anything. */
+	function overflowing(page: Page): Promise<string[]> {
+		return page.evaluate(() => {
+			const sticking = [...document.querySelectorAll('main *')]
+				.filter((element) => element.getBoundingClientRect().right > window.innerWidth + 0.5)
+				.map((element) => `${element.tagName.toLowerCase()}: ${element.textContent?.trim()}`);
+			if (document.documentElement.scrollWidth > window.innerWidth)
+				sticking.push('the page scrolls');
+			return sticking;
+		});
+	}
+
+	test('names and notes of the greatest length, with no spaces, stay inside the page', async ({
+		page,
+		context,
+		browser
+	}) => {
+		// 40 characters is the longest name; 80 the longest note of either kind.
+		const longAna = `Ana${'a'.repeat(37)}`;
+		const longBob = `Bob${'b'.repeat(37)}`;
+		const ana = seedUser({ displayName: longAna, phone: '+15550100', reachNote: 'w'.repeat(80) });
+		const bob = seedUser({ displayName: longBob, phone: '+15550101', reachNote: 'x'.repeat(80) });
+		const niko = seedUser({ displayName: 'Niko' });
+		befriend(ana, bob);
+		befriend(ana, niko);
+		const open = seedSlot(ana, { note: 'n'.repeat(80) });
+		const claimed = seedSlot(ana, {
+			note: 'n'.repeat(80),
+			startsAt: Date.now() + 3 * HOUR_MS,
+			claimedBy: bob.id
+		});
+		const cancelled = seedSlot(ana, {
+			startsAt: Date.now() + 6 * HOUR_MS,
+			claimedBy: bob.id,
+			status: 'cancelled'
+		});
+		await signIn(context, bob);
+
+		await page.goto(`/slots/${open.id}`);
+		await expect(title(page)).toContainText(`${longAna} is free`);
+		expect(await overflowing(page)).toEqual([]);
+
+		// The claimer's page, with the confirm open: its warning names the owner twice.
+		await page.goto(`/slots/${claimed.id}`);
+		await page.getByText("Can't make it", { exact: true }).click();
+		await expect(page.getByText('Give this call back?')).toBeVisible();
+		expect(await overflowing(page)).toEqual([]);
+
+		await page.goto(`/slots/${cancelled.id}`);
+		await expect(title(page)).toContainText('had to cancel this one');
+		expect(await overflowing(page)).toEqual([]);
+
+		// The owner's page, with the claimer's long name in the heading and in the warning.
+		const anaPage = await openAs(browser, ana, `/slots/${claimed.id}`);
+		await anaPage.getByText('Cancel', { exact: true }).click();
+		await expect(anaPage.getByText('Cancel this one?')).toBeVisible();
+		expect(await overflowing(anaPage)).toEqual([]);
+		await anaPage.context().close();
+
+		// "Taken", with the owner's long name in the line under it.
+		const nikoPage = await openAs(browser, niko, `/slots/${claimed.id}`);
+		await expect(title(nikoPage)).toHaveText('Taken');
+		expect(await overflowing(nikoPage)).toEqual([]);
+		await nikoPage.context().close();
+	});
 });
 
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
@@ -591,5 +891,34 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await expect(anaPage).toHaveURL(`/slots/${slot.id}?cancelled=1`);
 		expect(stored(slot).status).toBe('cancelled');
 		await anaPage.context().close();
+	});
+
+	test('a stale owner page cannot cancel a call that was claimed meanwhile', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		const bob = seedUser({ displayName: 'Bob' });
+		befriend(ana, bob);
+		const slot = seedSlot(ana);
+		await signIn(context, ana);
+		await page.goto(`/slots/${slot.id}`);
+		// Without scripts nothing refreshes the page: it can be any age when the owner taps.
+		expect(claimSlot(seedDb(), slot.id, bob.id, Date.now()).ok).toBe(true);
+
+		await page.getByText('Cancel', { exact: true }).click();
+		await page.getByRole('button', { name: 'Yes, cancel it' }).click();
+
+		await expect(title(page)).toHaveText(`Bob will call you ${betweenAndDay(slot)}`);
+		await expect(
+			page.getByRole('status').filter({ hasText: 'Bob just claimed this' })
+		).toBeVisible();
+		expect(stored(slot)).toMatchObject({ status: 'claimed', claimedBy: bob.id });
+
+		await page.getByText('Cancel', { exact: true }).click();
+		await page.getByRole('button', { name: 'Yes, cancel it' }).click();
+
+		await expect(title(page)).toHaveText('Cancelled');
+		expect(stored(slot).status).toBe('cancelled');
 	});
 });

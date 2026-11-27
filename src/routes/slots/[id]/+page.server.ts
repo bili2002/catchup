@@ -9,7 +9,7 @@ import type { Actions, PageServerLoad } from './$types';
 //
 // Every action answers with a redirect back to this page, whatever the rules said. The page then
 // shows the slot as it now is for this viewer, which is the right answer to each refusal too: a
-// second tap, a slot that ended meanwhile, one that was never theirs to see. Three outcomes add a
+// second tap, a slot that ended meanwhile, one that was never theirs to see. Four outcomes add a
 // flag to the address so the page can say what just happened; see `noticeFor`.
 
 /**
@@ -54,12 +54,36 @@ export const actions: Actions = {
 		redirect(303, `${url.pathname}?released=1`);
 	},
 
-	/** The owner takes the slot back. Cancelling twice is still "cancelled". */
-	cancel: ({ locals, params, url }) => {
+	/**
+	 * The owner takes the slot back. Cancelling twice is still "cancelled".
+	 *
+	 * The form says which slot its warning was written for (`expected`: `open` or `claimed`). An
+	 * owner whose page still showed the slot as open was told "Your friends will stop seeing it".
+	 * If a friend has claimed it since, that is no longer what cancelling does (it calls off
+	 * someone's call), so nothing is cancelled: the owner goes back to the page, which now shows
+	 * who will call, and can cancel from there with the right warning in front of them.
+	 */
+	cancel: async ({ locals, params, url, request }) => {
 		const me = locals.user;
 		if (!me) redirect(303, '/welcome');
 
-		const cancelled = cancelSlot(getDb(), params.id, me.id, Date.now());
+		const expected = (await request.formData()).get('expected');
+		const db = getDb();
+		const now = Date.now();
+		// One transaction, so no claim can land between the look and the cancel.
+		const cancelled = db.transaction(
+			() => {
+				if (
+					expected === 'open' &&
+					getSlotForViewer(db, params.id, me.id, now)?.view === 'mine-claimed'
+				) {
+					return null;
+				}
+				return cancelSlot(db, params.id, me.id, now);
+			},
+			{ behavior: 'immediate' }
+		);
+		if (!cancelled) redirect(303, `${url.pathname}?claimed=1`);
 		if (cancelled.ok) notifySlotCancelled(params.id, cancelled.value.previousClaimerId);
 		else if (cancelled.error.code !== 'already_cancelled') redirect(303, url.pathname);
 		redirect(303, `${url.pathname}?cancelled=1`);

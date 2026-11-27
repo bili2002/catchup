@@ -6,9 +6,11 @@ import { claimSlot } from '#lib/server/slots/index.ts';
 import {
 	dayPhrase,
 	describeWhen,
+	detailFor,
 	headingFor,
 	LOST_RACE_MESSAGE,
 	noticeFor,
+	statusFor,
 	whatsAppNumber,
 	type When
 } from './slot-page.ts';
@@ -84,6 +86,7 @@ describe('noticeFor', () => {
 		expect(noticeFor(query('lost=1'), 'taken')).toBe('lost');
 		expect(noticeFor(query('released=1'), 'open')).toBe('released');
 		expect(noticeFor(query('cancelled=1'), null)).toBe('cancelled');
+		expect(noticeFor(query('claimed=1'), 'mine-claimed')).toBe('claimed');
 	});
 
 	it('says nothing without a flag', () => {
@@ -103,6 +106,12 @@ describe('noticeFor', () => {
 		// A flag typed onto a slot that is still there says nothing about it.
 		expect(noticeFor(query('cancelled=1'), 'open')).toBeNull();
 		expect(noticeFor(query('cancelled=1'), 'mine-open')).toBeNull();
+		// The friend gave it back again, or the owner is not the one reading.
+		expect(noticeFor(query('claimed=1'), 'mine-open')).toBeNull();
+		expect(noticeFor(query('claimed=1'), 'mine-released')).toBeNull();
+		expect(noticeFor(query('claimed=1'), 'claimed-by-me')).toBeNull();
+		expect(noticeFor(query('claimed=1'), 'taken')).toBeNull();
+		expect(noticeFor(query('claimed=1'), null)).toBeNull();
 	});
 });
 
@@ -149,6 +158,53 @@ describe('headingFor', () => {
 	it('has one heading for every slot the viewer cannot see, and one for their own cancelling', () => {
 		expect(headingFor(null, null, null)).toBe("That one's gone");
 		expect(headingFor(null, null, 'cancelled')).toBe('Cancelled');
+	});
+});
+
+describe('statusFor and detailFor', () => {
+	const when: When = { from: '18:00', to: '19:00', range: '18:00–19:00', day: 'today' };
+	const core = { id: 'slot', ownerName: 'Ana', startsAt: 0, endsAt: 1, note: null };
+	const contact = { phone: null, reachNote: null };
+	const mineClaimed = { ...core, view: 'mine-claimed', claimerName: 'Bob', contact } as const;
+
+	it('acknowledges a call given back, naming who sees it open again', () => {
+		expect(statusFor({ ...core, view: 'open' }, 'released')).toBe(
+			"You gave it back. Ana sees it's open again."
+		);
+	});
+
+	it('tells the owner who claimed the slot they were about to cancel as an open one', () => {
+		expect(statusFor(mineClaimed, 'claimed')).toBe(
+			'Bob just claimed this — cancel again if you still need to'
+		);
+	});
+
+	it('has no status line otherwise', () => {
+		expect(statusFor({ ...core, view: 'open' }, null)).toBe('');
+		expect(statusFor(mineClaimed, null)).toBe('');
+		expect(statusFor({ ...core, view: 'taken' }, 'lost')).toBe('');
+		expect(statusFor(null, 'cancelled')).toBe('');
+		expect(statusFor(null, null)).toBe('');
+	});
+
+	it('says under "Taken" whose slot it was and when, and never who has it', () => {
+		expect(detailFor({ ...core, view: 'taken' }, when, null)).toBe('Ana · 18:00–19:00 today');
+		expect(detailFor({ ...core, view: 'taken' }, when, 'lost')).toBe('Ana · 18:00–19:00 today');
+	});
+
+	it('says when the cancelled call would have been', () => {
+		expect(detailFor({ ...core, view: 'cancelled-on-me' }, when, null)).toBe('18:00–19:00 today');
+	});
+
+	it('says what cancelling did, only to the one who just cancelled', () => {
+		expect(detailFor(null, null, 'cancelled')).toBe("Your friends won't see it any more.");
+		expect(detailFor(null, null, null)).toBe('');
+	});
+
+	it('has no line under the heading of a slot there is something to do on', () => {
+		expect(detailFor({ ...core, view: 'open' }, when, 'released')).toBe('');
+		expect(detailFor(mineClaimed, when, 'claimed')).toBe('');
+		expect(detailFor({ ...core, view: 'mine-open' }, when, null)).toBe('');
 	});
 });
 

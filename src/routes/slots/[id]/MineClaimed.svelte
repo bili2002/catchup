@@ -1,11 +1,13 @@
 <!--
 	@component
 	The viewer's own slot once a friend holds it (`mine-claimed`): who will call and when, how to
-	reach them in case the owner wants to start, and a way to cancel after a confirm.
+	reach them in case the owner wants to start, and a way to cancel after a confirm. The cancel
+	form says it was shown for a claimed slot (`expected`), see the `cancel` action.
 -->
 <script lang="ts">
 	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
 	import ContactLinks from './ContactLinks.svelte';
+	import SlotNote from './SlotNote.svelte';
 
 	type Props = {
 		heading: string;
@@ -19,7 +21,7 @@
 
 <div class="card stack settled">
 	<h1 class="page-title">{heading}</h1>
-	{#if note}<p class="note">“{note}”</p>{/if}
+	<SlotNote {note} />
 	<ContactLinks name={claimerName} {contact} />
 </div>
 
@@ -28,18 +30,8 @@
 	action="?/cancel"
 	confirmLabel="Yes, cancel it"
 	cancelLabel="Keep it"
+	fields={{ expected: 'claimed' }}
 	button
 >
 	Cancel this one? {claimerName} will see that you had to cancel.
 </ConfirmDetails>
-
-<style>
-	.settled {
-		border-color: var(--color-accent);
-		background: var(--color-accent-soft);
-	}
-
-	.note {
-		overflow-wrap: anywhere;
-	}
-</style>
