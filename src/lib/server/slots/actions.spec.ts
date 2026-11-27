@@ -14,6 +14,7 @@ import {
 	SLOT_MIN_MS,
 	SLOT_NOTE_MAX_LENGTH
 } from '#lib/server/slots/index.ts';
+import { joinersOf } from '#lib/server/slots/seats.ts';
 
 const NOW = Date.UTC(2026, 10, 26, 12, 0);
 const MINUTE = 60 * 1000;
@@ -261,6 +262,37 @@ describe('cancelSlot', () => {
 		expect(stored(db, slot.id)).toEqual({ ...slot, status: 'cancelled', cancelledAt: NOW + 5 });
 	});
 
+	it('returns the joiners too, in the order they joined, and keeps their rows on the slot', () => {
+		const db = createTestDb();
+		const { ana, bob, mira, niko } = people(db);
+		addFriendship(db, ana.id, niko.id, NOW);
+		const slot = insertSlot(db, ana.id, { claimedBy: bob.id, joiners: [niko.id, mira.id] }, NOW);
+
+		expect(cancelSlot(db, slot.id, ana.id, NOW + 5)).toEqual({
+			ok: true,
+			value: { previousClaimerId: bob.id, joinerIds: [niko.id, mira.id] }
+		});
+		expect(stored(db, slot.id)).toEqual({ ...slot, status: 'cancelled', cancelledAt: NOW + 5 });
+		// That is how the joiners still see it, as cancelled, until it would have ended.
+		expect(joinersOf(db, slot.id).map((joiner) => joiner.userId)).toEqual([niko.id, mira.id]);
+	});
+
+	it('works the same inside a caller’s own write transaction, as the slot page calls it', () => {
+		const db = createTestDb();
+		const { ana, bob, mira } = people(db);
+		const slot = insertSlot(db, ana.id, { claimedBy: bob.id, joiners: [mira.id] }, NOW);
+
+		const cancelled = db.transaction(() => cancelSlot(db, slot.id, ana.id, NOW + 5), {
+			behavior: 'immediate'
+		});
+
+		expect(cancelled).toEqual({
+			ok: true,
+			value: { previousClaimerId: bob.id, joinerIds: [mira.id] }
+		});
+		expect(stored(db, slot.id).status).toBe('cancelled');
+	});
+
 	it('cancels a slot that is under way', () => {
 		const db = createTestDb();
 		const { ana } = people(db);
@@ -432,6 +464,74 @@ describe('releaseSlot', () => {
 			claimedBy: null,
 			claimedAt: null,
 			releasedBy: bob.id
+		});
+	});
+
+	it('with joiners, puts the earliest in the claimer’s place instead of reopening', () => {
+		const db = createTestDb();
+		const { ana, bob, mira, niko } = people(db);
+		addFriendship(db, ana.id, niko.id, NOW);
+		// Niko joined first. He is no friend of Mira's, who stays on all the same.
+		const slot = insertSlot(db, ana.id, { claimedBy: bob.id, joiners: [niko.id, mira.id] }, NOW);
+
+		expect(releaseSlot(db, slot.id, bob.id, NOW + 50)).toEqual({
+			ok: true,
+			value: { promotedId: niko.id }
+		});
+
+		// Claimed since the moment Niko joined, still opened, and nobody named as having left.
+		expect(stored(db, slot.id)).toEqual({ ...slot, claimedBy: niko.id, claimedAt: NOW });
+		expect(stored(db, slot.id)).toMatchObject({ status: 'claimed', releasedBy: null });
+		expect(joinersOf(db, slot.id)).toEqual([{ userId: mira.id, name: 'Mira', joinedAt: NOW + 1 }]);
+	});
+
+	it('promotes one joiner after another, then reopens when the last person gives it back', () => {
+		const db = createTestDb();
+		const { ana, bob, mira, niko } = people(db);
+		addFriendship(db, ana.id, niko.id, NOW);
+		const slot = insertSlot(db, ana.id, { claimedBy: bob.id, joiners: [mira.id, niko.id] }, NOW);
+
+		expect(releaseSlot(db, slot.id, bob.id, NOW + 1)).toMatchObject({
+			value: { promotedId: mira.id }
+		});
+		// Bob's claim is gone: a second tap finds nothing of his to give back.
+		expect(code(releaseSlot(db, slot.id, bob.id, NOW + 2))).toBe('not_found');
+		expect(releaseSlot(db, slot.id, mira.id, NOW + 3)).toMatchObject({
+			value: { promotedId: niko.id }
+		});
+		expect(releaseSlot(db, slot.id, niko.id, NOW + 4)).toEqual({
+			ok: true,
+			value: { promotedId: null }
+		});
+
+		// A slot back in `open` has no joiners and is not opened.
+		expect(stored(db, slot.id)).toEqual({
+			...slot,
+			status: 'open',
+			claimedBy: null,
+			claimedAt: null,
+			releasedBy: niko.id,
+			openedAt: null
+		});
+		expect(joinersOf(db, slot.id)).toEqual([]);
+	});
+
+	it('closes an opened slot nobody joined when it is given back, so the next claim starts as a call for two', () => {
+		const db = createTestDb();
+		const { ana, bob, mira } = people(db);
+		const slot = insertSlot(db, ana.id, { claimedBy: bob.id, openedAt: NOW }, NOW);
+
+		expect(releaseSlot(db, slot.id, bob.id, NOW + 1)).toEqual({
+			ok: true,
+			value: { promotedId: null }
+		});
+		expect(stored(db, slot.id)).toMatchObject({ status: 'open', openedAt: null });
+
+		claimSlot(db, slot.id, mira.id, NOW + 2);
+		expect(stored(db, slot.id)).toMatchObject({
+			status: 'claimed',
+			claimedBy: mira.id,
+			openedAt: null
 		});
 	});
 

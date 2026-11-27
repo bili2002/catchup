@@ -10,6 +10,7 @@ import { createTestDb, migrateDb, openDb, type Db } from '#lib/server/db/open.ts
 import { friendships, pushSubscriptions, sessions, slots, users } from '#lib/server/db/schema.ts';
 import { addFriendship } from '#lib/server/friends/index.ts';
 import { newId } from '#lib/server/ids.ts';
+import { joinersOf, seatJoiner } from '#lib/server/slots/seats.ts';
 
 const NOW = Date.UTC(2026, 10, 26, 12, 0);
 
@@ -47,6 +48,37 @@ describe('createTestDb', () => {
 		expect(left[0]).toMatchObject({ claimedBy: null, status: 'claimed' });
 	});
 
+	it('deletes a joiner’s seat with the slot it is on, and with the person', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		const mira = insertUser(db, { displayName: 'Mira' }, NOW);
+		const teo = insertUser(db, { displayName: 'Teo' }, NOW);
+		const going = insertSlot(db, ana.id, { claimedBy: bob.id, joiners: [mira.id, teo.id] }, NOW);
+		const staying = insertSlot(db, bob.id, { claimedBy: ana.id, joiners: [mira.id, teo.id] }, NOW);
+		const seats = () => db.all(sql`select slot_id, user_id from slot_participants`);
+		expect(seats()).toHaveLength(4);
+
+		db.delete(slots).where(eq(slots.id, going.id)).run();
+		expect(seats()).toHaveLength(2);
+		expect(joinersOf(db, staying.id).map((joiner) => joiner.userId)).toEqual([mira.id, teo.id]);
+
+		db.delete(users).where(eq(users.id, mira.id)).run();
+		expect(seats()).toEqual([{ slot_id: staying.id, user_id: teo.id }]);
+	});
+
+	it('refuses a seat for a slot or a person that is not there, and a second seat for the same person', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		const mira = insertUser(db, { displayName: 'Mira' }, NOW);
+		const slot = insertSlot(db, ana.id, { claimedBy: bob.id, joiners: [mira.id] }, NOW);
+
+		expect(() => seatJoiner(db, 'no-such-slot', mira.id, NOW)).toThrow(/FOREIGN KEY/);
+		expect(() => seatJoiner(db, slot.id, 'nobody', NOW)).toThrow(/FOREIGN KEY/);
+		expect(() => seatJoiner(db, slot.id, mira.id, NOW + 1)).toThrow(/UNIQUE|PRIMARY KEY/);
+	});
+
 	it('refuses a friendship stored the wrong way round and an unknown slot status', () => {
 		const db = createTestDb();
 		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
@@ -72,6 +104,7 @@ describe('migrateDb', () => {
 		'device_links',
 		'friendships',
 		'slots',
+		'slot_participants',
 		'push_subscriptions'
 	];
 
@@ -102,10 +135,11 @@ describe('migrateDb', () => {
 		migrateDb(db);
 		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
 		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		const mira = insertUser(db, { displayName: 'Mira' }, NOW);
 		const session = getUserBySessionToken(db, createSession(db, ana.id, NOW))!.session;
 		createDeviceLink(db, ana.id, { ttlMs: 1000, sessionId: session.id }, NOW);
 		addFriendship(db, ana.id, bob.id, NOW);
-		insertSlot(db, ana.id, { claimedBy: bob.id }, NOW);
+		insertSlot(db, ana.id, { claimedBy: bob.id, joiners: [mira.id] }, NOW);
 		db.insert(pushSubscriptions)
 			.values({
 				id: newId(),
@@ -144,11 +178,12 @@ describe('migrateDb', () => {
 		const db = populated();
 		const before = rowCounts(db);
 		expect(before).toEqual({
-			users: 2,
+			users: 3,
 			sessions: 1,
 			device_links: 1,
 			friendships: 1,
 			slots: 1,
+			slot_participants: 1,
 			push_subscriptions: 1
 		});
 		const folder = migrationsWith(REBUILD_USERS);
@@ -166,7 +201,7 @@ describe('migrateDb', () => {
 		expect(() => insertSlot(db, 'nobody', {}, NOW)).toThrow(/FOREIGN KEY/);
 		const [ana] = db.select().from(users).all();
 		db.delete(users).where(eq(users.id, ana.id)).run();
-		expect(rowCounts(db).users).toBe(1);
+		expect(rowCounts(db).users).toBe(2);
 	});
 
 	it('refuses to carry on, naming the rows, when a migration leaves orphans behind', () => {
