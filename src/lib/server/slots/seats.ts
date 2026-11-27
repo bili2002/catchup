@@ -3,14 +3,16 @@
 // A claimed slot is a call between its owner and its claimer (both on the `slots` row). Once one
 // of them has opened it, mutual friends can join; each joiner is a row in `slot_participants`.
 // What holds between the two tables:
-// - a slot that is `open` has no joiners and is not opened;
+// - a slot that is `open` has no joiners, is not opened and has no chat;
 // - a slot has joiners only while it is opened (it cannot be closed again once someone joined);
 // - a cancelled slot keeps its claimer and its joiner rows, which is how they still see it.
 //
-// This module imports only the schema, so the friends module can use it without a cycle. Whether
-// someone MAY join, leave, open or close is decided in group.ts; what anyone may see, in views.ts.
+// This module imports only the schema and chat/store.ts (itself only the schema and the id maker),
+// so the friends module can use it without a cycle. Whether someone MAY join, leave, open or close is
+// decided in group.ts; what anyone may see, in views.ts.
 
 import { and, asc, eq, gt, isNotNull, lte, notExists, sql } from 'drizzle-orm';
+import { eraseChat } from '#lib/server/chat/store.ts';
 import type { Db } from '#lib/server/db/open.ts';
 import { slotParticipants, slots, users } from '#lib/server/db/schema.ts';
 
@@ -111,8 +113,9 @@ export function unseatJoiner(tx: Db, slotId: string, userId: string): boolean {
  * - With joiners, the earliest one (by `joined_at`, then `user_id`) takes the claimer's place:
  *   they become `claimed_by`, `claimed_at` becomes the moment they joined, and their joiner row
  *   goes. The slot stays claimed and opened, and the other joiners stay, friends of the new
- *   claimer or not. The id comes back as `promotedId`.
- * - With none, the slot is `open` again, and no longer opened to anyone.
+ *   claimer or not. The id comes back as `promotedId`. The call goes on, and so does its chat.
+ * - With none, the slot is `open` again, and no longer opened to anyone. Its chat is erased: the
+ *   next claimer starts a new one.
  *
  * A slot that is not claimed, or has ended, is left alone.
  */
@@ -130,6 +133,7 @@ export function vacateClaim(tx: Db, slotId: string, now: number): { promotedId: 
 		.set({ status: 'open', claimedBy: null, claimedAt: null, openedAt: null })
 		.where(live)
 		.run();
+	eraseChat(tx, slotId);
 	return { promotedId: null };
 }
 
