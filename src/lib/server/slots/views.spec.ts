@@ -391,3 +391,99 @@ describe('getSlotForViewer', () => {
 		expect(seenBy(ana.id)).toBe(null);
 	});
 });
+
+// A guard for the next person who adds a field: these lists are what each viewer's browser is
+// sent for a call between two people. A field that turns up on a view it was not meant for fails
+// here, by name, before the browser tests compare pages byte for byte.
+describe('the fields of each view of a call between two people', () => {
+	const CORE = ['endsAt', 'id', 'note', 'ownerName', 'startsAt', 'view'];
+	const FIELDS = {
+		'mine-open': { feed: CORE, page: CORE },
+		open: { feed: CORE, page: CORE },
+		'mine-claimed': {
+			feed: [
+				'claimerName',
+				'endsAt',
+				'id',
+				'note',
+				'opened',
+				'others',
+				'ownerName',
+				'startsAt',
+				'view'
+			],
+			page: [
+				'claimerName',
+				'contact',
+				'endsAt',
+				'id',
+				'note',
+				'opened',
+				'others',
+				'ownerName',
+				'startsAt',
+				'view'
+			]
+		},
+		'claimed-by-me': {
+			feed: ['endsAt', 'id', 'note', 'opened', 'others', 'ownerName', 'startsAt', 'view'],
+			page: ['contact', 'endsAt', 'id', 'note', 'opened', 'others', 'ownerName', 'startsAt', 'view']
+		},
+		taken: { feed: CORE, page: CORE },
+		'mine-released': {
+			feed: ['endsAt', 'id', 'note', 'ownerName', 'releaserName', 'startsAt', 'view'],
+			page: ['endsAt', 'id', 'note', 'ownerName', 'releaserName', 'startsAt', 'view']
+		},
+		'cancelled-on-me': { feed: CORE, page: CORE }
+	};
+
+	it('are exactly these, in the feed and on the slot page', () => {
+		const db = createTestDb();
+		const { ana, bob, mira } = people(db);
+		const open = insertSlot(db, ana.id, { note: 'walking the dog' }, NOW);
+		const claimed = insertSlot(db, ana.id, { startsAt: NOW + 3 * HOUR, claimedBy: bob.id }, NOW);
+		const released = insertSlot(db, ana.id, { startsAt: NOW + 5 * HOUR, releasedBy: bob.id }, NOW);
+		const cancelled = insertSlot(
+			db,
+			ana.id,
+			{ startsAt: NOW + 7 * HOUR, status: 'cancelled', claimedBy: bob.id },
+			NOW
+		);
+		const cases = [
+			{ view: 'mine-open', slot: open, viewer: ana },
+			{ view: 'open', slot: open, viewer: bob },
+			{ view: 'mine-claimed', slot: claimed, viewer: ana },
+			{ view: 'claimed-by-me', slot: claimed, viewer: bob },
+			{ view: 'taken', slot: claimed, viewer: mira },
+			{ view: 'mine-released', slot: released, viewer: ana },
+			{ view: 'cancelled-on-me', slot: cancelled, viewer: bob }
+		] as const;
+		expect(cases.map((one) => one.view).sort()).toEqual(Object.keys(FIELDS).sort());
+
+		for (const { view, slot, viewer } of cases) {
+			const inFeed = listFeed(db, viewer.id, NOW).find((row) => row.id === slot.id);
+			const onPage = getSlotForViewer(db, slot.id, viewer.id, NOW);
+
+			expect(inFeed?.view, view).toBe(view);
+			expect(onPage?.view, view).toBe(view);
+			expect(Object.keys(inFeed ?? {}).sort(), `${view} in the feed`).toEqual(FIELDS[view].feed);
+			expect(Object.keys(onPage ?? {}).sort(), `${view} on the page`).toEqual(FIELDS[view].page);
+		}
+	});
+
+	it('hold nothing about a group on a call that was never opened: not opened, nobody else', () => {
+		const db = createTestDb();
+		const { ana, bob } = people(db);
+		const claimed = insertSlot(db, ana.id, { claimedBy: bob.id }, NOW);
+
+		for (const viewer of [ana, bob]) {
+			const onPage = getSlotForViewer(db, claimed.id, viewer.id, NOW);
+			expect(onPage).toMatchObject({ opened: false, others: [] });
+			expect(Object.keys((onPage as { contact: object }).contact).sort()).toEqual([
+				'phone',
+				'reachNote'
+			]);
+			expect(listFeed(db, viewer.id, NOW)[0]).toMatchObject({ opened: false, others: [] });
+		}
+	});
+});
