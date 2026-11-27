@@ -20,7 +20,8 @@ function length(text: string): number {
 	return [...text].length;
 }
 
-function checkName(input: string): Result<string, NameErrorCode> {
+/** The name as it would be stored (trimmed), or why it cannot be one: 1–40 characters. */
+export function checkName(input: string): Result<string, NameErrorCode> {
 	const name = input.trim();
 	if (name === '') return err('name_empty', 'Type a name');
 	if (length(name) > NAME_MAX_LENGTH) {

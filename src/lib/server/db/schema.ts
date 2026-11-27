@@ -1,20 +1,70 @@
 import { sql } from 'drizzle-orm';
-import { check, index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import {
+	check,
+	index,
+	integer,
+	primaryKey,
+	sqliteTable,
+	text,
+	uniqueIndex
+} from 'drizzle-orm/sqlite-core';
 
 // Every time column is UTC epoch milliseconds. Ids are random strings (see ../ids.ts).
 
-export const users = sqliteTable('users', {
-	id: text('id').primaryKey(),
-	displayName: text('display_name').notNull(),
-	/** E.164, e.g. "+15550100". Shown only to the other party of a claimed slot. */
-	phone: text('phone'),
-	reachNote: text('reach_note'),
-	/** IANA zone last reported by one of this person's browsers. */
-	tz: text('tz'),
-	/** The personal invite link's token. Stored as is: its owner must be able to share it again. */
-	inviteToken: text('invite_token').notNull().unique(),
-	createdAt: integer('created_at').notNull()
+export const users = sqliteTable(
+	'users',
+	{
+		id: text('id').primaryKey(),
+		displayName: text('display_name').notNull(),
+		/** E.164, e.g. "+15550100". Shown only to the other party of a claimed slot. */
+		phone: text('phone'),
+		reachNote: text('reach_note'),
+		/** IANA zone last reported by one of this person's browsers. */
+		tz: text('tz'),
+		/** The personal invite link's token. Stored as is: its owner must be able to share it again. */
+		inviteToken: text('invite_token').notNull().unique(),
+		createdAt: integer('created_at').notNull(),
+		/**
+		 * What the person signs in with, stored normalised (`accounts/usernames.ts`). Null for someone
+		 * who joined before passwords existed and has not chosen one yet.
+		 */
+		username: text('username'),
+		/** The owner: may list everyone and make password reset links. Read it from the database. */
+		isAdmin: integer('is_admin', { mode: 'boolean' }).notNull().default(false)
+	},
+	// A separate index, not a UNIQUE column: adding the column then needs no rebuild of `users`.
+	(t) => [uniqueIndex('users_username_unique').on(t.username)]
+);
+
+/**
+ * A person's password hash (`accounts/hash.ts`). Its own table, so that a `User` (and with it
+ * `locals.user`) never carries one. No row type is exported: nothing should pass a hash around.
+ */
+export const passwords = sqliteTable('passwords', {
+	userId: text('user_id')
+		.primaryKey()
+		.references(() => users.id, { onDelete: 'cascade' }),
+	hash: text('hash').notNull(),
+	updatedAt: integer('updated_at').notNull()
 });
+
+/** One-time links that let a person choose a new password. Only the token's hash is stored. */
+export const passwordResets = sqliteTable(
+	'password_resets',
+	{
+		id: text('id').primaryKey(),
+		userId: text('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		tokenHash: text('token_hash').notNull().unique(),
+		/** The admin who made it; null for one made by `scripts/reset-link.mjs`. */
+		createdBy: text('created_by').references(() => users.id, { onDelete: 'set null' }),
+		createdAt: integer('created_at').notNull(),
+		expiresAt: integer('expires_at').notNull(),
+		usedAt: integer('used_at')
+	},
+	(t) => [index('password_resets_user_id_idx').on(t.userId)]
+);
 
 export const sessions = sqliteTable(
 	'sessions',
@@ -146,6 +196,7 @@ export const pushSubscriptions = sqliteTable(
 export type User = typeof users.$inferSelect;
 export type Session = typeof sessions.$inferSelect;
 export type DeviceLink = typeof deviceLinks.$inferSelect;
+export type PasswordReset = typeof passwordResets.$inferSelect;
 export type Friendship = typeof friendships.$inferSelect;
 export type Slot = typeof slots.$inferSelect;
 export type SlotParticipant = typeof slotParticipants.$inferSelect;
