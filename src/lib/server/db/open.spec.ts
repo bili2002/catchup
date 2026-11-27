@@ -7,7 +7,15 @@ import { createDeviceLink } from '#lib/server/auth/device-links.ts';
 import { createSession, getUserBySessionToken } from '#lib/server/auth/sessions.ts';
 import { insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb, migrateDb, openDb, type Db } from '#lib/server/db/open.ts';
-import { friendships, pushSubscriptions, sessions, slots, users } from '#lib/server/db/schema.ts';
+import {
+	friendships,
+	passwordResets,
+	passwords,
+	pushSubscriptions,
+	sessions,
+	slots,
+	users
+} from '#lib/server/db/schema.ts';
 import { addFriendship } from '#lib/server/friends/index.ts';
 import { newId } from '#lib/server/ids.ts';
 import { joinersOf, seatJoiner } from '#lib/server/slots/seats.ts';
@@ -105,7 +113,9 @@ describe('migrateDb', () => {
 		'friendships',
 		'slots',
 		'slot_participants',
-		'push_subscriptions'
+		'push_subscriptions',
+		'passwords',
+		'password_resets'
 	];
 
 	const folders: string[] = [];
@@ -151,6 +161,17 @@ describe('migrateDb', () => {
 				createdAt: NOW
 			})
 			.run();
+		db.insert(passwords).values({ userId: ana.id, hash: 'not a real hash', updatedAt: NOW }).run();
+		db.insert(passwordResets)
+			.values({
+				id: newId(),
+				userId: bob.id,
+				tokenHash: 'not a real token hash',
+				createdBy: ana.id,
+				createdAt: NOW,
+				expiresAt: NOW + 1000
+			})
+			.run();
 		return db;
 	}
 
@@ -166,12 +187,13 @@ describe('migrateDb', () => {
 	// The shape drizzle-kit generates for most SQLite column changes: rebuild the table.
 	const REBUILD_USERS = [
 		'PRAGMA foreign_keys=OFF;',
-		'CREATE TABLE `__new_users` (`id` text PRIMARY KEY NOT NULL, `display_name` text NOT NULL, `phone` text, `reach_note` text, `tz` text, `invite_token` text NOT NULL, `created_at` integer NOT NULL);',
-		'INSERT INTO `__new_users`("id", "display_name", "phone", "reach_note", "tz", "invite_token", "created_at") SELECT "id", "display_name", "phone", "reach_note", "tz", "invite_token", "created_at" FROM `users`;',
+		'CREATE TABLE `__new_users` (`id` text PRIMARY KEY NOT NULL, `display_name` text NOT NULL, `phone` text, `reach_note` text, `tz` text, `invite_token` text NOT NULL, `created_at` integer NOT NULL, `username` text, `is_admin` integer DEFAULT false NOT NULL);',
+		'INSERT INTO `__new_users`("id", "display_name", "phone", "reach_note", "tz", "invite_token", "created_at", "username", "is_admin") SELECT "id", "display_name", "phone", "reach_note", "tz", "invite_token", "created_at", "username", "is_admin" FROM `users`;',
 		'DROP TABLE `users`;',
 		'ALTER TABLE `__new_users` RENAME TO `users`;',
 		'PRAGMA foreign_keys=ON;',
-		'CREATE UNIQUE INDEX `users_invite_token_unique` ON `users` (`invite_token`);'
+		'CREATE UNIQUE INDEX `users_invite_token_unique` ON `users` (`invite_token`);',
+		'CREATE UNIQUE INDEX `users_username_unique` ON `users` (`username`);'
 	].join('--> statement-breakpoint\n');
 
 	it('keeps child rows when a migration rebuilds their parent table', () => {
@@ -184,7 +206,9 @@ describe('migrateDb', () => {
 			friendships: 1,
 			slots: 1,
 			slot_participants: 1,
-			push_subscriptions: 1
+			push_subscriptions: 1,
+			passwords: 1,
+			password_resets: 1
 		});
 		const folder = migrationsWith(REBUILD_USERS);
 
@@ -218,5 +242,117 @@ describe('migrateDb', () => {
 		const before = rowCounts(db);
 		migrateDb(db);
 		expect(rowCounts(db)).toEqual(before);
+	});
+
+	/** The real migrations, but only the first `count` of them: the database as it once was. */
+	function migrationsUpTo(count: number): string {
+		const folder = mkdtempSync(path.join(tmpdir(), 'catchup-migrations-'));
+		folders.push(folder);
+		cpSync(path.join(process.cwd(), 'drizzle'), folder, { recursive: true });
+		const journalPath = path.join(folder, 'meta', '_journal.json');
+		const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as { entries: unknown[] };
+		writeFileSync(
+			journalPath,
+			JSON.stringify({ ...journal, entries: journal.entries.slice(0, count) })
+		);
+		return folder;
+	}
+
+	it('adds accounts (0002) to a populated database: every row survives and exactly the earliest person is the owner', () => {
+		const db = openDb(':memory:');
+		migrateDb(db, migrationsUpTo(2));
+		expect(db.get<{ n: number }>(sql`select count(*) as n from __drizzle_migrations`).n).toBe(2);
+		// Written as SQL: the query builder names today's columns, which this database lacks.
+		// Two people joined in the same millisecond, before the third: the id breaks the tie.
+		for (const statement of [
+			`INSERT INTO users (id, display_name, phone, reach_note, tz, invite_token, created_at) VALUES
+				('b-second', 'Bob', NULL, NULL, NULL, 'invite-b', ${NOW - 5000}),
+				('a-first', 'Ana', '+15550100', 'evenings', 'Europe/Sofia', 'invite-a', ${NOW - 5000}),
+				('c-later', 'Mira', NULL, NULL, NULL, 'invite-c', ${NOW})`,
+			`INSERT INTO sessions (id, user_id, token_hash, created_at, last_seen_at) VALUES
+				('s1', 'a-first', 'session-hash', ${NOW}, ${NOW})`,
+			`INSERT INTO device_links (id, user_id, session_id, token_hash, created_at, expires_at) VALUES
+				('d1', 'a-first', 's1', 'link-hash', ${NOW}, ${NOW + 1000})`,
+			`INSERT INTO friendships (user_a, user_b, created_at) VALUES ('a-first', 'b-second', ${NOW})`,
+			`INSERT INTO slots (id, owner_id, starts_at, ends_at, status, claimed_by, claimed_at, created_at, opened_at) VALUES
+				('slot1', 'a-first', ${NOW + 1000}, ${NOW + 2000}, 'claimed', 'b-second', ${NOW}, ${NOW}, ${NOW})`,
+			`INSERT INTO slot_participants (slot_id, user_id, joined_at) VALUES ('slot1', 'c-later', ${NOW})`,
+			`INSERT INTO push_subscriptions (id, user_id, session_id, endpoint, p256dh, auth, created_at) VALUES
+				('p1', 'a-first', 's1', 'https://push.example/1', 'key', 'auth', ${NOW})`
+		]) {
+			db.run(sql.raw(statement));
+		}
+		const old = tables.filter((table) => table !== 'passwords' && table !== 'password_resets');
+		const counts = () =>
+			Object.fromEntries(
+				old.map((table) => [
+					table,
+					db.get<{ n: number }>(sql.raw(`select count(*) as n from ${table}`)).n
+				])
+			);
+		const people = () =>
+			db.all(
+				sql`select id, display_name, phone, reach_note, tz, invite_token, created_at from users order by id`
+			);
+		const before = { counts: counts(), people: people() };
+
+		migrateDb(db);
+
+		expect({ counts: counts(), people: people() }).toEqual(before);
+		expect(db.all(sql`select id, username, is_admin from users order by id`)).toEqual([
+			{ id: 'a-first', username: null, is_admin: 1 },
+			{ id: 'b-second', username: null, is_admin: 0 },
+			{ id: 'c-later', username: null, is_admin: 0 }
+		]);
+		expect(db.select().from(passwords).all()).toEqual([]);
+		expect(db.select().from(passwordResets).all()).toEqual([]);
+		expect(db.all(sql`PRAGMA foreign_key_check`)).toEqual([]);
+		expect(() => insertSlot(db, 'nobody', {}, NOW)).toThrow(/FOREIGN KEY/);
+
+		// Nothing promotes anybody afterwards: not a second run, not a person who joins later.
+		migrateDb(db);
+		const teo = insertUser(db, { displayName: 'Teo' }, NOW - 9000);
+		expect(teo).toMatchObject({ username: null, isAdmin: false });
+		expect(db.select().from(users).where(eq(users.isAdmin, true)).all()).toMatchObject([
+			{ id: 'a-first', displayName: 'Ana', phone: '+15550100' }
+		]);
+	});
+
+	it('makes nobody the owner when accounts are added to an empty database', () => {
+		const db = openDb(':memory:');
+		migrateDb(db, migrationsUpTo(2));
+
+		migrateDb(db);
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+
+		// The first account becomes the owner by joining (`joinByInvite`), not by a migration.
+		expect(ana.isAdmin).toBe(false);
+	});
+
+	it('refuses a second holder of a username but any number of people without one', () => {
+		const db = createTestDb();
+		insertUser(db, { displayName: 'Ana', username: 'ana.m' }, NOW);
+		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		insertUser(db, { displayName: 'Mira' }, NOW);
+
+		expect(() =>
+			db.update(users).set({ username: 'ana.m' }).where(eq(users.id, bob.id)).run()
+		).toThrow('UNIQUE constraint failed: users.username');
+		expect(db.select().from(users).where(eq(users.id, bob.id)).get()?.username).toBeNull();
+	});
+
+	it('deletes a person’s password and reset links with them, and keeps a link whose maker left', () => {
+		const db = populated();
+		const [ana, bob] = db.select().from(users).all();
+
+		// Ana has the password and made Bob's reset link.
+		db.delete(users).where(eq(users.id, ana.id)).run();
+		expect(db.select().from(passwords).all()).toEqual([]);
+		expect(db.select().from(passwordResets).all()).toMatchObject([
+			{ userId: bob.id, createdBy: null }
+		]);
+
+		db.delete(users).where(eq(users.id, bob.id)).run();
+		expect(db.select().from(passwordResets).all()).toEqual([]);
 	});
 });

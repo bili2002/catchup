@@ -118,3 +118,15 @@ export function redeemDeviceLink(db: Db, token: string, now: number): User | nul
 	if (!redeemed) return null;
 	return db.select().from(users).where(eq(users.id, redeemed.userId)).get() ?? null;
 }
+
+/**
+ * Deletes every sign-in link and code of a person that has not been used yet, whoever made it:
+ * after a changed or reset password, nothing handed out before it may still sign anybody in.
+ * Returns how many went.
+ */
+export function deleteUnusedDeviceLinks(db: Db, userId: string): number {
+	return db
+		.delete(deviceLinks)
+		.where(and(eq(deviceLinks.userId, userId), isNull(deviceLinks.usedAt)))
+		.run().changes;
+}

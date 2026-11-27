@@ -8,7 +8,8 @@ describe('isPublicRoute', () => {
 		'/manifest.webmanifest',
 		'/join/[token]',
 		'/device/[token]',
-		'/slots/[id]'
+		'/slots/[id]',
+		'/reset/[token]'
 	])('lets a signed-out visitor open %s', (routeId) => {
 		expect(isPublicRoute(routeId)).toBe(true);
 	});
@@ -21,7 +22,9 @@ describe('isPublicRoute', () => {
 		'/settings/install',
 		'/api/push/subscribe',
 		'/joined',
-		'/welcome-back'
+		'/welcome-back',
+		'/reset',
+		'/resets/[token]'
 	])('keeps %s for signed-in people', (routeId) => {
 		expect(isPublicRoute(routeId)).toBe(false);
 	});

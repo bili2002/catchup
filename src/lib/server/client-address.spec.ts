@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clientAddress, resetClientAddressLog } from '#lib/server/client-address.ts';
+import {
+	clientAddress,
+	resetClientAddressLog,
+	UNKNOWN_ADDRESS
+} from '#lib/server/client-address.ts';
 
 describe('clientAddress', () => {
 	beforeEach(() => resetClientAddressLog());
@@ -24,6 +28,8 @@ describe('clientAddress', () => {
 		expect(clientAddress(event)).toBe('unknown');
 		expect(clientAddress(event)).toBe('unknown');
 		expect(clientAddress(event)).toBe('unknown');
+		// The name by which whatever limits by address knows this bucket (sign-in leaves it out).
+		expect(UNKNOWN_ADDRESS).toBe('unknown');
 
 		expect(log).toHaveBeenCalledTimes(1);
 		expect(log.mock.calls[0][1]).toBe(cause);

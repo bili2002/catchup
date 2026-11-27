@@ -1,4 +1,4 @@
-import { and, eq, isNull, lte } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, ne } from 'drizzle-orm';
 import type { Db } from '#lib/server/db/open.ts';
 import {
 	deviceLinks,
@@ -80,5 +80,41 @@ export function revokeSession(db: Db, sessionId: string, now: number): void {
 		tx.delete(deviceLinks)
 			.where(and(eq(deviceLinks.sessionId, sessionId), isNull(deviceLinks.usedAt)))
 			.run();
+	});
+}
+
+/**
+ * Signs a person out everywhere, or everywhere but the session `except`: what a changed or reset
+ * password must do, since whoever knew the old one may be signed in somewhere. Each session ends
+ * as `revokeSession` ends one: its push subscriptions and the unused sign-in links it made go
+ * too. Returns how many sessions were ended. Safe inside the caller's own transaction.
+ */
+export function revokeAllSessions(
+	db: Db,
+	userId: string,
+	now: number,
+	options: { except?: string | null } = {}
+): number {
+	const except = options.except ?? null;
+	return db.transaction((tx) => {
+		const ended = tx
+			.update(sessions)
+			.set({ revokedAt: now })
+			.where(
+				and(
+					eq(sessions.userId, userId),
+					isNull(sessions.revokedAt),
+					except === null ? undefined : ne(sessions.id, except)
+				)
+			)
+			.returning({ id: sessions.id })
+			.all()
+			.map((session) => session.id);
+		if (ended.length === 0) return 0;
+		tx.delete(pushSubscriptions).where(inArray(pushSubscriptions.sessionId, ended)).run();
+		tx.delete(deviceLinks)
+			.where(and(inArray(deviceLinks.sessionId, ended), isNull(deviceLinks.usedAt)))
+			.run();
+		return ended.length;
 	});
 }

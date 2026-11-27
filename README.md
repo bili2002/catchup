@@ -38,4 +38,20 @@ command. On the first run it also prints a setup link; opening it creates the fi
 Where the database, backups and settings live, and what a failed or interrupted deploy does, is in
 [docs/changes/10-deploy.md](docs/changes/10-deploy.md).
 
+## Locked out
+
+Someone who forgot their password needs a reset link: a one-time address, good for 24 hours,
+where they choose a new one. The owner makes these in the app. When the app cannot be used for it
+(the owner is the one locked out), make one on the home server:
+
+```sh
+docker exec catchup node scripts/reset-link.mjs               # lists everyone: id | username | name
+docker exec catchup node scripts/reset-link.mjs <username>    # prints the link
+docker exec catchup node scripts/reset-link.mjs <id>          # the same, for someone with no username yet
+```
+
+Open the printed link (or send it to the person). Choosing the new password signs them out
+everywhere else, and a newer link for the same person replaces an older unused one. The link is a
+key: don't paste it anywhere it will be kept.
+
 See `CLAUDE.md` for conventions, `STATUS.md` for where things stand, `DECISIONS.md` for why.

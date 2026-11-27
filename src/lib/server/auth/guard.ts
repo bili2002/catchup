@@ -1,7 +1,7 @@
 /** Routes a signed-out visitor may open. Everything else redirects to `/welcome`. */
 const PUBLIC_ROUTES = ['/welcome', '/health', '/manifest.webmanifest'];
 /** Route folders that decide for themselves what a signed-out visitor sees. */
-const PUBLIC_PREFIXES = ['/join/', '/device/', '/slots/'];
+const PUBLIC_PREFIXES = ['/join/', '/device/', '/slots/', '/reset/'];
 
 /** `routeId` is `event.route.id`, e.g. `/join/[token]`. */
 export function isPublicRoute(routeId: string): boolean {

@@ -13,6 +13,8 @@ import { openDb, type Db } from '#lib/server/db/open.ts';
 import type { Slot, User } from '#lib/server/db/schema.ts';
 import { addFriendship } from '#lib/server/friends/index.ts';
 
+export { FIXTURE_PASSWORD, FIXTURE_PASSWORD_HASH } from '#lib/server/db/fixtures.ts';
+
 let db: Db | undefined;
 
 /**
@@ -25,7 +27,11 @@ export function seedDb(): Db {
 	return db;
 }
 
-/** A new person. `displayName` defaults to "Ana". */
+/**
+ * A new person. `displayName` defaults to "Ana". With `username` and `password: FIXTURE_PASSWORD`
+ * they can sign in with those (give browser-test usernames a random suffix: one database serves
+ * every test); `isAdmin: true` makes them the owner.
+ */
 export function seedUser(input: Parameters<typeof insertUser>[1] = {}): User {
 	return insertUser(seedDb(), input);
 }
