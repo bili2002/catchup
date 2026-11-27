@@ -1,6 +1,7 @@
-// The post screen's decisions, kept out of the route file so they can be tested: who may post,
-// what counts as posting the same slot twice, when friends are told, and which part of the screen
-// each refusal belongs to. Server only (it reads and writes slots).
+// The post screen's decisions, kept out of the route file so they can be tested: what counts as
+// posting the same slot twice, when friends are told, and which part of the screen each refusal
+// belongs to. Anyone signed in may post: a phone number is never asked for. Server only (it reads
+// and writes slots).
 
 import type { Db } from '#lib/server/db/open.ts';
 import type { User } from '#lib/server/db/schema.ts';
@@ -10,14 +11,11 @@ import {
 	type CreateSlotError,
 	type CreateSlotErrorCode
 } from '#lib/server/slots/index.ts';
-import type { ProfileErrorCode } from '#lib/server/users/index.ts';
 import type { SlotWindow } from '#lib/presets.ts';
 import { formatTime, formatTimeRange } from '#lib/time.ts';
 
 /** The parts of the custom row a refusal can be about. `when` is the day and the start time. */
 export type CustomField = 'when' | 'length' | 'note';
-/** The parts of the contact step a refusal can be about. `form` is "neither field", or no account. */
-export type ContactField = 'phone' | 'reachNote' | 'form';
 
 /** Which part of the custom row each `createSlot` refusal is shown beside. */
 export const FIELD_FOR: Record<CreateSlotErrorCode, CustomField> = {
@@ -31,22 +29,6 @@ export const FIELD_FOR: Record<CreateSlotErrorCode, CustomField> = {
 	too_long: 'length',
 	note_too_long: 'note'
 };
-
-/** Which part of the contact step each `updateProfile` refusal is shown beside. */
-export const CONTACT_FIELD_FOR: Record<ProfileErrorCode, ContactField> = {
-	no_country_code: 'phone',
-	invalid: 'phone',
-	reach_note_too_long: 'reachNote',
-	// The step never sends a name, and its user exists: these two are here for completeness.
-	name_empty: 'form',
-	name_too_long: 'form',
-	user_not_found: 'form'
-};
-
-/** A friend who claims a slot needs one way to reach its owner. */
-export function hasContact(user: Pick<User, 'phone' | 'reachNote'>): boolean {
-	return Boolean(user.phone || user.reachNote);
-}
 
 /**
  * A `createSlot` refusal in words, with clock times in the viewer's zone. `overlap` names the
@@ -65,10 +47,7 @@ export function refusalText(error: CreateSlotError, tz: string, tapped?: SlotWin
 
 export type PostOutcome =
 	/** The poster has the slot: made just now, or there already from the same post a moment ago. */
-	| { kind: 'posted'; slotId: string }
-	/** The poster has neither a phone number nor a reach note. Nothing was posted. */
-	| { kind: 'needs-contact' }
-	| { kind: 'refused'; error: CreateSlotError };
+	{ kind: 'posted'; slotId: string } | { kind: 'refused'; error: CreateSlotError };
 
 /**
  * Posts "I'm free" for `owner` and tells their friends through `notify`, exactly once per slot
@@ -86,8 +65,6 @@ export function postSlot(
 	now: number,
 	notify: (slotId: string) => void
 ): PostOutcome {
-	if (!hasContact(owner)) return { kind: 'needs-contact' };
-
 	const created = createSlot(db, owner.id, input, now);
 	if (created.ok) {
 		notify(created.value.id);

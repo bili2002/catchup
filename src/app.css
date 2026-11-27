@@ -44,6 +44,18 @@
 	--shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 6px 20px rgb(0 0 0 / 0.08);
 }
 
+/*
+ * The accent is the colour picked for this device (Settings → Colour). The layout sets the
+ * preset's six values on its wrapper, around every page (see `#lib/accent.ts`); here they become
+ * the three properties everything accent-coloured uses. The accent values on `:root` are the
+ * default preset's, and `accent.spec.ts` holds the two together.
+ */
+.app {
+	--color-accent: var(--accent-light);
+	--color-accent-soft: var(--accent-soft-light);
+	--color-on-accent: var(--on-accent-light);
+}
+
 @media (prefers-color-scheme: dark) {
 	:root {
 		--color-bg: #131312;
@@ -56,6 +68,12 @@
 		--color-on-accent: #0b2a21;
 		--color-danger: #f2b8b5;
 		--shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 6px 20px rgb(0 0 0 / 0.5);
+	}
+
+	.app {
+		--color-accent: var(--accent-dark);
+		--color-accent-soft: var(--accent-soft-dark);
+		--color-on-accent: var(--on-accent-dark);
 	}
 }
 
@@ -121,6 +139,23 @@ textarea {
 	background: var(--color-surface);
 	/* 16 px or more, or iOS zooms the page when the field is focused */
 	font-size: var(--text-md);
+}
+
+/*
+ * The browser's own arrow hugs the border, so every select draws its own: a small triangle, the
+ * same distance in from the right edge as the text is from the left.
+ */
+select {
+	padding-right: calc(2 * var(--space-3) + 0.75rem);
+	background-image:
+		linear-gradient(45deg, transparent 50%, var(--color-muted) 50%),
+		linear-gradient(135deg, var(--color-muted) 50%, transparent 50%);
+	background-position:
+		right calc(var(--space-3) + 0.375rem) center,
+		right var(--space-3) center;
+	background-size: 0.375rem 0.375rem;
+	background-repeat: no-repeat;
+	appearance: none;
 }
 
 /* ---- Shared classes ---------------------------------------------------- */
