@@ -167,7 +167,7 @@
 
 	.week {
 		/* The hour labels' column, and the day label with its "+" above each day. */
-		--gutter: 3.25rem;
+		--gutter: 3rem;
 		--head: 4.75rem;
 		/* One server px, in rem. */
 		--px: calc(1rem / 16);
@@ -223,7 +223,7 @@
 	.hours span {
 		position: absolute;
 		top: calc(var(--top) * var(--px));
-		right: 0.375rem;
+		right: var(--space-1);
 		color: var(--color-muted);
 		font-size: var(--text-sm);
 		font-variant-numeric: tabular-nums;
@@ -318,7 +318,7 @@
 		flex-direction: column;
 		width: calc(var(--width) - 1px);
 		height: calc(var(--block) * var(--px));
-		padding: var(--space-1);
+		padding: var(--space-1) 3px;
 		overflow: hidden;
 		border: 1px solid var(--color-border);
 		border-radius: 0.5rem;
@@ -348,6 +348,7 @@
 	.time {
 		overflow: hidden;
 		font-variant-numeric: tabular-nums;
+		text-overflow: ellipsis;
 		white-space: nowrap;
 		opacity: 0.85;
 	}
@@ -415,8 +416,11 @@
 		transform: translateY(-50%);
 	}
 
-	/* A wide screen has room for all seven days, in a wider column than the rest of the app. */
-	@media (min-width: 48rem) {
+	/*
+	 * A wide screen has room for all seven days, in a wider column than the rest of the app.
+	 * From the width at which a day is no narrower than it is on a phone.
+	 */
+	@media (min-width: 56rem) {
 		.week {
 			--wide: min(100vw - 4rem, 70rem);
 			width: var(--wide);

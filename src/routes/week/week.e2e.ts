@@ -376,6 +376,33 @@ test.describe('on a 375 px phone', () => {
 	}
 });
 
+test.describe('on a wide screen', () => {
+	test.use({ viewport: { width: 1280, height: 800 } });
+
+	test('all seven days show at once, with nothing to scroll sideways', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		const bob = seedUser({ displayName: 'Bob' });
+		befriend(ana, bob);
+		const last = seedSlot(bob, { startsAt: dayAt(6, 18) });
+		await signIn(context, ana);
+
+		await page.goto('/week');
+
+		const days = page.getByRole('region');
+		await expect(days).toHaveCount(7);
+		for (const day of await days.all()) await expect(day).toBeInViewport({ ratio: 1 });
+		await expect(dayOf(page, last.startsAt).locator('a[href*="/slots/"]')).toBeInViewport({
+			ratio: 1
+		});
+		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+			await page.evaluate(() => document.documentElement.clientWidth)
+		);
+	});
+});
+
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
 	test.use({ javaScriptEnabled: false });
 
