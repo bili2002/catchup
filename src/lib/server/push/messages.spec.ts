@@ -82,7 +82,7 @@ describe('the notifications', () => {
 	it('claimed: who will call the owner, and when', () => {
 		expect(claimedMessage({ ...slot, claimerName: 'Bob' }, 'Europe/Sofia', NOW)).toEqual({
 			title: 'Bob will call you 18:00–19:00',
-			body: 'Tap to see how to reach Bob.',
+			body: 'Tap to open it.',
 			tag: 'slot-slot1',
 			url: '/slots/slot1'
 		});

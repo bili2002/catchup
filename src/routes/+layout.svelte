@@ -4,6 +4,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import { asset, resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { accentStyle } from '#lib/accent.ts';
 	import { watchInstallPrompt } from '#lib/install-prompt.svelte.ts';
 	import { TZ_COOKIE } from '#lib/time.ts';
 	import type { LayoutProps } from './$types';
@@ -66,7 +67,8 @@
 	<link rel="manifest" href={manifestHref} />
 </svelte:head>
 
-<div class="app">
+<!-- The colour picked for this device, on everything inside: see `#lib/accent.ts`. -->
+<div class="app" style={accentStyle(data.accent)}>
 	<header class="app-header">
 		<a class="app-name" href={resolve('/')}>Catchup</a>
 	</header>
@@ -78,7 +80,11 @@
 	{#if data.user}
 		<div class="app-footer">
 			{#if path !== '/new'}
-				<a class="btn btn-primary free-button" href={resolve('/new')}>
+				<a
+					class="btn btn-primary free-button"
+					class:beside-grid={path === '/week'}
+					href={resolve('/new')}
+				>
 					<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
 						<path d="M12 5v14M5 12h14" />
 					</svg>
@@ -163,6 +169,27 @@
 		padding-inline: var(--space-5);
 		font-size: var(--text-lg);
 		box-shadow: var(--shadow);
+	}
+
+	/*
+	 * From 56rem the week screen's grid is wider than the page column (see its own styles), and a
+	 * button floating over the column would lie on the days while they scroll under it. There the
+	 * button sits in the bar instead, right of the tabs and in line with the grid's right edge:
+	 * the bar is already in front of the page, so the button covers nothing more.
+	 *
+	 * The breakpoint and the grid's width (`min(100vw - 4rem, 70rem)`, its `--wide`) are the week
+	 * screen's own, from the media block at the end of `src/routes/week/+page.svelte`: change
+	 * them in both places. `week.e2e.ts` checks that the two edges meet.
+	 */
+	@media (min-width: 56rem) {
+		.free-button.beside-grid {
+			top: 0.375rem;
+			right: max(env(safe-area-inset-right), calc((100% - min(100vw - 4rem, 70rem)) / 2));
+			bottom: calc(0.375rem + env(safe-area-inset-bottom));
+			min-height: var(--tap);
+			font-size: var(--text-md);
+			box-shadow: none;
+		}
 	}
 
 	.app-nav {

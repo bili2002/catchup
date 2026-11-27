@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { eq } from 'drizzle-orm';
+import { ACCENT_COOKIE, findAccent } from '#lib/accent.ts';
 import { deviceLinks, sessions, users, type User } from '#lib/server/db/schema.ts';
 import { hydrated } from '../../../e2e/hydration.ts';
 import { seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
@@ -8,7 +9,23 @@ function stored(user: User) {
 	return seedDb().select().from(users).where(eq(users.id, user.id)).get()!;
 }
 
-test('a refused phone number shows why and does not stop the name and note being saved', async ({
+const TEAL = findAccent('teal')!;
+const BLUE = findAccent('blue')!;
+const PINK = findAccent('pink')!;
+const PURPLE = findAccent('purple')!;
+
+/** "#2a5db0" as a browser reports a colour it has worked out: "rgb(42, 93, 176)". */
+function rgb(hex: string): string {
+	const value = parseInt(hex.slice(1), 16);
+	return `rgb(${value >> 16}, ${(value >> 8) & 255}, ${value & 255})`;
+}
+
+/** A cookie as this device would hold it after picking a colour. */
+function colourCookie(value: string) {
+	return { name: ACCENT_COOKIE, value, domain: 'localhost', path: '/' };
+}
+
+test('a refused phone number shows why and does not stop the name being saved', async ({
 	page,
 	context
 }) => {
@@ -18,21 +35,21 @@ test('a refused phone number shows why and does not stop the name and note being
 	await hydrated(page);
 
 	await expect(page.getByLabel('Name')).toHaveValue('Ana');
-	await expect(page.getByText('Only the friend who claims your slot sees this.')).toBeVisible();
+	// The phone number is the one contact detail, and one line says what it is for.
+	await expect(page.getByLabel('Phone number')).toHaveAccessibleDescription(
+		'Your friends can quickly call you on WhatsApp.'
+	);
+	await expect(page.getByLabel('How to reach me')).toHaveCount(0);
+	await expect(page.getByText('Only the friend who claims your slot sees this.')).toHaveCount(0);
 
 	await page.getByLabel('Name').fill('Ana M');
 	await page.getByLabel('Phone number').fill('555 0100');
-	await page.getByLabel('How to reach me').fill('WhatsApp, evenings');
 	await page.getByRole('button', { name: 'Save' }).click();
 
 	await expect(page.getByText('Add your country code, e.g. +44')).toBeVisible();
 	await expect(page.getByLabel('Phone number')).toHaveValue('555 0100');
 	await expect(page.getByLabel('Name')).toHaveValue('Ana M');
-	expect(stored(ana)).toMatchObject({
-		displayName: 'Ana M',
-		phone: null,
-		reachNote: 'WhatsApp, evenings'
-	});
+	expect(stored(ana)).toMatchObject({ displayName: 'Ana M', phone: null });
 
 	// Making a sign-in link in between leaves the refused number and its reason where they are.
 	await page.getByRole('button', { name: 'Make a sign-in link' }).click();
@@ -49,19 +66,6 @@ test('a refused phone number shows why and does not stop the name and note being
 	expect(stored(ana)).toMatchObject({ displayName: 'Ana M', phone: '+15550100' });
 	// And saving leaves the sign-in link on screen.
 	await expect(page.getByLabel('Your sign-in link')).toHaveValue(/\/device\//);
-});
-
-test('a note over 80 characters is refused with its reason', async ({ page, context }) => {
-	const ana = seedUser({ displayName: 'Ana', reachNote: 'evenings' });
-	await signIn(context, ana);
-	await page.goto('/settings');
-	await hydrated(page);
-
-	await page.getByLabel('How to reach me').fill('x'.repeat(81));
-	await page.getByRole('button', { name: 'Save' }).click();
-
-	await expect(page.getByText('Keep the note to 80 characters or fewer')).toBeVisible();
-	expect(stored(ana).reachNote).toBe('evenings');
 });
 
 test('"Add another device" makes a 15-minute link that signs another browser in', async ({
@@ -97,6 +101,112 @@ test('"Add another device" makes a 15-minute link that signs another browser in'
 	await other.close();
 });
 
+test('picking a colour changes buttons and links at once and leaves the rest of the page alone; it is kept on this device for a year, and the server draws every page in it', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	await signIn(context, ana);
+	await page.goto('/settings');
+	await hydrated(page);
+	const save = page.getByRole('button', { name: 'Save' });
+	const colours = page.getByRole('region', { name: 'Colour' });
+	const teal = colours.getByRole('button', { name: 'Teal', exact: true });
+	const blue = colours.getByRole('button', { name: 'Blue', exact: true });
+
+	// Eight to choose from. The one in use is the colour the app always had.
+	await expect(colours.getByRole('button')).toHaveCount(8);
+	await expect(teal).toHaveAttribute('aria-pressed', 'true');
+	await expect(save).toHaveCSS('background-color', rgb(TEAL.light.accent));
+
+	// Typed and not saved yet: still there afterwards.
+	await page.getByLabel('Name').fill('Ana M');
+	await blue.click();
+
+	await expect(save).toHaveCSS('background-color', rgb(BLUE.light.accent));
+	await expect(save).toHaveCSS('color', rgb(BLUE.light.on));
+	await expect(
+		page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings' })
+	).toHaveCSS('color', rgb(BLUE.light.accent));
+	await expect(blue).toHaveAttribute('aria-pressed', 'true');
+	await expect(teal).toHaveAttribute('aria-pressed', 'false');
+	await expect(page.getByLabel('Name')).toHaveValue('Ana M');
+	await expect(page).toHaveURL('/settings');
+
+	// In the dark, the preset's dark colours.
+	await page.emulateMedia({ colorScheme: 'dark' });
+	await expect(save).toHaveCSS('background-color', rgb(BLUE.dark.accent));
+	await expect(save).toHaveCSS('color', rgb(BLUE.dark.on));
+	await page.emulateMedia({ colorScheme: 'light' });
+
+	// A cookie of this device's, out of reach of scripts, for a year.
+	const cookie = (await context.cookies()).find((held) => held.name === ACCENT_COOKIE);
+	expect(cookie).toMatchObject({ value: 'blue', path: '/', httpOnly: true, sameSite: 'Lax' });
+	const days = (cookie!.expires - Date.now() / 1000) / (24 * 60 * 60);
+	expect(days).toBeGreaterThan(364);
+	expect(days).toBeLessThan(366);
+
+	// The page as the server sends it is already in the colour: there is no moment of the old one.
+	const html = await (await context.request.get('/')).text();
+	expect(html).toContain(`--accent-light:${BLUE.light.accent}`);
+	expect(html).not.toContain(`--accent-light:${TEAL.light.accent}`);
+});
+
+test('a colour cookie that names no preset gives the default colour and is not put in the page; a post that names none is refused', async ({
+	page,
+	context,
+	baseURL
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	await signIn(context, ana);
+	await context.addCookies([colourCookie('no-such-colour-anywhere')]);
+
+	await page.goto('/settings');
+
+	await expect(page.getByRole('button', { name: 'Save' })).toHaveCSS(
+		'background-color',
+		rgb(TEAL.light.accent)
+	);
+	await expect(page.getByRole('button', { name: 'Teal', exact: true })).toHaveAttribute(
+		'aria-pressed',
+		'true'
+	);
+	expect(await page.content()).not.toContain('no-such-colour-anywhere');
+
+	// The stylesheet starts from the same colour: with the layout's own values taken away, the
+	// button is still the default's, not blank.
+	await page.evaluate(() => document.querySelector('.app')?.removeAttribute('style'));
+	await expect(page.getByRole('button', { name: 'Save' })).toHaveCSS(
+		'background-color',
+		rgb(TEAL.light.accent)
+	);
+
+	const response = await page.request.post('/settings?/colour', {
+		form: { accent: 'no-such-colour-anywhere' },
+		headers: { origin: baseURL! }
+	});
+	expect(response.status()).toBe(400);
+	expect(await response.text()).toContain('Pick one of the colours on offer');
+	// Nothing was written: the cookie is as it was.
+	expect((await context.cookies()).find((held) => held.name === ACCENT_COOKIE)?.value).toBe(
+		'no-such-colour-anywhere'
+	);
+});
+
+test('a signed-out page is drawn in the colour picked on this device', async ({
+	page,
+	context
+}) => {
+	await context.addCookies([colourCookie('pink')]);
+
+	await page.goto('/welcome');
+
+	await expect(page.getByRole('button', { name: 'Sign in' })).toHaveCSS(
+		'background-color',
+		rgb(PINK.light.accent)
+	);
+});
+
 test('"Sign out of this device" warns first, then revokes the session', async ({
 	page,
 	context
@@ -121,16 +231,17 @@ test('"Sign out of this device" warns first, then revokes the session', async ({
 	await expect(page).toHaveURL('/welcome');
 });
 
-test('a profile post that leaves a field out leaves that field alone', async ({
+test('a profile post that leaves a field out leaves that field alone, and a reach note it carries is ignored', async ({
 	page,
 	context,
 	baseURL
 }) => {
+	// A note stored from before the phone number was the only contact detail.
 	const ana = seedUser({ displayName: 'Ana', phone: '+15550100', reachNote: 'evenings' });
 	await signIn(context, ana);
 
 	const response = await page.request.post('/settings?/profile', {
-		form: { displayName: 'Ana M' },
+		form: { displayName: 'Ana M', reachNote: 'posted by hand' },
 		headers: { origin: baseURL! }
 	});
 
@@ -155,22 +266,47 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 
 		await page.getByLabel('Name').fill('Ana M');
 		await page.getByLabel('Phone number').fill('+1 555 0100');
-		await page.getByLabel('How to reach me').fill('WhatsApp, evenings');
 		await page.getByRole('button', { name: 'Save' }).click();
 
 		await expect(page.getByText('Saved.')).toBeVisible();
 		await expect(page.getByLabel('Name')).toHaveValue('Ana M');
 		await expect(page.getByLabel('Phone number')).toHaveValue('+15550100');
-		await expect(page.getByLabel('How to reach me')).toHaveValue('WhatsApp, evenings');
 
 		// The fields hold the new values, so a second Save cannot put the old ones back.
 		await page.getByRole('button', { name: 'Save' }).click();
 		await expect(page.getByText('Saved.')).toBeVisible();
-		expect(stored(ana)).toMatchObject({
-			displayName: 'Ana M',
-			phone: '+15550100',
-			reachNote: 'WhatsApp, evenings'
-		});
+		expect(stored(ana)).toMatchObject({ displayName: 'Ana M', phone: '+15550100' });
+	});
+
+	test('a tap on a colour is answered by the page in that colour, and the next page is in it too', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		await signIn(context, ana);
+		await page.goto('/settings');
+		const purple = page.getByRole('button', { name: 'Purple', exact: true });
+		await expect(purple).toHaveAttribute('aria-pressed', 'false');
+
+		await purple.click();
+
+		// The answer led back to the page's own address: a reload posts nothing again.
+		await expect(page).toHaveURL('/settings');
+		await expect(page.getByRole('button', { name: 'Save' })).toHaveCSS(
+			'background-color',
+			rgb(PURPLE.light.accent)
+		);
+		await expect(purple).toHaveAttribute('aria-pressed', 'true');
+		await expect(page.getByRole('button', { name: 'Teal', exact: true })).toHaveAttribute(
+			'aria-pressed',
+			'false'
+		);
+
+		await page.goto('/');
+		await expect(page.getByRole('link', { name: "I'm free", exact: true })).toHaveCSS(
+			'background-color',
+			rgb(PURPLE.light.accent)
+		);
 	});
 
 	test('a refused phone number keeps what was typed beside the saved name', async ({

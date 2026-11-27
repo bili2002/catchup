@@ -15,7 +15,7 @@ const NO_FRIENDS = "Only friends see each other's times";
 
 /** The card of the slot with that note. Found by its note, never by its place in the list. */
 function card(page: Page, note: string): Locator {
-	return page.getByRole('article').filter({ has: page.getByText(`“${note}”`, { exact: true }) });
+	return page.getByRole('article').filter({ has: page.getByText(note, { exact: true }) });
 }
 
 /** The section under that heading. */
@@ -51,8 +51,11 @@ function tomorrowAt(hour: number): number {
  * test is busy, however slow the machine, and its 30-second timer starts at exactly zero.
  */
 async function openWithClockStopped(page: Page, path: string): Promise<void> {
-	const start = new Date();
-	await page.clock.install({ time: start });
+	// The clock runs from the moment it is installed, so it is installed a minute back and then
+	// stopped at this moment. Stopping it at the time it was installed with fails ("Cannot
+	// fast-forward to the past") whenever a tick gets in between, as on a busy machine.
+	const start = Date.now();
+	await page.clock.install({ time: start - 60_000 });
 	await page.clock.pauseAt(start);
 	await page.goto(path);
 	await hydrated(page);
@@ -80,6 +83,11 @@ test("a friend's open slot shows who, when and the note, opens its page, and can
 	// Every such button is called "Claim"; its description says whose slot and when.
 	await expect(bobs.getByRole('button', { name: 'Claim' })).toHaveAccessibleDescription(
 		`Bob ${range(slot)}`
+	);
+	// The note is in italics, with no quotation marks around it.
+	await expect(bobs.getByText('walking the dog', { exact: true })).toHaveCSS(
+		'font-style',
+		'italic'
 	);
 	await expect(page.getByRole('article')).toHaveCount(1);
 	await expect(page.getByText(NOBODY)).toHaveCount(0);
@@ -173,9 +181,9 @@ test('slots under way come first under "Now", and later days under their own hea
 
 	await expect(page.getByRole('heading', { level: 2 })).toHaveText(['Now', 'Tomorrow']);
 	await expect(section(page, 'Now').getByRole('article')).toHaveCount(1);
-	await expect(section(page, 'Now').getByText('“under way”')).toBeVisible();
+	await expect(section(page, 'Now').getByText('under way', { exact: true })).toBeVisible();
 	await expect(section(page, 'Tomorrow').getByRole('article')).toHaveCount(1);
-	await expect(section(page, 'Tomorrow').getByText('“a day away”')).toBeVisible();
+	await expect(section(page, 'Tomorrow').getByText('a day away', { exact: true })).toBeVisible();
 });
 
 test('with no friends yet, the feed explains and points to the invite link', async ({
@@ -242,7 +250,7 @@ test.describe('staying fresh', () => {
 		const first = seedSlot(bob, { note: 'first', startsAt: tomorrowAt(11) });
 		await signIn(context, ana);
 		await openWithClockStopped(page, '/');
-		await expect(section(page, 'Tomorrow').getByText('“first”')).toBeVisible();
+		await expect(section(page, 'Tomorrow').getByText('first', { exact: true })).toBeVisible();
 		let loads = 0;
 		page.on('load', () => loads++);
 		const requests: string[] = [];
@@ -260,7 +268,7 @@ test.describe('staying fresh', () => {
 		// The first one begins...
 		moveSlot(first, Date.now() - MINUTE_MS, Date.now() + HOUR_MS);
 		await page.clock.fastForward(30_000);
-		await expect(section(page, 'Now').getByText('“first”')).toBeVisible();
+		await expect(section(page, 'Now').getByText('first', { exact: true })).toBeVisible();
 
 		// ...and ends.
 		moveSlot(first, Date.now() - HOUR_MS, Date.now() - MINUTE_MS);
@@ -356,6 +364,34 @@ test.describe('on a phone-sized screen', () => {
 		const bobs = seedDb().select().from(slots).where(eq(slots.ownerId, bob.id)).all();
 		expect(bobs).toHaveLength(14);
 		expect(bobs.filter((slot) => slot.status !== 'open' || slot.claimedBy !== null)).toEqual([]);
+	});
+
+	test('the Claim button is an ordinary button, a thumb tall, set apart from the name, the time and the note', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		const bob = seedUser({ displayName: 'Bob' });
+		befriend(ana, bob);
+		seedSlot(bob, { note: 'with a note', startsAt: tomorrowAt(9) });
+		seedSlot(bob, { startsAt: tomorrowAt(11) });
+		await signIn(context, ana);
+		await page.goto('/');
+
+		const cards = page.getByRole('article');
+		await expect(cards).toHaveCount(2);
+		for (const one of await cards.all()) {
+			const button = (await one.getByRole('button', { name: 'Claim' }).boundingBox())!;
+			const whole = (await one.boundingBox())!;
+			expect(button.height).toBeGreaterThanOrEqual(44);
+			expect(button.height).toBeLessThan(48);
+			// No wider than its word needs: nowhere near the width of the card.
+			expect(button.width).toBeLessThan(96);
+			expect(button.width).toBeLessThan(whole.width / 3);
+			// Clear space above it, under the last line of text (the note, or the name and time).
+			const above = (await one.locator('h3, p').last().boundingBox())!;
+			expect(button.y - (above.y + above.height)).toBeGreaterThanOrEqual(12);
+		}
 	});
 
 	test('a name that is one long word wraps inside its card, wherever the card says it', async ({

@@ -258,7 +258,7 @@ test('the service worker shows a notification for every push, readable or not', 
 		[
 			JSON.stringify({
 				title: 'Bob will call you 18:00–19:00',
-				body: 'Tap to see how to reach Bob.',
+				body: 'Tap to open it.',
 				tag: 'slot-abc',
 				url: '/slots/abc'
 			}),
@@ -277,7 +277,7 @@ test('the service worker shows a notification for every push, readable or not', 
 	expect(shown).toMatchObject([
 		{
 			title: 'Bob will call you 18:00–19:00',
-			body: 'Tap to see how to reach Bob.',
+			body: 'Tap to open it.',
 			tag: 'slot-abc',
 			data: { url: '/slots/abc' },
 			// A later notification about the same slot replaces this one and still buzzes.

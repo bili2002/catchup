@@ -13,7 +13,7 @@
 		heading: string;
 		claimerName: string;
 		note: string | null;
-		contact: { phone: string | null; reachNote: string | null };
+		contact: { phone: string | null };
 	};
 
 	let { heading, claimerName, note, contact }: Props = $props();

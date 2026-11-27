@@ -1,7 +1,8 @@
 <!--
 	@component
-	One slot in the feed: who is free and when (the largest text), their note, and one line saying
-	where the slot stands for the viewer. For a friend's open slot that line is the Claim button.
+	One slot in the feed: who is free and when (the largest text), their note in italics, and one
+	line saying where the slot stands for the viewer. For a friend's open slot that line is the
+	Claim button.
 
 	The whole card opens the slot's page. A button cannot sit inside a link, so the link is the
 	name-and-time line stretched over the card, and the Claim form lies on top of it. The form is a
@@ -67,7 +68,7 @@
 			<span class="time">{formatTimeRange(row.startsAt, row.endsAt, tz)}</span>
 		</a>
 	</h3>
-	{#if row.note}<p>“{row.note}”</p>{/if}
+	{#if row.note}<p class="note">{row.note}</p>{/if}
 	{#if line === null}
 		<form method="POST" action="{href}?/claim">
 			<button class="btn btn-primary" type="submit" aria-describedby={whoId}>Claim</button>
@@ -136,15 +137,24 @@
 		white-space: nowrap;
 	}
 
-	/* Above the stretched link, and only as wide as its button, so the rest of the row opens the slot. */
+	.note {
+		font-style: italic;
+	}
+
+	/*
+	 * Above the stretched link, and only as wide as its button, so the rest of the row opens the
+	 * slot. Set a little apart from the name, the time and the note.
+	 */
 	form {
 		position: relative;
 		z-index: 1;
 		align-self: flex-start;
+		margin-top: var(--space-2);
 	}
 
+	/* An ordinary button, no wider than its word needs; still a thumb tall. */
 	.btn {
-		min-width: 7rem;
+		padding-inline: var(--space-4);
 	}
 
 	.agreed {

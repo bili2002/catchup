@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { eq } from 'drizzle-orm';
-import { slots, users, type Slot, type User } from '#lib/server/db/schema.ts';
+import { slots, type Slot, type User } from '#lib/server/db/schema.ts';
 import { dayOptions, nextStart, presets } from '#lib/presets.ts';
 import { formatTime, formatTimeRange, TZ_COOKIE, zonedTimeToUtc } from '#lib/time.ts';
 import { hydrated } from '../../../e2e/hydration.ts';
@@ -20,19 +20,14 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const NOW_30 = /^Now · 30 min \(\d\d:\d\d–\d\d:\d\d\)$/;
 const SLOT_PAGE_POSTED = /\/slots\/[\w-]+\?posted=1$/;
-const CONTACT_HEADING = 'How can a friend reach you?';
 
-/** Someone a friend could reach, so the screen goes straight to the times. */
+/** Ana has given no phone number: nobody needs one to post, and nothing here asks for it. */
 function poster(): User {
-	return seedUser({ displayName: 'Ana', tz: SOFIA, phone: '+15550100' });
+	return seedUser({ displayName: 'Ana', tz: SOFIA });
 }
 
 function slotsOf(user: User): Slot[] {
 	return seedDb().select().from(slots).where(eq(slots.ownerId, user.id)).all();
-}
-
-function stored(user: User): User {
-	return seedDb().select().from(users).where(eq(users.id, user.id)).get()!;
 }
 
 function title(page: Page) {
@@ -104,6 +99,9 @@ test('one tap on "Now · 30 min" posts the slot and lands on its page; with no s
 	await page.goto('/new');
 	await hydrated(page);
 	await expect(title(page)).toHaveText("I'm free");
+	// The times at once, with no question about how to be reached first.
+	await expect(page.getByLabel('Phone number')).toHaveCount(0);
+	await expect(page.getByText('reach you')).toHaveCount(0);
 	const preset = page.getByRole('button', { name: NOW_30 });
 
 	await context.setOffline(true);
@@ -139,6 +137,10 @@ test('the custom row keeps what was picked before the scripts started, says what
 	const length = page.getByLabel('For', { exact: true });
 	const note = page.getByLabel('Note');
 
+	// The note's limit is not announced: it is said only when it is passed.
+	await expect(note).toHaveAttribute('placeholder', 'playing gta');
+	await expect(page.getByText('characters')).toHaveCount(0);
+
 	// Picked and typed while the page is still loading its scripts.
 	await day.selectOption(later.day);
 	await start.selectOption('18:00');
@@ -167,7 +169,7 @@ test('the custom row keeps what was picked before the scripts started, says what
 	await expect(page.getByRole('alert')).toHaveText('Keep the note to 80 characters or fewer');
 	await expect(page.locator('#note-error')).toHaveText('Keep the note to 80 characters or fewer');
 	await expect(note).toHaveAttribute('aria-invalid', 'true');
-	await expect(note).toHaveAttribute('aria-describedby', 'note-error note-hint');
+	await expect(note).toHaveAttribute('aria-describedby', 'note-error');
 	await expect(note).toBeFocused();
 	await expect(day).toHaveValue(later.day);
 	await expect(start).toHaveValue('18:00');
@@ -187,64 +189,7 @@ test('the custom row keeps what was picked before the scripts started, says what
 		status: 'open'
 	});
 	await expect(title(page)).toContainText("You're free 18:00–19:30");
-	await expect(page.getByText('“walking the dog, happy to chat”')).toBeVisible();
-});
-
-test('a first-time poster is asked how to be reached, once', async ({ page, context }) => {
-	const ana = seedUser({ displayName: 'Ana', tz: SOFIA });
-	await signIn(context, ana);
-	const startScripts = await openBeforeScripts(page, '/new');
-	const phone = page.getByLabel('Phone number');
-	const reachNote = page.getByLabel('How to reach me');
-	const save = page.getByRole('button', { name: 'Save and continue' });
-
-	await expect(title(page)).toHaveText(CONTACT_HEADING);
-	await expect(page.getByText('Only the friend who claims your slot sees this.')).toBeVisible();
-	await expect(page.getByRole('button', { name: NOW_30 })).toHaveCount(0);
-	await expect(page.getByRole('button', { name: 'Post' })).toHaveCount(0);
-
-	// Typed while the page is still loading its scripts: still there once they run.
-	await phone.fill('555 0100');
-	await reachNote.fill('WhatsApp, evenings');
-	await startScripts();
-	await expect(phone).toHaveValue('555 0100');
-	await expect(reachNote).toHaveValue('WhatsApp, evenings');
-
-	// A number that cannot be dialled is refused beside its field, and the note is not saved
-	// behind its back: the question is not answered until what was typed is right.
-	await save.click();
-	await expect(page.getByRole('alert')).toHaveText('Add your country code, e.g. +44');
-	await expect(phone).toHaveAttribute('aria-describedby', 'phone-error');
-	await expect(phone).toBeFocused();
-	await expect(phone).toHaveValue('555 0100');
-	await expect(reachNote).toHaveValue('WhatsApp, evenings');
-	expect(stored(ana)).toMatchObject({ phone: null, reachNote: null });
-
-	// Neither: refused, with what is missing, as a message both fields point at.
-	await phone.fill('');
-	await reachNote.fill('');
-	await save.click();
-	await expect(page.locator('#contact-error')).toHaveText(
-		'Add a phone number or a note, so your friend knows how to reach you'
-	);
-	for (const field of [phone, reachNote]) {
-		await expect(field).toHaveAttribute('aria-invalid', 'true');
-		await expect(field).toHaveAttribute('aria-describedby', 'contact-error');
-	}
-	await expect(phone).toBeFocused();
-
-	await reachNote.fill('WhatsApp, evenings');
-	await save.click();
-
-	await expect(title(page)).toHaveText("I'm free");
-	await expect(page.getByText("Saved. Now say when you're free.")).toBeVisible();
-	await expect(page.getByRole('button', { name: NOW_30 })).toBeVisible();
-	expect(stored(ana)).toMatchObject({ phone: null, reachNote: 'WhatsApp, evenings' });
-
-	// Never again.
-	await page.goto('/new');
-	await expect(title(page)).toHaveText("I'm free");
-	await expect(page.getByText(CONTACT_HEADING)).toHaveCount(0);
+	await expect(page.getByText('walking the dog, happy to chat', { exact: true })).toBeVisible();
 });
 
 /**
@@ -299,24 +244,6 @@ test('a day the screen does not offer, or anything else in the address, is ignor
 			expect(await day.inputValue()).toBe(dayOptions(Date.now(), SOFIA)[0].value);
 		}).toPass({ timeout: 5000 });
 	}
-});
-
-test('a first-time poster who came for a day still has it after saying how to be reached', async ({
-	page,
-	context
-}) => {
-	const ana = seedUser({ displayName: 'Ana', tz: SOFIA });
-	const { asked } = askedDays();
-	await signIn(context, ana);
-	await page.goto(`/new?day=${asked}`);
-	await hydrated(page);
-
-	await expect(title(page)).toHaveText(CONTACT_HEADING);
-	await page.getByLabel('How to reach me').fill('WhatsApp, evenings');
-	await page.getByRole('button', { name: 'Save and continue' }).click();
-
-	await expect(title(page)).toHaveText("I'm free");
-	await expect(page.getByLabel('Day')).toHaveValue(asked);
 });
 
 test('a preset that overlaps one of your slots says which, under the button', async ({
@@ -384,6 +311,8 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await page.goto('/new');
 		const after = Date.now();
 
+		await expect(title(page)).toHaveText("I'm free");
+		await expect(page.getByLabel('Phone number')).toHaveCount(0);
 		const button = page.getByRole('button', { name: NOW_30 });
 		// The clock time on the button is Sofia's, of the minute the page was made in.
 		expect([before, after].map((ms) => presets(ms, SOFIA)[0].label)).toContain(
@@ -392,49 +321,6 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await button.click();
 
 		await expectPostedNow(page, ana, 30);
-	});
-
-	test('the first-time question is answered by the posting screen, and a preset then posts', async ({
-		page,
-		context
-	}) => {
-		const ana = seedUser({ displayName: 'Ana', tz: SOFIA });
-		await signIn(context, ana);
-		await page.goto('/new');
-
-		await expect(title(page)).toHaveText(CONTACT_HEADING);
-		await page.getByLabel('Phone number').fill('+1 555 0100');
-		await page.getByRole('button', { name: 'Save and continue' }).click();
-
-		await expect(title(page)).toHaveText("I'm free");
-		expect(stored(ana)).toMatchObject({ phone: '+15550100', reachNote: null });
-
-		await page.getByRole('button', { name: /^Now · 1 hour/ }).click();
-		await expectPostedNow(page, ana, 60);
-	});
-
-	test('the day in the address survives the first-time question, refused once and then answered', async ({
-		page,
-		context
-	}) => {
-		const ana = seedUser({ displayName: 'Ana', tz: SOFIA });
-		const { asked } = askedDays();
-		await signIn(context, ana);
-		await page.goto(`/new?day=${asked}`);
-		const save = page.getByRole('button', { name: 'Save and continue' });
-
-		await expect(title(page)).toHaveText(CONTACT_HEADING);
-		// Neither field: refused. The answer is a page at another address, without the day in it.
-		await save.click();
-		await expect(page.locator('#contact-error')).toBeVisible();
-		expect(new URL(page.url()).searchParams.has('day')).toBe(false);
-
-		await page.getByLabel('How to reach me').fill('WhatsApp, evenings');
-		await save.click();
-
-		await expect(title(page)).toHaveText("I'm free");
-		expect(new URL(page.url()).searchParams.has('day')).toBe(false);
-		await expect(page.getByLabel('Day')).toHaveValue(asked);
 	});
 
 	test('a custom time that overlaps says which slot, in the poster’s zone, beside the day and start, and keeps what was picked', async ({

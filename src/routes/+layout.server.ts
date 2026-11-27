@@ -1,3 +1,4 @@
+import { ACCENT_COOKIE, accentFromCookie } from '#lib/accent.ts';
 import {
 	MANIFEST_CODE_COOKIE,
 	MANIFEST_CODE_COOKIE_MAX_AGE_S,
@@ -41,13 +42,17 @@ function manifestCode({
 }
 
 /**
- * Available to every page as `data.user`, `data.tz` and `data.manifestCode`. Never contact
- * details or tokens other than that code, which goes nowhere but the manifest link.
+ * Available to every page as `data.user`, `data.tz`, `data.accent` and `data.manifestCode`. Never
+ * contact details or tokens other than that code, which goes nowhere but the manifest link.
+ *
+ * `accent` is the colour picked on this device, signed in or not: the id of one of the presets,
+ * never what the cookie itself holds. It is the same on every page, whatever the page shows.
  */
 export const load: LayoutServerLoad = (event) => ({
 	user: event.locals.user
 		? { id: event.locals.user.id, displayName: event.locals.user.displayName }
 		: null,
 	tz: event.locals.tz,
+	accent: accentFromCookie(event.cookies.get(ACCENT_COOKIE)),
 	manifestCode: manifestCode(event)
 });

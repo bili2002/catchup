@@ -45,8 +45,8 @@
 	});
 	const now = $derived(ticked ?? data.now);
 
-	type FieldName = 'day' | 'start' | 'length' | 'note' | 'phone' | 'reachNote';
-	type FormName = 'contact' | 'preset' | 'custom';
+	type FieldName = 'day' | 'start' | 'length' | 'note';
+	type FormName = 'preset' | 'custom';
 
 	/**
 	 * What is in the page's fields before its scripts take over. The page arrives working, so a
@@ -56,13 +56,9 @@
 	function enteredEarly(): Partial<Record<FieldName, string>> {
 		if (!browser) return {};
 		const early: Record<string, string> = {};
-		for (const name of ['contact', 'custom']) {
-			const fields = document.querySelector<HTMLFormElement>(`form[action="?/${name}"]`);
-			for (const [field, value] of fields ? new FormData(fields) : []) {
-				// The contact step's `day` is its hidden field: carried along, not entered.
-				if (name === 'contact' && field === 'day') continue;
-				if (typeof value === 'string') early[field] = value;
-			}
+		const fields = document.querySelector<HTMLFormElement>('form[action="?/custom"]');
+		for (const [field, value] of fields ? new FormData(fields) : []) {
+			if (typeof value === 'string') early[field] = value;
 		}
 		return early;
 	}
@@ -73,21 +69,15 @@
 	const enter = (field: FieldName) => (event: { currentTarget: { value: string } }) =>
 		(entered[field] = event.currentTarget.value);
 
-	// The server refuses a post from someone it cannot give friends a way to reach, also when this
-	// page was loaded while they still had one.
-	const asksContact = $derived(data.needsContact || form?.needsContact === true);
-	const contact = $derived(form?.contact);
-
 	const offered = $derived(presets(now, data.tz));
 	const presetError = $derived(form?.preset);
 
 	const days = $derived(dayOptions(now, data.tz));
 	const custom = $derived(form?.custom);
-	// The day the address asked for. The answer to a post is a page at the action's address, with
-	// or without scripts, and the day is not in that one: so the contact step, which leads on to
-	// the custom row, carries the day in a hidden field and its action hands it back.
-	const askedDay = $derived(form?.day ?? data.day);
-	const day = $derived(chosenDay(days, [entered.day, custom?.values.day, askedDay]));
+	const errors = $derived(custom?.errors ?? {});
+	// What was picked on the screen, then what a refused post sent back, then the day the address
+	// asked for (`data.day`).
+	const day = $derived(chosenDay(days, [entered.day, custom?.values.day, data.day]));
 	// Past times today are left out once scripts run. Before that the list cannot follow the day
 	// field, so it holds the whole day and the server refuses a time that has passed.
 	const starts = $derived(startOptions(scripted ? day.firstStart : 0));
@@ -166,214 +156,129 @@
 {/snippet}
 
 <section class="stack">
-	<!-- Always in the page, so that screen readers announce its text when it changes. -->
-	<p class="status" class:idle={!form?.contactSaved} role="status">
-		{form?.contactSaved ? "Saved. Now say when you're free." : ''}
-	</p>
+	<h1 class="page-title">I'm free</h1>
 
-	{#if asksContact}
-		{@const errors = contact?.errors ?? {}}
-		<h1 class="page-title">How can a friend reach you?</h1>
-		<p>
-			When a friend takes your slot, they call or message you. Add a phone number, a short note, or
-			both.
-		</p>
-		<form
-			class="card stack"
-			method="POST"
-			action="?/contact"
-			bind:this={forms.contact}
-			use:enhance={inPlace('contact', 'nothing was saved')}
-		>
-			{#if askedDay}<input type="hidden" name="day" value={askedDay} />{/if}
-			<div class="field">
-				<label for="phone">Phone number</label>
-				<input
-					id="phone"
-					name="phone"
-					type="tel"
-					autocomplete="tel"
-					placeholder="+15550100"
-					value={entered.phone ?? contact?.values.phone ?? ''}
-					oninput={enter('phone')}
-					aria-invalid={errors.phone || errors.form ? 'true' : undefined}
-					aria-describedby={describedBy(
-						errors.phone && 'phone-error',
-						errors.form && 'contact-error'
-					)}
-				/>
-				{#if errors.phone}
-					{@render refusal('phone-error', errors.phone)}
-				{/if}
-			</div>
-
-			<div class="field">
-				<label for="reachNote">How to reach me</label>
-				<input
-					id="reachNote"
-					name="reachNote"
-					autocomplete="off"
-					placeholder="WhatsApp is best"
-					value={entered.reachNote ?? contact?.values.reachNote ?? ''}
-					oninput={enter('reachNote')}
-					aria-invalid={errors.reachNote || errors.form ? 'true' : undefined}
-					aria-describedby={describedBy(
-						errors.reachNote && 'reachNote-error',
-						errors.form && 'contact-error'
-					)}
-				/>
-				{#if errors.reachNote}
-					{@render refusal('reachNote-error', errors.reachNote)}
-				{/if}
-			</div>
-
-			<p class="muted hint">Only the friend who claims your slot sees this.</p>
-			{#if errors.form}
-				{@render refusal('contact-error', errors.form)}
-			{/if}
-			<button class="btn btn-primary btn-block" type="submit" disabled={posting}>
-				Save and continue
+	<form
+		class="presets"
+		method="POST"
+		action="?/preset"
+		bind:this={forms.preset}
+		use:enhance={inPlace('preset', 'nothing was posted')}
+	>
+		{#each offered as preset (preset.id)}
+			<button
+				class="btn btn-primary btn-block preset"
+				type="submit"
+				name="preset"
+				value={preset.value}
+				disabled={posting}
+			>
+				{preset.label}
 			</button>
-			{@render undeliveredLine('contact')}
-		</form>
-	{:else}
-		{@const errors = custom?.errors ?? {}}
-		<h1 class="page-title">I'm free</h1>
-		<p class="muted">One tap, and your friends see you're around for a call.</p>
-
-		<form
-			class="presets"
-			method="POST"
-			action="?/preset"
-			bind:this={forms.preset}
-			use:enhance={inPlace('preset', 'nothing was posted')}
-		>
-			{#each offered as preset (preset.id)}
-				<button
-					class="btn btn-primary btn-block preset"
-					type="submit"
-					name="preset"
-					value={preset.value}
-					disabled={posting}
-				>
-					{preset.label}
-				</button>
-				{#if presetError?.id === preset.id}
-					{@render refusal('preset-error', presetError.message, presetError.clashId)}
-				{/if}
-			{/each}
-			<!-- A refusal about a preset that is no longer on offer (tonight's, late in the evening). -->
-			{#if presetError && !offered.some((preset) => preset.id === presetError.id)}
+			{#if presetError?.id === preset.id}
 				{@render refusal('preset-error', presetError.message, presetError.clashId)}
 			{/if}
-			{@render undeliveredLine('preset')}
-		</form>
+		{/each}
+		<!-- A refusal about a preset that is no longer on offer (tonight's, late in the evening). -->
+		{#if presetError && !offered.some((preset) => preset.id === presetError.id)}
+			{@render refusal('preset-error', presetError.message, presetError.clashId)}
+		{/if}
+		{@render undeliveredLine('preset')}
+	</form>
 
-		<form
-			class="card stack"
-			method="POST"
-			action="?/custom"
-			bind:this={forms.custom}
-			use:enhance={inPlace('custom', 'nothing was posted')}
-		>
-			<h2>Or pick a time</h2>
+	<form
+		class="card stack"
+		method="POST"
+		action="?/custom"
+		bind:this={forms.custom}
+		use:enhance={inPlace('custom', 'nothing was posted')}
+	>
+		<h2>Or pick a time</h2>
 
-			<div class="when">
-				<div class="field day">
-					<label for="day">Day</label>
-					<select
-						id="day"
-						name="day"
-						value={day.value}
-						onchange={enter('day')}
-						aria-invalid={errors.when ? 'true' : undefined}
-						aria-describedby={describedBy(errors.when && 'when-error')}
-					>
-						{#each days as option (option.value)}
-							<option value={option.value}>{option.label}</option>
-						{/each}
-					</select>
-				</div>
-
-				<div class="field">
-					<label for="start">Start</label>
-					<select
-						id="start"
-						name="start"
-						value={start}
-						onchange={enter('start')}
-						aria-invalid={errors.when ? 'true' : undefined}
-						aria-describedby={describedBy(errors.when && 'when-error')}
-					>
-						{#each starts as option (option)}
-							<option value={option}>{option}</option>
-						{/each}
-					</select>
-				</div>
-
-				<div class="field">
-					<label for="length">For</label>
-					<select
-						id="length"
-						name="length"
-						value={entered.length ?? custom?.values.length ?? String(DEFAULT_LENGTH_MINUTES)}
-						onchange={enter('length')}
-						aria-invalid={errors.length ? 'true' : undefined}
-						aria-describedby={describedBy(errors.length && 'length-error')}
-					>
-						{#each LENGTHS as length (length.minutes)}
-							<option value={String(length.minutes)}>{length.label}</option>
-						{/each}
-					</select>
-				</div>
-
-				{#if errors.when}
-					{@render refusal('when-error', errors.when, custom?.clashId)}
-				{/if}
-				{#if errors.length}
-					{@render refusal('length-error', errors.length)}
-				{/if}
+		<div class="when">
+			<div class="field day">
+				<label for="day">Day</label>
+				<select
+					id="day"
+					name="day"
+					value={day.value}
+					onchange={enter('day')}
+					aria-invalid={errors.when ? 'true' : undefined}
+					aria-describedby={describedBy(errors.when && 'when-error')}
+				>
+					{#each days as option (option.value)}
+						<option value={option.value}>{option.label}</option>
+					{/each}
+				</select>
 			</div>
 
 			<div class="field">
-				<label for="note">Note <span class="muted optional">(optional)</span></label>
-				<!-- No maxlength: browsers count an emoji as two, the server (the limit) as one. -->
-				<input
-					id="note"
-					name="note"
-					autocomplete="off"
-					enterkeyhint="send"
-					placeholder="walking the dog, happy to chat"
-					value={entered.note ?? custom?.values.note ?? ''}
-					oninput={enter('note')}
-					aria-invalid={errors.note ? 'true' : undefined}
-					aria-describedby={describedBy(errors.note && 'note-error', 'note-hint')}
-				/>
-				{#if errors.note}
-					{@render refusal('note-error', errors.note)}
-				{/if}
-				<p class="muted hint" id="note-hint">
-					Up to {data.noteMaxLength} characters. Your friends see it with the time.
-				</p>
+				<label for="start">Start</label>
+				<select
+					id="start"
+					name="start"
+					value={start}
+					onchange={enter('start')}
+					aria-invalid={errors.when ? 'true' : undefined}
+					aria-describedby={describedBy(errors.when && 'when-error')}
+				>
+					{#each starts as option (option)}
+						<option value={option}>{option}</option>
+					{/each}
+				</select>
 			</div>
 
-			<button class="btn btn-block" type="submit" disabled={posting}>Post</button>
-			{@render undeliveredLine('custom')}
-		</form>
-	{/if}
+			<div class="field">
+				<label for="length">For</label>
+				<select
+					id="length"
+					name="length"
+					value={entered.length ?? custom?.values.length ?? String(DEFAULT_LENGTH_MINUTES)}
+					onchange={enter('length')}
+					aria-invalid={errors.length ? 'true' : undefined}
+					aria-describedby={describedBy(errors.length && 'length-error')}
+				>
+					{#each LENGTHS as length (length.minutes)}
+						<option value={String(length.minutes)}>{length.label}</option>
+					{/each}
+				</select>
+			</div>
+
+			{#if errors.when}
+				{@render refusal('when-error', errors.when, custom?.clashId)}
+			{/if}
+			{#if errors.length}
+				{@render refusal('length-error', errors.length)}
+			{/if}
+		</div>
+
+		<div class="field">
+			<label for="note">Note</label>
+			<!-- No maxlength: browsers count an emoji as two, the server (the limit) as one. -->
+			<input
+				id="note"
+				name="note"
+				autocomplete="off"
+				enterkeyhint="send"
+				placeholder="playing gta"
+				value={entered.note ?? custom?.values.note ?? ''}
+				oninput={enter('note')}
+				aria-invalid={errors.note ? 'true' : undefined}
+				aria-describedby={describedBy(errors.note && 'note-error')}
+			/>
+			{#if errors.note}
+				{@render refusal('note-error', errors.note)}
+			{/if}
+		</div>
+
+		<button class="btn btn-block" type="submit" disabled={posting}>Post</button>
+		{@render undeliveredLine('custom')}
+	</form>
 </section>
 
 <style>
 	h2 {
 		font-size: var(--text-lg);
-	}
-
-	.hint {
-		font-size: var(--text-sm);
-	}
-
-	.optional {
-		font-weight: 400;
 	}
 
 	/* An empty status line stays in the page for screen readers but out of the column's spacing. */

@@ -12,7 +12,7 @@
 		heading: string;
 		ownerName: string;
 		note: string | null;
-		contact: { phone: string | null; reachNote: string | null };
+		contact: { phone: string | null };
 	};
 
 	let { heading, ownerName, note, contact }: Props = $props();
@@ -25,7 +25,7 @@
 	</svg>
 	<h1 class="page-title">{heading}</h1>
 	<SlotNote {note} />
-	<ContactLinks name={ownerName} {contact} primary fallback />
+	<ContactLinks name={ownerName} {contact} primary />
 </div>
 
 <ConfirmDetails
