@@ -13,7 +13,8 @@ The home page is the feed:
 - **Two empty states:** with no friends, an explanation and a link to `/friends` (shown above my
   own slots too, since nobody can see those yet); with friends and nothing to show, "Nobody's free
   right now" and an "I'm free" button.
-- **It refreshes itself** every 30 seconds through `autoRefresh`, which is what adds new slots,
+- **It refreshes itself** through `autoRefresh`: every 30 seconds while it is on screen, and at
+  once when the person comes back to the tab or the window. A refresh is what adds new slots,
   moves one that has begun up to "Now" and takes an ended one off the page.
 - **`src/lib/feed-sections.ts`** — `feedSections(rows, tz, now)`, the pure function that cuts the
   rows into sections.
