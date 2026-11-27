@@ -4,10 +4,12 @@ import { slots, type Slot, type User } from '#lib/server/db/schema.ts';
 import { areFriends, listFriends, removeFriendship } from '#lib/server/friends/index.ts';
 import { rotateInviteToken } from '#lib/server/friends/invites.ts';
 import { newId } from '#lib/server/ids.ts';
+import { joinersOf } from '#lib/server/slots/seats.ts';
 import { formatTime, formatTimeRange } from '#lib/time.ts';
 import { hydrated } from '../../../../e2e/hydration.ts';
 import { befriend, seedDb, seedSlot, seedUser, signIn } from '../../../../e2e/seed.ts';
 import { dayPhrase } from './slot-page.ts';
+import { postAction } from './slot-test-helpers.ts';
 
 // A slot shared into a chat: `/slots/<id>?via=<the sharer's invite token>`.
 //
@@ -210,7 +212,9 @@ test.describe('what a chat app fetches to draw the preview (signed out, a plain 
 			cancelled: seedSlot(ana, { note: NOTE, startsAt: tomorrowAt(11), status: 'cancelled' }).id,
 			missing: newId(),
 			// Niko's open slot under Ana's link: not hers to show.
-			anothers: seedOpenSlot(niko).id
+			anothers: seedOpenSlot(niko).id,
+			// Ana's calls with Bob that mutual friends may join, that one joined, and that are full.
+			...idsOf(seedGroupCalls(ana, bob, tomorrowAt(13)))
 		};
 
 		const pages = new Map<string, string>();
@@ -454,7 +458,9 @@ test('to someone who is not its owner’s friend a slot looks the same whatever 
 		claimed: seedSlot(ana, { note: NOTE, startsAt: tomorrowAt(9), claimedBy: bob.id }).id,
 		cancelled: seedSlot(ana, { note: NOTE, startsAt: tomorrowAt(11), status: 'cancelled' }).id,
 		ended: seedEndedSlot(ana).id,
-		missing: newId()
+		missing: newId(),
+		// Ana's calls with Bob that mutual friends may join, that one joined, and that are full.
+		...idsOf(seedGroupCalls(ana, bob, tomorrowAt(13)))
 	};
 	const replaced = ana.inviteToken;
 	const current = rotateInviteToken(seedDb(), ana.id);
@@ -684,4 +690,154 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await expect(page.getByRole('button', { name: 'Claim this call' })).toBeVisible();
 		expect(areFriends(seedDb(), ana.id, mira.id)).toBe(true);
 	});
+});
+
+/**
+ * Names for the people of a group call, for the tests that look for their absence in a page's
+ * source (see `ANA` at the top for why they are long).
+ */
+const BOB = 'Bob Claims-The-Call';
+const JOINERS = [
+	'Mira Joins-It-First',
+	'Teo Joins-It-Second',
+	'Mira Joins-It-Third',
+	'Teo Joins-It-Fourth'
+];
+
+/**
+ * Three more calls of `owner`'s with `claimer`, all starting at `startsAt` and all with the note:
+ * one `opened` to the friends the two share, one such a friend `joined`, and one that is `full`
+ * (four joined, which with the two makes six). `joiners` are those four friends of both, the
+ * first of them the one on the `joined` call. Seeded after befriending, as the rules would have
+ * required; each joiner has a phone number of their own.
+ */
+function seedGroupCalls(owner: User, claimer: User, startsAt: number) {
+	const joiners = JOINERS.map((displayName, at) =>
+		seedUser({ displayName, phone: `+1555010${at + 2}` })
+	);
+	for (const joiner of joiners) {
+		befriend(owner, joiner);
+		befriend(claimer, joiner);
+	}
+	const call = { note: NOTE, startsAt, claimedBy: claimer.id };
+	return {
+		joiners,
+		opened: seedSlot(owner, { ...call, openedAt: Date.now() }),
+		joined: seedSlot(owner, { ...call, joiners: [joiners[0].id] }),
+		full: seedSlot(owner, { ...call, joiners: joiners.map((joiner) => joiner.id) })
+	};
+}
+
+/** The three calls' ids by state, to add to a test's list of slot states. */
+function idsOf(calls: ReturnType<typeof seedGroupCalls>) {
+	return { opened: calls.opened.id, joined: calls.joined.id, full: calls.full.id };
+}
+
+test('to a friend of the owner who is not a friend of whoever claimed, a call looks the same whether it was opened, joined or filled', async ({
+	browser,
+	baseURL
+}) => {
+	const ana = seedUser({ displayName: 'Ana', phone: '+15550100' });
+	const bob = seedUser({ displayName: BOB, phone: '+15550101' });
+	befriend(ana, bob);
+	// Four calls at the same time with the same note, so that only what became of each differs.
+	const startsAt = tomorrowAt(15);
+	const calls = seedGroupCalls(ana, bob, startsAt);
+	const states = {
+		claimed: seedSlot(ana, { note: NOTE, startsAt, claimedBy: bob.id }),
+		opened: calls.opened,
+		joined: calls.joined,
+		full: calls.full
+	};
+	// Niko is Ana's friend and knows nobody else here. Teo is Ana's friend and a friend of the
+	// first to join, but not of Bob: a call is opened to the friends of BOTH its people.
+	const niko = seedUser({ displayName: 'Niko' });
+	const teo = seedUser({ displayName: 'Teo' });
+	befriend(ana, niko);
+	befriend(ana, teo);
+	befriend(teo, calls.joiners[0]);
+	const never = [
+		BOB,
+		...JOINERS,
+		...['15550100', '15550101', '15550102', '15550103', '15550104', '15550105'],
+		...['claimerName', 'claimerContact', 'moreCount', 'pushReady', 'sharedBy'],
+		'catching up',
+		'mutual friends'
+	];
+	const rows = () =>
+		Object.values(states).map((slot) => ({
+			slot: stored(slot),
+			joiners: joinersOf(seedDb(), slot.id)
+		}));
+	const before = rows();
+	const posts: [string, Record<string, string>][] = [
+		['open', {}],
+		['open', { expected: BOB }],
+		['close', {}],
+		['join', {}],
+		['leave', {}]
+	];
+
+	for (const viewer of [niko, teo]) {
+		const context = await browser.newContext({ timezoneId: 'UTC' });
+		await signIn(context, viewer);
+
+		// The page and the data behind it, for the plain address and for every flag the group
+		// actions (and the older ones) leave in it: one answer per address for all four states,
+		// to the byte.
+		for (const [query, heading] of [
+			['', 'Taken'],
+			['?full=1', 'This one filled up a moment ago'],
+			['?left=1', 'Taken'],
+			['?kept=1', 'Taken'],
+			['?changed=1', 'Taken'],
+			['?released=1', 'Taken'],
+			['?lost=1', 'Someone got there a moment before you']
+		]) {
+			const seen = { html: new Set<string>(), data: new Set<string>() };
+			for (const [state, { id }] of Object.entries(states)) {
+				const where = `${viewer.displayName} ${state} ${query}`;
+				const page = await context.request.get(`/slots/${id}${query}`);
+				expect(page.status(), where).toBe(200);
+				const data = await context.request.get(`/slots/${id}/__data.json${query}`);
+				expect(data.status(), where).toBe(200);
+				const html = (await page.text()).replaceAll(id, 'SLOT');
+				const json = (await data.text()).replaceAll(id, 'SLOT');
+				expect(html, where).toContain(`>${heading}</h1>`);
+				// Whose it is and when: what any friend of Ana's sees of a slot someone holds.
+				expect(html, where).toContain(NOTE);
+				for (const absent of never) {
+					expect(html, `${where} ${absent}`).not.toContain(absent);
+					expect(json, `${where} ${absent}`).not.toContain(absent);
+				}
+				seen.html.add(html);
+				seen.data.add(json);
+			}
+			expect(seen.html.size, `${viewer.displayName} ${query}`).toBe(1);
+			expect(seen.data.size, `${viewer.displayName} ${query}`).toBe(1);
+		}
+
+		// Trying each group action tells them nothing either: one answer for all four states.
+		for (const [action, form] of posts) {
+			for (const [state, { id }] of Object.entries(states)) {
+				expect(
+					await postAction(context.request, `/slots/${id}?/${action}`, baseURL!, form),
+					`${viewer.displayName} ${state} ${action}`
+				).toBe(`/slots/${id}`);
+			}
+		}
+
+		// The feed and the week list all four, and name nobody on any of them.
+		for (const path of ['/', '/week', '/__data.json', '/week/__data.json']) {
+			const listed = await (await context.request.get(path)).text();
+			for (const { id } of Object.values(states)) expect(listed, path).toContain(id);
+			for (const absent of never.filter((text) => text !== 'sharedBy')) {
+				expect(listed, `${viewer.displayName} ${path} ${absent}`).not.toContain(absent);
+			}
+		}
+		await context.close();
+	}
+
+	// All of that changed nothing: nobody joined, left, opened or closed anything.
+	expect(rows()).toEqual(before);
 });

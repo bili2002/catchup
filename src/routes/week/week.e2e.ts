@@ -132,6 +132,58 @@ test("a friend's slot is in its day's column and opens its page; nothing else ab
 	await expect(page.getByText('a-note-the-week-must-not-carry', { exact: true })).toBeVisible();
 });
 
+test('a call the viewer may join names both its people and is drawn as open; one they joined, as agreed', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	const bob = seedUser({ displayName: 'Bob' });
+	const mira = seedUser({ displayName: 'Mira' });
+	const joiner = seedUser({ displayName: 'Teodora-who-joined-it' });
+	for (const friend of [bob, mira, joiner]) befriend(ana, friend);
+	for (const friend of [mira, joiner]) befriend(bob, friend);
+	befriend(mira, joiner);
+	// Two calls between Ana and Bob, both opened to their mutual friends: Mira is in the second.
+	const toJoin = seedSlot(ana, {
+		startsAt: dayAt(1, 18),
+		claimedBy: bob.id,
+		joiners: [joiner.id]
+	});
+	const joined = seedSlot(ana, { startsAt: dayAt(1, 20), claimedBy: bob.id, joiners: [mira.id] });
+	await signIn(context, mira);
+
+	await page.goto('/week');
+
+	const blocks = dayOf(page, toJoin.startsAt).locator('a[href*="/slots/"]');
+	await expect(blocks).toHaveText(['Ana & Bob 18:00–19:00', 'Ana 20:00–21:00']);
+	await expect(blocks.first()).toHaveAccessibleName(blockName('Ana & Bob', toJoin, 'open to join'));
+	await expect(blocks.last()).toHaveAccessibleName(blockName('Ana', joined, 'call agreed'));
+	// Drawn as a friend's open slot is, and as a call the viewer holds is.
+	await expect(blocks.first()).toContainClass('joinable');
+	await expect(blocks.last()).toContainClass('call');
+	const accentSoft = await page.evaluate(() =>
+		getComputedStyle(document.querySelector('.app')!).getPropertyValue('--color-accent-soft')
+	);
+	expect(accentSoft).not.toBe('');
+	await expect(blocks.first()).toHaveCSS(
+		'background-color',
+		await page.evaluate(() => {
+			const probe = document.querySelector('.app')!.appendChild(document.createElement('i'));
+			probe.style.backgroundColor = 'var(--color-accent-soft)';
+			const colour = getComputedStyle(probe).backgroundColor;
+			probe.remove();
+			return colour;
+		})
+	);
+	// Who joined a call is for its page: the week carries the two names and no other.
+	expect(await page.content()).not.toContain('Teodora-who-joined-it');
+
+	await blocks.first().click();
+
+	await expect(page).toHaveURL(`/slots/${toJoin.id}`);
+	await expect(page.getByRole('button', { name: 'Join', exact: true })).toBeVisible();
+});
+
 test('the "+" on tomorrow opens the post screen with tomorrow picked', async ({
 	page,
 	context

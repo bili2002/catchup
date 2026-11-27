@@ -251,7 +251,8 @@ test('an owner whose page still names one friend does not open the call to anoth
 	expect(stored(slot)).toMatchObject({ claimedBy: mira.id, openedAt: null });
 
 	// A post that names nobody, or the wrong person, opens nothing either.
-	for (const form of [{}, { expected: 'Bob' }]) {
+	const wrong: Record<string, string>[] = [{}, { expected: 'Bob' }];
+	for (const form of wrong) {
 		expect(await postAction(page.request, `/slots/${slot.id}?/open`, baseURL!, form)).toBe(
 			`/slots/${slot.id}?changed=1`
 		);
