@@ -2,6 +2,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { defineConfig } from '@playwright/test';
+import { generateVAPIDKeys } from 'web-push';
 
 // Every run gets a fresh, empty database in a new temporary folder, whatever DATABASE_URL was
 // set to outside. Playwright loads this file again in each worker process; workers inherit the
@@ -11,6 +12,15 @@ process.env.CATCHUP_E2E_DATABASE ??= path.join(
 	'e2e.db'
 );
 process.env.DATABASE_URL = process.env.CATCHUP_E2E_DATABASE;
+
+// The server under test has push set up, with a key pair made for this run and kept nowhere:
+// without keys the notifications screen only ever says "not set up". Nothing is really sent in
+// the browser tests (their subscriptions are made up, and no test taps "Send a test").
+if (!process.env.CATCHUP_E2E_VAPID_PUBLIC_KEY) {
+	const keys = generateVAPIDKeys();
+	process.env.CATCHUP_E2E_VAPID_PUBLIC_KEY = keys.publicKey;
+	process.env.CATCHUP_E2E_VAPID_PRIVATE_KEY = keys.privateKey;
+}
 
 const port = 4173;
 
@@ -22,7 +32,12 @@ export default defineConfig({
 		// Wait for /health rather than the port: answering it opens and migrates the database, so
 		// the server is the only process that ever runs migrations and e2e/seed.ts finds them done.
 		url: `http://localhost:${port}/health`,
-		env: { DATABASE_URL: process.env.DATABASE_URL }
+		env: {
+			DATABASE_URL: process.env.DATABASE_URL,
+			VAPID_PUBLIC_KEY: process.env.CATCHUP_E2E_VAPID_PUBLIC_KEY,
+			VAPID_PRIVATE_KEY: process.env.CATCHUP_E2E_VAPID_PRIVATE_KEY!,
+			VAPID_SUBJECT: 'https://catchup.example'
+		}
 	},
 	testMatch: '**/*.e2e.{ts,js}'
 });
