@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
+	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 	import {
 		dayOptions,
 		DEFAULT_LENGTH_MINUTES,
@@ -10,7 +11,7 @@
 		presets,
 		startOptions
 	} from '#lib/presets.ts';
-	import type { PageProps, SubmitFunction } from './$types';
+	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
 
@@ -61,21 +62,28 @@
 		return starts.includes(wanted) ? wanted : nextStart(now, data.tz);
 	});
 
-	// With scripts running, a second tap while a post is on its way does nothing.
+	// With scripts running: a second tap while a post is on its way does nothing, and a post that
+	// never reached the server (no signal) leaves the screen as it is and says so in that form.
+	type FormName = 'contact' | 'preset' | 'custom';
 	let posting = $state(false);
-	const submit: SubmitFunction = () => {
-		posting = true;
-		return async ({ update }) => {
-			// `reset: false`: a refused post keeps what was chosen and typed.
-			await update({ reset: false });
-			posting = false;
-		};
-	};
+	let undelivered = $state<{ form: FormName; message: string } | null>(null);
+	const inPlace = (form: FormName, unchanged: string) =>
+		enhanceInPlace({
+			onfailure: (message) => (undelivered = { form, message }),
+			onsending: (sending) => (posting = sending),
+			unchanged
+		});
 </script>
 
 <svelte:head>
 	<title>I'm free · Catchup</title>
 </svelte:head>
+
+<!-- Always in the page, so that screen readers announce its text when it changes. -->
+{#snippet undeliveredLine(form: FormName)}
+	{@const message = undelivered?.form === form ? undelivered.message : ''}
+	<p class="error-text status" class:idle={!message} role="status">{message}</p>
+{/snippet}
 
 <!--
 	Why a slot was not posted. When one of the person's own slots is in the way, there is a link to
@@ -102,7 +110,12 @@
 			When a friend takes your slot, they call or message you. Add a phone number, a short note, or
 			both.
 		</p>
-		<form class="card stack" method="POST" action="?/contact" use:enhance={submit}>
+		<form
+			class="card stack"
+			method="POST"
+			action="?/contact"
+			use:enhance={inPlace('contact', 'nothing was saved')}
+		>
 			<div class="field">
 				<label for="phone">Phone number</label>
 				<input
@@ -143,12 +156,18 @@
 			<button class="btn btn-primary btn-block" type="submit" disabled={posting}>
 				Save and continue
 			</button>
+			{@render undeliveredLine('contact')}
 		</form>
 	{:else}
 		<h1 class="page-title">I'm free</h1>
 		<p class="muted">One tap, and your friends see you're around for a call.</p>
 
-		<form class="presets" method="POST" action="?/preset" use:enhance={submit}>
+		<form
+			class="presets"
+			method="POST"
+			action="?/preset"
+			use:enhance={inPlace('preset', 'nothing was posted')}
+		>
 			{#each offered as preset (preset.id)}
 				<button
 					class="btn btn-primary btn-block preset"
@@ -168,9 +187,15 @@
 			{#if presetError && !offered.some((preset) => preset.id === presetError.id)}
 				{@render refusal(presetError.message)}
 			{/if}
+			{@render undeliveredLine('preset')}
 		</form>
 
-		<form class="card stack" method="POST" action="?/custom" use:enhance={submit}>
+		<form
+			class="card stack"
+			method="POST"
+			action="?/custom"
+			use:enhance={inPlace('custom', 'nothing was posted')}
+		>
 			<h2>Or pick a time</h2>
 
 			<div class="when">
@@ -249,6 +274,7 @@
 			</div>
 
 			<button class="btn btn-block" type="submit" disabled={posting}>Post</button>
+			{@render undeliveredLine('custom')}
 		</form>
 	{/if}
 </section>

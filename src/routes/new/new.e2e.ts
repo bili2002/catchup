@@ -81,6 +81,34 @@ test('one tap on "Now · 30 min" posts the slot and lands on its page, showing t
 	await expectPostedNow(page, ana, 30);
 });
 
+test('a preset tapped while offline says so, keeps the screen, and can be tapped again', async ({
+	page,
+	context
+}) => {
+	const ana = poster();
+	await signIn(context, ana);
+	await page.goto('/new');
+	await hydrated(page);
+	const preset = page.getByRole('button', { name: NOW_30 });
+
+	await context.setOffline(true);
+	await preset.click();
+
+	await expect(
+		page.getByRole('status').filter({
+			hasText: "You're offline, so nothing was posted. Tap again in a moment."
+		})
+	).toBeVisible();
+	await expect(title(page)).toHaveText("I'm free");
+	await expect(preset).toBeEnabled();
+	expect(slotsOf(ana)).toHaveLength(0);
+
+	await context.setOffline(false);
+	await preset.click();
+
+	await expectPostedNow(page, ana, 30);
+});
+
 test('the custom row posts a day, start and length read in the viewer’s zone, with the note', async ({
 	page,
 	context
@@ -104,9 +132,21 @@ test('the custom row posts a day, start and length read in the viewer’s zone, 
 	await expect(start.locator('option')).toHaveCount(96);
 	await start.selectOption('18:00');
 	await page.getByLabel('For', { exact: true }).selectOption({ label: '1.5 h' });
-	await page.getByLabel('Note').fill('walking the dog, happy to chat');
 	// The date "Tomorrow" stood for on this page, whatever the clock does next.
-	const [year, month, date] = (await day.inputValue()).split('-').map(Number);
+	const tomorrow = await day.inputValue();
+	const [year, month, date] = tomorrow.split('-').map(Number);
+
+	// A note that is too long is refused beside the note, and nothing that was picked is lost.
+	await page.getByLabel('Note').fill('x'.repeat(81));
+	await page.getByRole('button', { name: 'Post' }).click();
+	await expect(page.getByText('Keep the note to 80 characters or fewer')).toBeVisible();
+	await expect(page.getByLabel('Note')).toHaveAttribute('aria-invalid', 'true');
+	await expect(day).toHaveValue(tomorrow);
+	await expect(start).toHaveValue('18:00');
+	await expect(page.getByLabel('For', { exact: true })).toHaveValue('90');
+	expect(slotsOf(ana)).toHaveLength(0);
+
+	await page.getByLabel('Note').fill('walking the dog, happy to chat');
 	await page.getByRole('button', { name: 'Post' }).click();
 
 	await expect(page).toHaveURL(SLOT_PAGE_POSTED);
