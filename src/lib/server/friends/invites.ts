@@ -199,6 +199,8 @@ export function joinByInvite(
 ):
 	| Result<User, JoinErrorCode>
 	| Promise<Result<User, JoinErrorCode | CredentialsErrorCode | 'refused'>> {
-	if (input.credentials === undefined) return join(db, inviterId, input, null, now);
-	return joinWithCredentials(db, inviterId, input, input.credentials, now);
+	// Only the name and zone go on to where the person is created: the password stops here.
+	const person = { displayName: input.displayName, tz: input.tz };
+	if (input.credentials === undefined) return join(db, inviterId, person, null, now);
+	return joinWithCredentials(db, inviterId, person, input.credentials, now);
 }

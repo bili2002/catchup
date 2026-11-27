@@ -264,22 +264,24 @@ describe('migrateDb', () => {
 		expect(db.get<{ n: number }>(sql`select count(*) as n from __drizzle_migrations`).n).toBe(2);
 		// Written as SQL: the query builder names today's columns, which this database lacks.
 		// Two people joined in the same millisecond, before the third: the id breaks the tie.
-		db.$client.exec(`
-			INSERT INTO users (id, display_name, phone, reach_note, tz, invite_token, created_at) VALUES
+		for (const statement of [
+			`INSERT INTO users (id, display_name, phone, reach_note, tz, invite_token, created_at) VALUES
 				('b-second', 'Bob', NULL, NULL, NULL, 'invite-b', ${NOW - 5000}),
 				('a-first', 'Ana', '+15550100', 'evenings', 'Europe/Sofia', 'invite-a', ${NOW - 5000}),
-				('c-later', 'Mira', NULL, NULL, NULL, 'invite-c', ${NOW});
-			INSERT INTO sessions (id, user_id, token_hash, created_at, last_seen_at) VALUES
-				('s1', 'a-first', 'session-hash', ${NOW}, ${NOW});
-			INSERT INTO device_links (id, user_id, session_id, token_hash, created_at, expires_at) VALUES
-				('d1', 'a-first', 's1', 'link-hash', ${NOW}, ${NOW + 1000});
-			INSERT INTO friendships (user_a, user_b, created_at) VALUES ('a-first', 'b-second', ${NOW});
-			INSERT INTO slots (id, owner_id, starts_at, ends_at, status, claimed_by, claimed_at, created_at, opened_at) VALUES
-				('slot1', 'a-first', ${NOW + 1000}, ${NOW + 2000}, 'claimed', 'b-second', ${NOW}, ${NOW}, ${NOW});
-			INSERT INTO slot_participants (slot_id, user_id, joined_at) VALUES ('slot1', 'c-later', ${NOW});
-			INSERT INTO push_subscriptions (id, user_id, session_id, endpoint, p256dh, auth, created_at) VALUES
-				('p1', 'a-first', 's1', 'https://push.example/1', 'key', 'auth', ${NOW});
-		`);
+				('c-later', 'Mira', NULL, NULL, NULL, 'invite-c', ${NOW})`,
+			`INSERT INTO sessions (id, user_id, token_hash, created_at, last_seen_at) VALUES
+				('s1', 'a-first', 'session-hash', ${NOW}, ${NOW})`,
+			`INSERT INTO device_links (id, user_id, session_id, token_hash, created_at, expires_at) VALUES
+				('d1', 'a-first', 's1', 'link-hash', ${NOW}, ${NOW + 1000})`,
+			`INSERT INTO friendships (user_a, user_b, created_at) VALUES ('a-first', 'b-second', ${NOW})`,
+			`INSERT INTO slots (id, owner_id, starts_at, ends_at, status, claimed_by, claimed_at, created_at, opened_at) VALUES
+				('slot1', 'a-first', ${NOW + 1000}, ${NOW + 2000}, 'claimed', 'b-second', ${NOW}, ${NOW}, ${NOW})`,
+			`INSERT INTO slot_participants (slot_id, user_id, joined_at) VALUES ('slot1', 'c-later', ${NOW})`,
+			`INSERT INTO push_subscriptions (id, user_id, session_id, endpoint, p256dh, auth, created_at) VALUES
+				('p1', 'a-first', 's1', 'https://push.example/1', 'key', 'auth', ${NOW})`
+		]) {
+			db.run(sql.raw(statement));
+		}
 		const old = tables.filter((table) => table !== 'passwords' && table !== 'password_resets');
 		const counts = () =>
 			Object.fromEntries(

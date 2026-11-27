@@ -18,7 +18,10 @@ import {
 import { verifySignIn } from '#lib/server/accounts/verify-sign-in.ts';
 import { createSession, getUserBySessionToken } from '#lib/server/auth/sessions.ts';
 import { insertUser } from '#lib/server/db/fixtures.ts';
-import { openMigratedDb, type Db } from '#lib/server/db/open.ts';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { migrateDb, type Db } from '#lib/server/db/open.ts';
+import * as schema from '#lib/server/db/schema.ts';
 import { passwordResets } from '#lib/server/db/schema.ts';
 import { hashToken } from '#lib/server/ids.ts';
 import { resetRateLimits } from '#lib/server/rate-limit.ts';
@@ -33,17 +36,24 @@ const NOW = Date.UTC(2026, 10, 27, 12, 0);
 
 let folder: string;
 let file: string;
+let client: Database.Database;
 let db: Db;
 
 beforeEach(() => {
 	resetRateLimits();
 	folder = mkdtempSync(path.join(tmpdir(), 'catchup-reset-link-'));
 	file = path.join(folder, 'scratch.db');
-	db = openMigratedDb(file);
+	// Opened as the server opens it (`openDb`), but keeping the handle so the file can be closed.
+	client = new Database(file);
+	client.pragma('journal_mode = WAL');
+	client.pragma('foreign_keys = ON');
+	client.pragma('busy_timeout = 5000');
+	db = drizzle(client, { schema });
+	migrateDb(db);
 });
 
 afterEach(() => {
-	db.$client.close();
+	client.close();
 	rmSync(folder, { recursive: true });
 });
 

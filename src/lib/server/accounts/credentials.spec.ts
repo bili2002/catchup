@@ -138,7 +138,11 @@ describe('setCredentials', () => {
 		expect(await passwordIs(db, ana.id, PASSWORD)).toBe(true);
 		expect(await passwordIs(db, ana.id, PASSWORD + '!')).toBe(false);
 		expect(db.select().from(passwords).all()).toEqual([
-			{ userId: ana.id, hash: expect.stringMatching(/^scrypt\$16384\$8\$1\$/), updatedAt: NOW }
+			{
+				userId: ana.id,
+				hash: expect.stringMatching(/^scrypt\$16384\$8\$1\$/) as string,
+				updatedAt: NOW
+			}
 		]);
 		// Nobody is signed out: there was no password that somebody else could have known.
 		expect(getUserBySessionToken(db, session)?.user.id).toBe(ana.id);
