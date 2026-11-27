@@ -827,10 +827,13 @@ test('to a friend of the owner who is not a friend of whoever claimed, a call lo
 			}
 		}
 
-		// The feed and the week list all four, and name nobody on any of them.
-		for (const path of ['/', '/week', '/__data.json', '/week/__data.json']) {
+		// The feed lists all four and the week draws them (four at one time: one block and
+		// "+3 more"), and neither names anybody on any of them.
+		for (const path of ['/', '/__data.json', '/week', '/week/__data.json']) {
 			const listed = await (await context.request.get(path)).text();
-			for (const { id } of Object.values(states)) expect(listed, path).toContain(id);
+			if (!path.startsWith('/week')) {
+				for (const { id } of Object.values(states)) expect(listed, path).toContain(id);
+			}
 			for (const absent of never.filter((text) => text !== 'sharedBy')) {
 				expect(listed, `${viewer.displayName} ${path} ${absent}`).not.toContain(absent);
 			}
