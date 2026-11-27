@@ -220,7 +220,12 @@ export function listMessages(db: Db, slotId: string, viewerId: string, now: numb
 					.all()
 					.map((person) => [person.id, person.name])
 			);
-			const nameOf = (person: Seat) => names.get(person.userId) ?? '';
+			const nameOf = (person: Seat) => {
+				const name = names.get(person.userId);
+				// Every seat points at a person (foreign keys), and this is one snapshot.
+				if (name === undefined) throw new Error('A person on a call has no user row');
+				return name;
+			};
 
 			// Someone who came on before the first listed message reads all that is listed: no line.
 			// The owner never "joined". The sort is stable: people of one millisecond in call order.
