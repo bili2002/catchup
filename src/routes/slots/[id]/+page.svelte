@@ -99,7 +99,7 @@
 			<!-- Taken, or cancelled on the viewer. Who holds a taken slot is not sent here at all. -->
 			<Closed {heading} detail={detailFor(slot, when, data.notice)} />
 		{/if}
-		{#if data.pushReady}<PushNudge />{/if}
+		{#if data.pushReady && data.user}<PushNudge userId={data.user.id} />{/if}
 	{/key}
 </section>
 

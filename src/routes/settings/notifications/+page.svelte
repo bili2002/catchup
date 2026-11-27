@@ -117,7 +117,8 @@
 		if (busy || testing || !browser) return;
 		busy = true;
 		say('');
-		const turned = await turnOff(browser);
+		// Their own choice: slot pages stop offering notifications on this device (`couldTurnOn`).
+		const turned = await turnOff(browser, data.user?.id);
 		busy = false;
 		if (!turned.ok) {
 			say(`${turned.message}.`, true);
@@ -170,7 +171,8 @@
 			device = { ...device, state: { ...device.state, lastSuccessAt } };
 		} else if (answer.value.removed) {
 			// The push service no longer knows this subscription and the server has deleted it:
-			// drop it here too, so that "Turn on" makes a fresh one.
+			// drop it here too, so that "Turn on" makes a fresh one. Nobody chose this, so it is
+			// not remembered as a choice.
 			await turnOff(browser);
 			device = null;
 			looked = 'off';

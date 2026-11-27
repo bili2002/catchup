@@ -25,7 +25,12 @@ export type FakePush = {
 	answer?: NotificationPermission;
 	/** The push service the browser subscribes with. */
 	host?: string;
-	/** The browser starts out holding a subscription, as if made before the test began. */
+	/**
+	 * The browser starts out holding a subscription, as if made before the test began. Its keys
+	 * are deliberately NOT real keys: the real server refuses them, so even a test that forgot
+	 * to play the server's answer could not put a row there. Use it only together with a
+	 * `route` that answers `/api/push/**` in the server's place, and never "fix" the keys.
+	 */
 	holds?: boolean;
 };
 

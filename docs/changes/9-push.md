@@ -48,6 +48,9 @@ A device can turn notifications on, and slot changes are pushed to the people wh
   `/settings/notifications`. It appears once the page's scripts have looked, and only where this
   device could have notifications and has none and they were not refused (an iPhone in a browser
   tab counts: the screen it leads to says to install first). It never asks for permission itself.
+  Someone who chose "Turn off on this device" is not offered it again there: the choice is kept
+  on the device, per person, until they turn notifications on again; the notifications screen
+  itself takes no notice of it.
   The page's data has `pushReady` only for those two viewers, on a server with keys; everybody
   else's data is unchanged.
 - **Every time the app opens** (`src/hooks.client.ts`), a browser with notifications on sends its

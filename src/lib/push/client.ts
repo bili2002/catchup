@@ -196,6 +196,32 @@ function writeMarker(browser: PushBrowser, marker: Marker | null): void {
 	}
 }
 
+const TURNED_OFF_KEY = 'catchup-push-off';
+
+/**
+ * The id of the person who chose "Turn off on this device" here, or null. Kept so that the line
+ * on a slot's page ("Want to hear about this straight away?") leaves them alone afterwards:
+ * they said no, deliberately. It is theirs only (the next person on this browser is still
+ * offered notifications) and it goes when they turn notifications on again. The notifications
+ * screen itself takes no notice of it.
+ */
+function turnedOffBy(browser: PushBrowser): string | null {
+	try {
+		return browser.storage()?.getItem(TURNED_OFF_KEY) ?? null;
+	} catch {
+		return null;
+	}
+}
+
+function rememberTurnedOff(browser: PushBrowser, userId: string | null): void {
+	try {
+		if (userId) browser.storage()?.setItem(TURNED_OFF_KEY, userId);
+		else browser.storage()?.removeItem(TURNED_OFF_KEY);
+	} catch {
+		// No storage: the line on a slot's page simply comes back.
+	}
+}
+
 // --- Talking to the server -----------------------------------------------------------------
 
 /** A request that did not do what was asked. `message` is for the person, without a full stop. */
@@ -360,6 +386,8 @@ export async function turnOn(
 			userId
 		});
 		if (!registered.ok) await subscription.unsubscribe().catch(() => false);
+		// On again: whoever turned them off here before is no longer to be left alone.
+		else rememberTurnedOff(browser, null);
 		return registered;
 	});
 }
@@ -369,16 +397,21 @@ export async function turnOn(
  * stops them, also with no connection, and what keeps the app from sending it to the server
  * again. Telling the server comes second and may fail quietly (it finds out by itself the next
  * time the push service answers "gone").
+ *
+ * `chosenBy` is the id of the person who tapped "Turn off on this device". Their choice is
+ * remembered on the device, so that slot pages stop offering them notifications (`couldTurnOn`).
+ * Leave it out when the subscription is dropped for another reason (the push service called it
+ * expired): nobody said no then.
  */
-export function turnOff(browser: PushBrowser): Promise<Answer<null>> {
+export function turnOff(browser: PushBrowser, chosenBy?: string): Promise<Answer<null>> {
 	return inTurn(browser, async () => {
 		try {
 			const subscription = await (await browser.pushManager()).getSubscription();
 			writeMarker(browser, null);
-			if (subscription) {
-				await subscription.unsubscribe();
-				await call(browser, 'unsubscribe', { endpoint: subscription.endpoint });
-			}
+			if (subscription) await subscription.unsubscribe();
+			// Off in the browser is off: remembered now, whatever becomes of telling the server.
+			if (chosenBy) rememberTurnedOff(browser, chosenBy);
+			if (subscription) await call(browser, 'unsubscribe', { endpoint: subscription.endpoint });
 			return { ok: true, value: null };
 		} catch (error) {
 			return failure('browser', `This browser couldn't turn them off (${causeOf(error)})`);
@@ -509,15 +542,17 @@ export function startPushSync(browser: PushBrowser = thisBrowser()): void {
 }
 
 /**
- * Whether to show "Want to hear about this straight away?": this device could have notifications
- * and has none, and the person has not said no. An iPhone in a browser tab counts: the link
- * leads to how to install. Never prompts, never rejects.
+ * Whether to show "Want to hear about this straight away?" to `userId`: this device could have
+ * notifications and has none, and the person has not said no, neither to the browser's question
+ * nor by turning them off here themselves. An iPhone in a browser tab counts: the link leads to
+ * how to install. Never prompts, never rejects.
  */
-export async function couldTurnOn(browser: PushBrowser): Promise<boolean> {
+export async function couldTurnOn(browser: PushBrowser, userId: string): Promise<boolean> {
 	try {
 		const support = browser.support();
 		if (support === 'needs-install') return true;
 		if (support !== 'ready' || browser.permission() === 'denied') return false;
+		if (turnedOffBy(browser) === userId) return false;
 		return (await (await browser.pushManager()).getSubscription()) === null;
 	} catch {
 		return false;
