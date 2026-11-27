@@ -45,8 +45,11 @@ export function refusalText(error: CreateSlotError, tz: string, tapped?: SlotWin
 	return `${error.message} (${formatTimeRange(tapped.startsAt, tapped.endsAt, tz)})`;
 }
 
+/**
+ * `posted`: the poster has the slot, made just now or there already from the same post a moment
+ * ago. `refused`: the slot rules said no, and nothing was posted.
+ */
 export type PostOutcome =
-	/** The poster has the slot: made just now, or there already from the same post a moment ago. */
 	{ kind: 'posted'; slotId: string } | { kind: 'refused'; error: CreateSlotError };
 
 /**
