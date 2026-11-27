@@ -15,6 +15,7 @@ import {
 	sharedHeading,
 	shareText,
 	statusFor,
+	wantsNudge,
 	whatsAppNumber,
 	type When
 } from './slot-page.ts';
@@ -74,6 +75,26 @@ describe('dayPhrase', () => {
 		expect(dayPhrase(NOON + 6 * day, 'UTC', NOON)).toBe('on Wednesday');
 		// A week ahead a bare weekday would be read as today.
 		expect(dayPhrase(NOON + 7 * day, 'UTC', NOON)).toBe('on Thu 3 Dec');
+	});
+});
+
+describe('wantsNudge', () => {
+	it('is for the owner and the claimer of a slot, the two who will be told of a change', () => {
+		for (const view of ['mine-open', 'mine-released', 'mine-claimed', 'claimed-by-me'] as const) {
+			expect(wantsNudge(view, true), view).toBe(true);
+		}
+	});
+
+	it('is for nobody else: a friend looking, a friend too late, one cancelled on, nobody at all', () => {
+		for (const view of ['open', 'taken', 'cancelled-on-me', null] as const) {
+			expect(wantsNudge(view, true), String(view)).toBe(false);
+		}
+	});
+
+	it('is for nobody on a server that cannot send notifications', () => {
+		for (const view of ['mine-open', 'mine-released', 'mine-claimed', 'claimed-by-me'] as const) {
+			expect(wantsNudge(view, false), view).toBe(false);
+		}
 	});
 });
 

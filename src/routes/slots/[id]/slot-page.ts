@@ -99,6 +99,22 @@ export function sharedHeading(sharerName: string): string {
 	return `${sharerName} shared this with you`;
 }
 
+/**
+ * Whether this viewer's page gets the line "Want to hear about this straight away?": the slot's
+ * owner (while it is open, open again, or claimed) and the friend who claimed it. They are the
+ * two who will be told when something changes; everybody else on the page has nothing coming.
+ * Never where the server has no push keys: the line would lead to "not set up".
+ */
+export function wantsNudge(view: SlotView | null, pushConfigured: boolean): boolean {
+	if (!pushConfigured) return false;
+	return (
+		view === 'mine-open' ||
+		view === 'mine-released' ||
+		view === 'mine-claimed' ||
+		view === 'claimed-by-me'
+	);
+}
+
 /** The number for a `https://wa.me/<number>` link: a stored "+15550100" without its plus. */
 export function whatsAppNumber(phone: string): string {
 	return phone.replace(/\D/g, '');

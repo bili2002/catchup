@@ -652,25 +652,113 @@ describe('setSwitch', () => {
 
 describe('couldTurnOn (the nudge on a slot page)', () => {
 	it('is true where notifications could be on and are not', async () => {
-		expect(await couldTurnOn(fakeBrowser({ permission: 'default' }).browser)).toBe(true);
-		expect(await couldTurnOn(fakeBrowser({ permission: 'granted' }).browser)).toBe(true);
+		expect(await couldTurnOn(fakeBrowser({ permission: 'default' }).browser, 'ana')).toBe(true);
+		expect(await couldTurnOn(fakeBrowser({ permission: 'granted' }).browser, 'ana')).toBe(true);
 		// An iPhone in a browser tab: the link leads to how to install.
-		expect(await couldTurnOn(fakeBrowser({ support: 'needs-install' }).browser)).toBe(true);
+		expect(await couldTurnOn(fakeBrowser({ support: 'needs-install' }).browser, 'ana')).toBe(true);
 	});
 
 	it('is false where they are on, were refused, or cannot be had', async () => {
-		expect(await couldTurnOn(fakeBrowser({ subscribed: true }).browser)).toBe(false);
-		expect(await couldTurnOn(fakeBrowser({ permission: 'denied' }).browser)).toBe(false);
+		expect(await couldTurnOn(fakeBrowser({ subscribed: true }).browser, 'ana')).toBe(false);
+		expect(await couldTurnOn(fakeBrowser({ permission: 'denied' }).browser, 'ana')).toBe(false);
 		for (const support of ['unsupported', 'old-ios', 'insecure'] as const) {
-			expect(await couldTurnOn(fakeBrowser({ support }).browser)).toBe(false);
+			expect(await couldTurnOn(fakeBrowser({ support }).browser, 'ana')).toBe(false);
 		}
-		expect(await couldTurnOn(fakeBrowser({ worker: 'missing' }).browser)).toBe(false);
+		expect(await couldTurnOn(fakeBrowser({ worker: 'missing' }).browser, 'ana')).toBe(false);
 	});
 
 	it('never asks for anything', async () => {
 		const device = fakeBrowser({ permission: 'default' });
-		await couldTurnOn(device.browser);
+		await couldTurnOn(device.browser, 'ana');
 		expect(device.log).toEqual([]);
+	});
+
+	describe('after "Turn off on this device"', () => {
+		const marker = { user: 'ana', key: SERVER_KEY, newSlots: true, activity: true };
+
+		it('leaves the person who turned them off alone, and nobody else', async () => {
+			const device = fakeBrowser({ subscribed: true, marker });
+			expect(await couldTurnOn(device.browser, 'ana')).toBe(false);
+
+			await turnOff(device.browser, 'ana');
+
+			// Off, and it could be on: but Ana said no, here, herself.
+			expect(device.endpoint()).toBeNull();
+			expect(await couldTurnOn(device.browser, 'ana')).toBe(false);
+			// The next person to use this browser said nothing of the kind.
+			expect(await couldTurnOn(device.browser, 'bob')).toBe(true);
+		});
+
+		it('is remembered also when the server could not be told, or there was nothing to drop', async () => {
+			const offline = fakeBrowser({
+				subscribed: true,
+				marker,
+				reply: () => 'offline',
+				online: false
+			});
+			await turnOff(offline.browser, 'ana');
+			expect(await couldTurnOn(offline.browser, 'ana')).toBe(false);
+
+			const none = fakeBrowser();
+			await turnOff(none.browser, 'ana');
+			expect(await couldTurnOn(none.browser, 'ana')).toBe(false);
+		});
+
+		it('is forgotten when they turn notifications on again', async () => {
+			const device = fakeBrowser({ subscribed: true, marker });
+			await turnOff(device.browser, 'ana');
+
+			await turnOn(device.browser, SERVER_KEY, 'ana');
+			expect(await couldTurnOn(device.browser, 'ana')).toBe(false);
+
+			// Off again without having chosen it (the push service called the subscription
+			// expired): the line may come back.
+			await turnOff(device.browser);
+			expect(device.endpoint()).toBeNull();
+			expect(await couldTurnOn(device.browser, 'ana')).toBe(true);
+		});
+
+		it('is kept when turning on again did not work', async () => {
+			const device = fakeBrowser({ subscribed: true, marker });
+			await turnOff(device.browser, 'ana');
+			device.state.reply = () => 'offline';
+
+			expect((await turnOn(device.browser, SERVER_KEY, 'ana')).ok).toBe(false);
+
+			expect(await couldTurnOn(device.browser, 'ana')).toBe(false);
+		});
+
+		it('is not a choice when the subscription was dropped for another reason', async () => {
+			const device = fakeBrowser({ subscribed: true, marker });
+			await turnOff(device.browser);
+			expect(await couldTurnOn(device.browser, 'ana')).toBe(true);
+		});
+
+		it('changes nothing on the notifications screen: off, with the button to turn them on', async () => {
+			const device = fakeBrowser({ subscribed: true, marker });
+			await turnOff(device.browser, 'ana');
+
+			const refreshed = await refreshSubscription(device.browser, SERVER_KEY);
+
+			expect(refreshed).toEqual({ kind: 'off' });
+			expect(
+				screenFor({
+					configured: true,
+					support: device.browser.support(),
+					permission: device.browser.permission(),
+					subscribed: refreshed.kind === 'on'
+				})
+			).toBe('off');
+			// And the app does not turn them back on by itself.
+			expect(device.endpoint()).toBeNull();
+		});
+
+		it('works without storage: the line just comes back', async () => {
+			const device = fakeBrowser({ subscribed: true });
+			const browser: PushBrowser = { ...device.browser, storage: () => null };
+			expect(await turnOff(browser, 'ana')).toEqual({ ok: true, value: null });
+			expect(await couldTurnOn(browser, 'ana')).toBe(true);
+		});
 	});
 });
 
