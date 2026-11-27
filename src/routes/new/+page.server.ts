@@ -3,7 +3,7 @@ import { getDb } from '#lib/server/db/index.ts';
 import { notifySlotPosted } from '#lib/server/notify.ts';
 import { SLOT_NOTE_MAX_LENGTH } from '#lib/server/slots/index.ts';
 import { updateProfile } from '#lib/server/users/index.ts';
-import { customWindow, presetWindow } from '#lib/presets.ts';
+import { customWindow, offeredDay, presetWindow } from '#lib/presets.ts';
 import {
 	CONTACT_FIELD_FOR,
 	FIELD_FOR,
@@ -24,13 +24,17 @@ function text(value: FormDataEntryValue | null): string {
 /**
  * `now` is the server's clock, from which the page works out its presets and lists (with
  * `#lib/presets.ts`, in `data.tz`). `needsContact` is true while the poster has neither a phone
- * number nor a reach note: the page then asks for one before anything else.
+ * number nor a reach note: the page then asks for one before anything else. `day` is the day
+ * the address asks the custom row to start on (`/new?day=2026-11-28`, as the week screen links
+ * here), or `null` when it asks for none or for one that is not on offer.
  */
-export const load: PageServerLoad = ({ locals }) => {
+export const load: PageServerLoad = ({ locals, url }) => {
 	const me = locals.user;
 	if (!me) redirect(303, '/welcome');
+	const now = Date.now();
 	return {
-		now: Date.now(),
+		now,
+		day: offeredDay(url.searchParams.get('day'), now, locals.tz),
 		needsContact: !hasContact(me),
 		noteMaxLength: SLOT_NOTE_MAX_LENGTH
 	};
@@ -40,15 +44,20 @@ export const actions: Actions = {
 	/**
 	 * The first-post step: saves a phone number, a reach note or both. At least one is needed.
 	 * Both are checked before either is written. An empty field is left as it is, never cleared.
+	 *
+	 * Its hidden `day` field is the day the address asked for when the step was shown. The answer
+	 * to this post is a page at another address, so the day is handed back with it (checked
+	 * again), refused or saved, for the custom row to start on.
 	 */
 	contact: async ({ locals, request }) => {
 		const me = locals.user;
 		if (!me) redirect(303, '/welcome');
 		const form = await request.formData();
 		const values = { phone: text(form.get('phone')), reachNote: text(form.get('reachNote')) };
+		const day = offeredDay(text(form.get('day')), Date.now(), locals.tz);
 		const refused = (field: ContactField, message: string) => {
 			const errors: Partial<Record<ContactField, string>> = { [field]: message };
-			return fail(400, { contact: { values, errors } });
+			return fail(400, { contact: { values, errors }, day });
 		};
 
 		const phone = values.phone.trim();
@@ -64,7 +73,7 @@ export const actions: Actions = {
 		// The load that follows a plain form post reads `locals.user`: give it the row as it is now,
 		// so the answer to this post is already the posting screen.
 		locals.user = saved.value;
-		return { contactSaved: true };
+		return { contactSaved: true, day };
 	},
 
 	/** One tap on a preset. Field: `preset`, the tapped button's value (see `presetWindow`). */
