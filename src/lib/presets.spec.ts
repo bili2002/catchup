@@ -1,0 +1,318 @@
+import { describe, expect, it } from 'vitest';
+import {
+	customWindow,
+	dayOptions,
+	nextStart,
+	nowWindow,
+	presets,
+	presetWindow,
+	startOptions,
+	tonightWindow
+} from '#lib/presets.ts';
+import { formatTime } from '#lib/time.ts';
+
+const SOFIA = 'Europe/Sofia'; // UTC+2 in November
+const NEW_YORK = 'America/New_York'; // UTC-5 in November
+const KOLKATA = 'Asia/Kolkata'; // UTC+5:30
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+
+/** A moment on Thursday 26 November 2026, given as Sofia's wall clock. */
+function sofia(hour: number, minute: number, second = 0): number {
+	return Date.UTC(2026, 10, 26, hour - 2, minute, second);
+}
+
+/** Ten to midnight in Sofia, ten to five in the afternoon in New York: two calendar days apart soon. */
+const LATE = sofia(23, 50, 37);
+
+describe('the "now" presets', () => {
+	it('start at the beginning of the current minute', () => {
+		expect(nowWindow(30, LATE)).toEqual({
+			startsAt: sofia(23, 50),
+			endsAt: sofia(23, 50) + 30 * MINUTE
+		});
+	});
+
+	it('are labelled with their clock range in the zone, across midnight too', () => {
+		const [half, hour] = presets(LATE, SOFIA);
+		expect(half).toMatchObject({
+			id: 'now-30',
+			value: 'now-30',
+			startsAt: sofia(23, 50),
+			endsAt: sofia(23, 50) + 30 * MINUTE,
+			label: 'Now · 30 min (23:50–00:20)'
+		});
+		expect(hour).toMatchObject({
+			id: 'now-60',
+			endsAt: sofia(23, 50) + HOUR,
+			label: 'Now · 1 hour (23:50–00:50)'
+		});
+	});
+
+	it('are the same moment under another zone, with that zone’s clock on the label', () => {
+		const [half, hour] = presets(LATE, NEW_YORK);
+		expect(half.startsAt).toBe(sofia(23, 50));
+		expect(half.label).toBe('Now · 30 min (16:50–17:20)');
+		expect(hour.label).toBe('Now · 1 hour (16:50–17:50)');
+	});
+});
+
+describe('the "tonight" preset', () => {
+	it.each([
+		{ at: [0, 10], starts: 18 },
+		{ at: [17, 40], starts: 18 },
+		{ at: [18, 0], starts: 18 },
+		{ at: [18, 0, 59], starts: 18 },
+		{ at: [18, 1], starts: 19 },
+		{ at: [20, 59], starts: 21 },
+		{ at: [21, 0], starts: 21 }
+	])('at $at is the hour from $starts:00', ({ at, starts }) => {
+		const [hour, minute, second] = at;
+		expect(tonightWindow(sofia(hour, minute, second), SOFIA)).toEqual({
+			startsAt: sofia(starts, 0),
+			endsAt: sofia(starts + 1, 0)
+		});
+	});
+
+	it.each([
+		[21, 1],
+		[22, 0],
+		[23, 59]
+	])('is gone at %i:%i, when it would start after 21:00', (hour, minute) => {
+		expect(tonightWindow(sofia(hour, minute), SOFIA)).toBeNull();
+		expect(presets(sofia(hour, minute), SOFIA).map((preset) => preset.id)).toEqual([
+			'now-30',
+			'now-60'
+		]);
+	});
+
+	it('is each zone’s own evening for the same moment', () => {
+		const now = sofia(17, 40); // 10:40 in New York
+		expect(tonightWindow(now, SOFIA)?.startsAt).toBe(Date.UTC(2026, 10, 26, 16, 0));
+		expect(tonightWindow(now, NEW_YORK)?.startsAt).toBe(Date.UTC(2026, 10, 26, 23, 0));
+		expect(presets(now, SOFIA).at(-1)?.label).toBe('Tonight · 18:00–19:00');
+		expect(presets(now, NEW_YORK).at(-1)?.label).toBe('Tonight · 18:00–19:00');
+	});
+
+	it('is today’s evening in a zone that is already past midnight, and gone in one that is not', () => {
+		const now = Date.UTC(2026, 10, 26, 4, 30); // 06:30 on the 26th in Sofia, 23:30 on the 25th in New York
+		expect(tonightWindow(now, SOFIA)?.startsAt).toBe(Date.UTC(2026, 10, 26, 16, 0));
+		expect(tonightWindow(now, NEW_YORK)).toBeNull();
+	});
+
+	it('starts on a full hour of the local clock in a half-hour zone', () => {
+		const now = Date.UTC(2026, 10, 26, 12, 45); // 18:15 in Kolkata
+		const tonight = presets(now, KOLKATA).at(-1);
+		expect(tonight?.startsAt).toBe(Date.UTC(2026, 10, 26, 13, 30));
+		expect(tonight?.label).toBe('Tonight · 19:00–20:00');
+	});
+
+	it('posts the hour it names', () => {
+		const tonight = presets(sofia(17, 40), SOFIA).at(-1);
+		expect(tonight).toMatchObject({ id: 'tonight', value: `tonight-${sofia(18, 0)}` });
+	});
+});
+
+describe('presetWindow', () => {
+	it('reads back every preset on offer, in each zone', () => {
+		const now = sofia(17, 40, 12);
+		for (const tz of [SOFIA, NEW_YORK]) {
+			const offered = presets(now, tz);
+			expect(offered).toHaveLength(3);
+			for (const preset of offered) {
+				expect(presetWindow(preset.value, now, tz)).toEqual({
+					id: preset.id,
+					startsAt: preset.startsAt,
+					endsAt: preset.endsAt
+				});
+			}
+		}
+	});
+
+	it('works out "now" at the tap, but keeps the hour a "tonight" button named', () => {
+		const shown = presets(sofia(17, 55), SOFIA);
+		const tapped = sofia(18, 2, 30);
+		expect(presetWindow(shown[0].value, tapped, SOFIA)).toMatchObject({
+			startsAt: sofia(18, 2),
+			endsAt: sofia(18, 32)
+		});
+		expect(presetWindow(shown[2].value, tapped, SOFIA)).toMatchObject({
+			id: 'tonight',
+			startsAt: sofia(18, 0),
+			endsAt: sofia(19, 0)
+		});
+		// Also once that hour is over: saying so is the slot rules' job.
+		expect(presetWindow(shown[2].value, sofia(23, 30), SOFIA)).toMatchObject({ id: 'tonight' });
+	});
+
+	it('takes as "tonight" only a full hour from 18:00 to 21:00 of today in the zone', () => {
+		const now = sofia(17, 40);
+		const tonight = (startsAt: number, tz = SOFIA) => presetWindow(`tonight-${startsAt}`, now, tz);
+		for (const hour of [18, 19, 20, 21]) {
+			expect(tonight(sofia(hour, 0))).toEqual({
+				id: 'tonight',
+				startsAt: sofia(hour, 0),
+				endsAt: sofia(hour + 1, 0)
+			});
+		}
+		expect(tonight(sofia(17, 0))).toBeNull();
+		expect(tonight(sofia(22, 0))).toBeNull();
+		expect(tonight(sofia(18, 30))).toBeNull();
+		expect(tonight(sofia(18, 0) + 1)).toBeNull();
+		expect(tonight(sofia(18, 0, 23))).toBeNull();
+		// Tomorrow's and yesterday's evenings are not tonight.
+		expect(tonight(sofia(18, 0) + 24 * HOUR)).toBeNull();
+		expect(tonight(sofia(18, 0) - 24 * HOUR)).toBeNull();
+		// 18:00 in Sofia is 11:00 in New York, and 21:30 in Kolkata.
+		expect(tonight(sofia(18, 0), NEW_YORK)).toBeNull();
+		expect(tonight(sofia(18, 0), KOLKATA)).toBeNull();
+	});
+
+	it.each(['', 'now', 'now-45', 'tonight', 'tonight-', 'tonight-abc', 'tonight--5', 'tonight-1e3'])(
+		'refuses %j',
+		(value) => {
+			expect(presetWindow(value, LATE, SOFIA)).toBeNull();
+		}
+	);
+});
+
+describe('dayOptions', () => {
+	it('names today, tomorrow and five weekdays, by the zone’s calendar', () => {
+		expect(dayOptions(LATE, NEW_YORK)).toEqual([
+			{ value: '2026-11-26', label: 'Today', firstStart: 17 * 60 },
+			{ value: '2026-11-27', label: 'Tomorrow', firstStart: 0 },
+			{ value: '2026-11-28', label: 'Saturday', firstStart: 0 },
+			{ value: '2026-11-29', label: 'Sunday', firstStart: 0 },
+			{ value: '2026-11-30', label: 'Monday', firstStart: 0 },
+			{ value: '2026-12-01', label: 'Tuesday', firstStart: 0 },
+			{ value: '2026-12-02', label: 'Wednesday', firstStart: 0 }
+		]);
+	});
+
+	it('leaves today out once it has no start time left', () => {
+		const days = dayOptions(LATE, SOFIA);
+		expect(days.map((day) => day.label)).toEqual([
+			'Tomorrow',
+			'Saturday',
+			'Sunday',
+			'Monday',
+			'Tuesday',
+			'Wednesday'
+		]);
+		expect(days[0]).toEqual({ value: '2026-11-27', label: 'Tomorrow', firstStart: 0 });
+	});
+
+	it('keeps today while one start time is left', () => {
+		expect(dayOptions(sofia(23, 40), SOFIA)[0]).toEqual({
+			value: '2026-11-26',
+			label: 'Today',
+			firstStart: 23 * 60 + 45
+		});
+	});
+
+	it('rolls over the end of a year', () => {
+		const now = Date.UTC(2026, 11, 30, 8, 0); // 10:00 on Wednesday 30 December in Sofia
+		expect(dayOptions(now, SOFIA).map((day) => day.value)).toEqual([
+			'2026-12-30',
+			'2026-12-31',
+			'2027-01-01',
+			'2027-01-02',
+			'2027-01-03',
+			'2027-01-04',
+			'2027-01-05'
+		]);
+	});
+
+	it('lists each date once across a clock change', () => {
+		const now = Date.UTC(2027, 2, 26, 21, 30); // 23:30 on Friday; the clocks go forward on Sunday
+		expect(dayOptions(now, SOFIA).map((day) => `${day.label} ${day.value}`)).toEqual([
+			'Today 2027-03-26',
+			'Tomorrow 2027-03-27',
+			'Sunday 2027-03-28',
+			'Monday 2027-03-29',
+			'Tuesday 2027-03-30',
+			'Wednesday 2027-03-31',
+			'Thursday 2027-04-01'
+		]);
+	});
+});
+
+describe('startOptions and nextStart', () => {
+	it('lists the whole day in 15-minute steps', () => {
+		const all = startOptions();
+		expect(all).toHaveLength(96);
+		expect(all.slice(0, 3)).toEqual(['00:00', '00:15', '00:30']);
+		expect(all.at(-1)).toBe('23:45');
+	});
+
+	it('starts at the first step that is not in the past', () => {
+		expect(startOptions(17 * 60 + 40)[0]).toBe('17:45');
+		expect(startOptions(17 * 60 + 45)[0]).toBe('17:45');
+		expect(startOptions(23 * 60 + 45)).toEqual(['23:45']);
+		expect(startOptions(24 * 60)).toEqual([]);
+	});
+
+	it('agrees with the first start of today', () => {
+		const now = sofia(17, 40);
+		expect(nextStart(now, SOFIA)).toBe('17:45');
+		expect(startOptions(dayOptions(now, SOFIA)[0].firstStart)[0]).toBe('17:45');
+		expect(nextStart(sofia(17, 45, 30), SOFIA)).toBe('17:45');
+		expect(nextStart(now, NEW_YORK)).toBe('10:45');
+	});
+
+	it('wraps to midnight once today has none left', () => {
+		expect(nextStart(LATE, SOFIA)).toBe('00:00');
+	});
+});
+
+describe('customWindow', () => {
+	const evening = { day: '2026-11-27', start: '18:00', length: '60' };
+
+	it('reads the day and time as the zone’s wall clock', () => {
+		expect(customWindow(evening, SOFIA)).toEqual({
+			startsAt: Date.UTC(2026, 10, 27, 16, 0),
+			endsAt: Date.UTC(2026, 10, 27, 17, 0)
+		});
+		expect(customWindow(evening, NEW_YORK)).toEqual({
+			startsAt: Date.UTC(2026, 10, 27, 23, 0),
+			endsAt: Date.UTC(2026, 10, 28, 0, 0)
+		});
+	});
+
+	it('runs past midnight when the length takes it there', () => {
+		const late = customWindow({ day: '2026-11-26', start: '23:30', length: '90' }, SOFIA);
+		expect(late).toEqual({ startsAt: sofia(23, 30), endsAt: sofia(23, 30) + 90 * MINUTE });
+		expect(formatTime(late!.endsAt, SOFIA)).toBe('01:00');
+	});
+
+	it('counts the length in real time on the night the clocks go forward', () => {
+		// Sunday 28 March 2027 in Sofia: 03:00 becomes 04:00.
+		const night = customWindow({ day: '2027-03-28', start: '02:00', length: '120' }, SOFIA);
+		expect(night).toEqual({
+			startsAt: Date.UTC(2027, 2, 28, 0, 0),
+			endsAt: Date.UTC(2027, 2, 28, 2, 0)
+		});
+		expect(formatTime(night!.endsAt, SOFIA)).toBe('05:00');
+		// A time the clocks skip moves forward by the jump.
+		const skipped = customWindow({ day: '2027-03-28', start: '03:30', length: '30' }, SOFIA);
+		expect(formatTime(skipped!.startsAt, SOFIA)).toBe('04:30');
+	});
+
+	it.each([
+		{ ...evening, day: '' },
+		{ ...evening, day: '27-11-2026' },
+		{ ...evening, day: '2026-13-01' },
+		{ ...evening, day: '2026-02-30' },
+		{ ...evening, day: '2026-11-00' },
+		{ ...evening, start: '' },
+		{ ...evening, start: '1800' },
+		{ ...evening, start: '24:00' },
+		{ ...evening, start: '18:60' },
+		{ ...evening, start: '18:07' },
+		{ ...evening, length: '' },
+		{ ...evening, length: '7' },
+		{ ...evening, length: '60.0' }
+	])('refuses $day $start for $length', (input) => {
+		expect(customWindow(input, SOFIA)).toBeNull();
+	});
+});
