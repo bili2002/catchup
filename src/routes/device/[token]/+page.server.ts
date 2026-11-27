@@ -1,11 +1,9 @@
 import { fail, redirect } from '@sveltejs/kit';
 import {
-	createSession,
 	peekDeviceLinkUser,
 	redeemDeviceLink,
-	revokeSession,
-	setSessionCookie,
-	SHORT_CODE_LENGTH
+	SHORT_CODE_LENGTH,
+	signInAs
 } from '#lib/server/auth/index.ts';
 import { getDb } from '#lib/server/db/index.ts';
 import type { Actions, PageServerLoad } from './$types';
@@ -26,9 +24,11 @@ export const load: PageServerLoad = ({ params, locals }) => {
 	const person = isShortCode(params.token)
 		? null
 		: peekDeviceLinkUser(getDb(), params.token, Date.now());
-	// Used or expired, but this browser is signed in already (an installed app reopening its
-	// start address, a link tapped twice): nothing to explain.
-	if (!person && locals.user) redirect(303, '/');
+	// This browser is signed in already, and the link is used or expired (an installed app
+	// reopening its start address, a link tapped twice) or is for the very person signed in (an
+	// installed app that shares the browser's cookies, on its first launch): nothing to ask and
+	// nothing to explain. The link is not used up by this.
+	if (locals.user && (!person || person.id === locals.user.id)) redirect(303, '/');
 	return {
 		name: person?.displayName ?? null,
 		// Set only when signing in would sign somebody ELSE out of this browser.
@@ -47,12 +47,8 @@ export const actions: Actions = {
 			// The load runs again and shows how to get a new link.
 			return fail(410);
 		}
-		// Already signed in as this person: keep the session (and the notifications tied to it).
-		// Otherwise the link's person replaces whoever was signed in on this browser.
-		if (locals.user?.id !== user.id) {
-			if (locals.sessionId) revokeSession(db, locals.sessionId, now);
-			setSessionCookie(cookies, createSession(db, user.id, now));
-		}
+		// The link's person replaces whoever was signed in on this browser; see `signInAs`.
+		signInAs(db, cookies, locals, user, now);
 		redirect(303, '/');
 	}
 };

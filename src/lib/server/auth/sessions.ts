@@ -1,6 +1,7 @@
 import { and, eq, isNull, lte } from 'drizzle-orm';
 import type { Db } from '#lib/server/db/open.ts';
 import {
+	deviceLinks,
 	pushSubscriptions,
 	sessions,
 	users,
@@ -65,7 +66,9 @@ export function touchSession(db: Db, sessionId: string, now: number): boolean {
 
 /**
  * Signs a device out: the session stops working and its push subscriptions are deleted, so a
- * signed-out device gets no more notifications. Revoking twice keeps the first time.
+ * signed-out device gets no more notifications. The unused sign-in links the session made (the
+ * codes in its pages' manifest address) go too: nothing a signed-out browser was given may still
+ * sign anybody in. Revoking twice keeps the first time.
  */
 export function revokeSession(db: Db, sessionId: string, now: number): void {
 	db.transaction((tx) => {
@@ -74,5 +77,8 @@ export function revokeSession(db: Db, sessionId: string, now: number): void {
 			.where(and(eq(sessions.id, sessionId), isNull(sessions.revokedAt)))
 			.run();
 		tx.delete(pushSubscriptions).where(eq(pushSubscriptions.sessionId, sessionId)).run();
+		tx.delete(deviceLinks)
+			.where(and(eq(deviceLinks.sessionId, sessionId), isNull(deviceLinks.usedAt)))
+			.run();
 	});
 }

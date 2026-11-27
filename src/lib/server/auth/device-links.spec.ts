@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
 import {
 	createDeviceLink,
-	findLiveDeviceLinkForSession,
 	peekDeviceLink,
 	peekDeviceLinkUser,
 	redeemDeviceLink,
@@ -10,7 +10,7 @@ import {
 import { createSession, getUserBySessionToken } from '#lib/server/auth/sessions.ts';
 import { insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb } from '#lib/server/db/open.ts';
-import { deviceLinks } from '#lib/server/db/schema.ts';
+import { deviceLinks, sessions } from '#lib/server/db/schema.ts';
 import { hashToken } from '#lib/server/ids.ts';
 
 const NOW = Date.UTC(2026, 10, 26, 12, 0);
@@ -110,24 +110,33 @@ describe('device links', () => {
 		expect(redeemDeviceLink(db, swapped, NOW)).toBeNull();
 	});
 
-	it('reports when a session last made a link that can still be used', () => {
+	it('is dead once the session that made it is revoked, even if the row is still there', () => {
 		const db = createTestDb();
 		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
 		const phone = getUserBySessionToken(db, createSession(db, ana.id, NOW))!.session;
 		const laptop = getUserBySessionToken(db, createSession(db, ana.id, NOW))!.session;
-		expect(findLiveDeviceLinkForSession(db, phone.id, NOW)).toBeNull();
+		const fromPhone = createDeviceLink(
+			db,
+			ana.id,
+			{ ttlMs: 60 * MINUTE, sessionId: phone.id },
+			NOW
+		);
+		const fromLaptop = createDeviceLink(
+			db,
+			ana.id,
+			{ ttlMs: 60 * MINUTE, sessionId: laptop.id },
+			NOW
+		);
+		const fromSettings = createDeviceLink(db, ana.id, { ttlMs: 60 * MINUTE }, NOW);
+		expect(peekDeviceLink(db, fromPhone, NOW)).toBe('Ana');
 
-		createDeviceLink(db, ana.id, { ttlMs: 60 * MINUTE }, NOW);
-		createDeviceLink(db, ana.id, { ttlMs: 60 * MINUTE, sessionId: laptop.id }, NOW);
-		expect(findLiveDeviceLinkForSession(db, phone.id, NOW)).toBeNull();
+		// Revoked behind `revokeSession`'s back, so the link's row is not deleted.
+		db.update(sessions).set({ revokedAt: NOW }).where(eq(sessions.id, phone.id)).run();
 
-		const first = createDeviceLink(db, ana.id, { ttlMs: 10 * MINUTE, sessionId: phone.id }, NOW);
-		createDeviceLink(db, ana.id, { ttlMs: 60 * MINUTE, sessionId: phone.id }, NOW + MINUTE);
-		expect(findLiveDeviceLinkForSession(db, phone.id, NOW + 2 * MINUTE)).toEqual({
-			createdAt: NOW + MINUTE
-		});
-
-		redeemDeviceLink(db, first, NOW + 2 * MINUTE);
-		expect(findLiveDeviceLinkForSession(db, phone.id, NOW + 61 * MINUTE)).toBeNull();
+		expect(db.select().from(deviceLinks).all()).toHaveLength(3);
+		expect(peekDeviceLinkUser(db, fromPhone, NOW)).toBeNull();
+		expect(redeemDeviceLink(db, fromPhone, NOW)).toBeNull();
+		expect(peekDeviceLink(db, fromLaptop, NOW)).toBe('Ana');
+		expect(redeemDeviceLink(db, fromSettings, NOW)?.id).toBe(ana.id);
 	});
 });
