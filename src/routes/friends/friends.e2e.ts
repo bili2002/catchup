@@ -51,6 +51,9 @@ test('friends are listed by name and one can be removed after a confirm', async 
 
 	await bobRow.getByRole('button', { name: 'Remove Bob' }).click();
 
+	// Wait for Bob's row to go: `toContainText` with a list is content with a subset of the rows,
+	// so by itself it passes while the post is still on its way and the database unchanged.
+	await expect(rows).toHaveCount(1);
 	await expect(rows).toContainText(['Mira']);
 	expect(areFriends(seedDb(), ana.id, bob.id)).toBe(false);
 	expect(areFriends(seedDb(), ana.id, mira.id)).toBe(true);

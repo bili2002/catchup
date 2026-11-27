@@ -5,7 +5,9 @@
 
 	It is a `<details>`, so it opens and posts before the page's scripts have loaded and without
 	them. With scripts, the post goes through `enhance`: the page's data is refreshed in place and
-	the warning closes again when the action succeeded.
+	the warning closes again when the action succeeded. The button is off while a post is under
+	way, and a post that never reached the server (no signal) leaves the page as it is and says so
+	under the buttons.
 
 	Props:
 	- `label` — the opener's text, e.g. "Remove".
@@ -31,6 +33,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { enhance } from '$app/forms';
+	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 
 	type Props = {
 		label: string;
@@ -57,6 +60,9 @@
 	}: Props = $props();
 
 	let open = $state(false);
+	let sending = $state(false);
+	/** Why the last tap on the confirm button changed nothing. */
+	let failure = $state('');
 </script>
 
 <details bind:open>
@@ -69,22 +75,26 @@
 		<form
 			method="POST"
 			{action}
-			use:enhance={() =>
-				async ({ result, update }) => {
-					await update();
+			use:enhance={enhanceInPlace({
+				onfailure: (message) => (failure = message),
+				onsending: (now) => (sending = now),
+				ondone: (result) => {
 					if (result.type !== 'success') return;
 					open = false;
 					ondone?.();
-				}}
+				}
+			})}
 		>
 			{#each Object.entries(fields) as [name, value] (name)}
 				<input type="hidden" {name} {value} />
 			{/each}
-			<button class="btn btn-danger" type="submit">{confirmLabel}</button>
+			<button class="btn btn-danger" type="submit" disabled={sending}>{confirmLabel}</button>
 			<button class="btn btn-quiet" type="button" onclick={() => (open = false)}>
 				{cancelLabel}
 			</button>
 		</form>
+		<!-- Always in the page, so that screen readers announce its text when it changes. -->
+		<p class="error-text failure" class:idle={!failure} role="status">{failure}</p>
 	</div>
 </details>
 
@@ -127,5 +137,10 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: var(--space-2);
+	}
+
+	/* An empty status line stays in the page for screen readers but out of the column's spacing. */
+	.failure.idle {
+		position: absolute;
 	}
 </style>

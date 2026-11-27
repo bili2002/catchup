@@ -1,0 +1,132 @@
+// The slot page's wording and small decisions, kept out of the components so they can be tested.
+// Safe to import on the server and in the browser.
+
+import type { SlotDetail, SlotView } from '#lib/server/slots/index.ts';
+import { dayLabel, formatTime, formatTimeRange } from '#lib/time.ts';
+
+/**
+ * What the friend who lost a race for a slot is told. The same sentence as `claimSlot`'s
+ * `already_claimed` message: the claim action answers with a redirect, which cannot carry the
+ * message, so it is repeated here and a test holds the two together.
+ */
+export const LOST_RACE_MESSAGE = 'Someone got there a moment before you';
+
+/** A slot's time as the page words it, in the viewer's zone. */
+export type When = {
+	/** "18:00" */
+	from: string;
+	/** "19:00" */
+	to: string;
+	/** "18:00–19:00" */
+	range: string;
+	/** "today", "tomorrow", "on Friday" or "on Fri 4 Dec": reads on after a time or a range. */
+	day: string;
+};
+
+/**
+ * The day of `ms` for the end of a sentence: "… 18:00–19:00 today", "… tomorrow", "… on Friday".
+ * `dayLabel` with the "on" a weekday or a date needs there.
+ */
+export function dayPhrase(ms: number, tz: string, now: number): string {
+	const label = dayLabel(ms, tz, now);
+	return label === 'today' || label === 'tomorrow' ? label : `on ${label}`;
+}
+
+/**
+ * The parts the page's sentences are built from. The day is the day the slot starts; a slot that
+ * is already under way is "today", also when it began before midnight.
+ */
+export function describeWhen(startsAt: number, endsAt: number, tz: string, now: number): When {
+	return {
+		from: formatTime(startsAt, tz),
+		to: formatTime(endsAt, tz),
+		range: formatTimeRange(startsAt, endsAt, tz),
+		day: dayPhrase(Math.max(startsAt, now), tz, now)
+	};
+}
+
+/** The number for a `https://wa.me/<number>` link: a stored "+15550100" without its plus. */
+export function whatsAppNumber(phone: string): string {
+	return phone.replace(/\D/g, '');
+}
+
+/**
+ * What the page acknowledges after one of its own actions sent the viewer back to it:
+ * - `lost`: they tried to claim and a friend was faster (`?lost=1`);
+ * - `released`: they gave the slot back (`?released=1`);
+ * - `cancelled`: they cancelled their own slot (`?cancelled=1`);
+ * - `claimed`: they went to cancel their slot as an open one, and a friend had claimed it in the
+ *   meantime, so it was not cancelled (`?claimed=1`).
+ */
+export type Notice = 'lost' | 'released' | 'cancelled' | 'claimed';
+
+/**
+ * The notice a flag in the address earns. A flag counts only while the slot is in the state that
+ * action leaves behind (`view` is `null` when the viewer cannot see the slot), so a flag typed by
+ * hand, or one left in the address after the slot changed again, says nothing.
+ */
+export function noticeFor(query: URLSearchParams, view: SlotView | null): Notice | null {
+	if (query.has('lost') && view === 'taken') return 'lost';
+	if (query.has('released') && view === 'open') return 'released';
+	if (query.has('cancelled') && view === null) return 'cancelled';
+	if (query.has('claimed') && view === 'mine-claimed') return 'claimed';
+	return null;
+}
+
+/**
+ * The page's one headline, also its tab title (which is what a screen reader announces after an
+ * action brought the viewer back here): what the slot is to this viewer, in a sentence. `slot`
+ * and `when` are `null` together, for a slot the viewer cannot see.
+ */
+export function headingFor(
+	slot: SlotDetail | null,
+	when: When | null,
+	notice: Notice | null
+): string {
+	if (!slot || !when) return notice === 'cancelled' ? 'Cancelled' : "That one's gone";
+	const between = `between ${when.from} and ${when.to} ${when.day}`;
+	switch (slot.view) {
+		case 'open':
+			return `${slot.ownerName} is free ${when.range} ${when.day}`;
+		case 'claimed-by-me':
+			return `It's yours — call ${slot.ownerName} ${between}`;
+		case 'mine-open':
+		case 'mine-released':
+			return `You're free ${when.range} ${when.day}`;
+		case 'mine-claimed':
+			return `${slot.claimerName} will call you ${between}`;
+		case 'taken':
+			// Who has it is not said, and is not known here.
+			return notice === 'lost' ? LOST_RACE_MESSAGE : 'Taken';
+		case 'cancelled-on-me':
+			return `${slot.ownerName} had to cancel this one`;
+	}
+}
+
+/**
+ * The line above the slot that acknowledges what the viewer just did, or `''`. It goes in the
+ * page's status region.
+ */
+export function statusFor(slot: SlotDetail | null, notice: Notice | null): string {
+	if (!slot) return '';
+	if (notice === 'released') return `You gave it back. ${slot.ownerName} sees it's open again.`;
+	if (notice === 'claimed' && slot.view === 'mine-claimed') {
+		return `${slot.claimerName} just claimed this — cancel again if you still need to`;
+	}
+	return '';
+}
+
+/**
+ * The quiet line under the heading of a slot with nothing left for the viewer to do on it, or
+ * `''`: whose it was and when, or what their own cancelling did.
+ */
+export function detailFor(
+	slot: SlotDetail | null,
+	when: When | null,
+	notice: Notice | null
+): string {
+	if (!slot || !when) return notice === 'cancelled' ? "Your friends won't see it any more." : '';
+	if (slot.view === 'taken') return `${slot.ownerName} · ${when.range} ${when.day}`;
+	if (slot.view === 'cancelled-on-me') return `${when.range} ${when.day}`;
+	return '';
+}
