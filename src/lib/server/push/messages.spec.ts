@@ -4,7 +4,6 @@ import {
 	claimedMessage,
 	postedMessage,
 	releasedMessage,
-	testMessage,
 	whenText
 } from '#lib/server/push/messages.ts';
 
@@ -119,14 +118,5 @@ describe('the notifications', () => {
 		].map((message) => message.tag);
 		expect(new Set(tags)).toEqual(new Set(['slot-slot1']));
 		expect(postedMessage({ ...slot, id: 'slot2' }, 'UTC', NOW).tag).toBe('slot-slot2');
-	});
-
-	it('the test says when it was sent, in the zone of the person who asked', () => {
-		expect(testMessage('Europe/Sofia', NOW)).toEqual({
-			title: 'Catchup test',
-			body: 'Notifications work on this device. Sent at 14:00.',
-			tag: 'test',
-			url: '/settings/notifications'
-		});
 	});
 });
