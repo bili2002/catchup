@@ -43,10 +43,19 @@ A device can turn notifications on, and slot changes are pushed to the people wh
   slot on a device: a later one replaces the earlier and still buzzes) and, on a tap, focuses or
   opens the slot's page. No `fetch` handler, no cache. It is type-checked by `npm run check`
   (`tsc -p src/service-worker`), with its own `tsconfig.json`.
+- **A nudge on the slot's page**, for its owner and for the friend who claimed it: one quiet line
+  under the slot, "Want to hear about this straight away? Turn on notifications", linking to
+  `/settings/notifications`. It appears once the page's scripts have looked, and only where this
+  device could have notifications and has none and they were not refused (an iPhone in a browser
+  tab counts: the screen it leads to says to install first). It never asks for permission itself.
+  The page's data has `pushReady` only for those two viewers, on a server with keys; everybody
+  else's data is unchanged.
 - **Every time the app opens** (`src/hooks.client.ts`), a browser with notifications on sends its
   subscription to the server again.
 - `npm run vapid` prints a fresh key pair. The three `VAPID_*` variables stay optional.
 - Browser tests run against a server that has keys: `playwright.config.ts` makes a pair per run.
+  The rules that keep any test from reaching a push service, and the helpers that play the
+  browser's part (`fakePush`, `person`), are in `e2e/push.ts`.
 
 **What to check on a real phone after a deploy** (none of it could be checked while building):
 

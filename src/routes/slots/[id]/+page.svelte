@@ -7,6 +7,7 @@
 	import MineClaimed from './MineClaimed.svelte';
 	import MineOpen from './MineOpen.svelte';
 	import OpenSlot from './OpenSlot.svelte';
+	import PushNudge from './PushNudge.svelte';
 	import SharedWithYou from './SharedWithYou.svelte';
 	import { detailFor, headingFor, sharedHeading, statusFor } from './slot-page.ts';
 	import type { PageProps } from './$types';
@@ -98,6 +99,7 @@
 			<!-- Taken, or cancelled on the viewer. Who holds a taken slot is not sent here at all. -->
 			<Closed {heading} detail={detailFor(slot, when, data.notice)} />
 		{/if}
+		{#if data.pushReady}<PushNudge />{/if}
 	{/key}
 </section>
 

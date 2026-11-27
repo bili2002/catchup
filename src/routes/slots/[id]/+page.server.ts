@@ -1,10 +1,15 @@
 import { redirect } from '@sveltejs/kit';
 import { getDb } from '#lib/server/db/index.ts';
 import { listFriends } from '#lib/server/friends/index.ts';
-import { notifySlotCancelled, notifySlotClaimed, notifySlotReleased } from '#lib/server/notify.ts';
+import {
+	notifySlotCancelled,
+	notifySlotClaimed,
+	notifySlotReleased,
+	pushSetup
+} from '#lib/server/notify.ts';
 import { cancelSlot, claimSlot, getSlotForViewer, releaseSlot } from '#lib/server/slots/index.ts';
 import { connectByShare, resolveShare } from '#lib/server/slots/share.ts';
-import { describeWhen, noticeFor, onAnotherClock, shareText } from './slot-page.ts';
+import { describeWhen, noticeFor, onAnotherClock, shareText, wantsNudge } from './slot-page.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 // This folder is public to the route guard: the load and every action check `locals.user`.
@@ -32,8 +37,12 @@ import type { Actions, PageServerLoad } from './$types';
  * are not connected with: that person's name. It comes with no slot at all: the page offers to
  * connect and shows nothing else.
  *
- * Neither key is sent otherwise, so what everybody else gets is what they got before there were
- * shared links.
+ * `pushReady` is in the data (and `true`) only for the slot's owner and its claimer, on a server
+ * that can send notifications: the page then offers them the way to turn notifications on (see
+ * `wantsNudge`).
+ *
+ * None of the three keys is sent otherwise, so what everybody else gets is exactly `slot`, `when`
+ * and `notice`, as before there were shared links or notifications.
  */
 export const load: PageServerLoad = ({ locals, params, url }) => {
 	const me = locals.user;
@@ -51,8 +60,10 @@ export const load: PageServerLoad = ({ locals, params, url }) => {
 	const now = Date.now();
 	const slot = getSlotForViewer(db, params.id, me.id, now);
 	const when = slot ? describeWhen(slot.startsAt, slot.endsAt, locals.tz, now) : null;
-	const page = { slot, when, notice: noticeFor(url.searchParams, slot?.view ?? null) };
-	if (!slot || !when || (slot.view !== 'mine-open' && slot.view !== 'mine-released')) return page;
+	const plain = { slot, when, notice: noticeFor(url.searchParams, slot?.view ?? null) };
+	if (!slot || !when) return plain;
+	const page = wantsNudge(slot.view, pushSetup() !== null) ? { ...plain, pushReady: true } : plain;
+	if (slot.view !== 'mine-open' && slot.view !== 'mine-released') return page;
 
 	const myTime = onAnotherClock(
 		slot.startsAt,

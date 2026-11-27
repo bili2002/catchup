@@ -20,7 +20,7 @@ process.env.DATABASE_URL = process.env.CATCHUP_E2E_DATABASE;
 // subscription names a real push service's host. So in ANY browser test, a person with a push
 // subscription must never have a friend or a slot (no slot change may be addressed to them), the
 // subscription must be deleted when the test ends, and "Send a test notification" is never
-// tapped. See the top of `src/routes/settings/notifications/notifications.e2e.ts`.
+// tapped. The rules, and the helpers that keep them, are in `e2e/push.ts`.
 if (!process.env.CATCHUP_E2E_VAPID_PUBLIC_KEY) {
 	const keys = generateVAPIDKeys();
 	process.env.CATCHUP_E2E_VAPID_PUBLIC_KEY = keys.publicKey;
