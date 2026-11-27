@@ -1,0 +1,39 @@
+<!--
+	@component
+	A call the viewer joined (`joined`): that they are in and who will call them (the heading),
+	everyone else on it, and "Can't make it", which takes them off it after a confirm.
+
+	`people` are the others on the call, the owner first: each with the way to reach them only when
+	they are the viewer's friend (the slot rules decide; see `People`).
+-->
+<script lang="ts">
+	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
+	import People from './People.svelte';
+	import SlotNote from './SlotNote.svelte';
+	import Tick from './Tick.svelte';
+
+	type Props = {
+		heading: string;
+		note: string | null;
+		people: { name: string; contact: { phone: string | null } | null }[];
+	};
+
+	let { heading, note, people }: Props = $props();
+</script>
+
+<div class="card stack settled">
+	<Tick />
+	<h1 class="page-title">{heading}</h1>
+	<SlotNote {note} />
+	<People {people} />
+</div>
+
+<ConfirmDetails
+	label="Can't make it"
+	action="?/leave"
+	confirmLabel="Yes, leave"
+	cancelLabel="Stay"
+	button
+>
+	Leave this call?
+</ConfirmDetails>

@@ -1,12 +1,17 @@
 <!--
 	@component
 	The viewer's own slot once a friend holds it (`mine-claimed`): who will call and when, how to
-	reach them in case the owner wants to start, and a way to cancel after a confirm. The cancel
+	reach them, the way to let mutual friends join, and a way to cancel after a confirm. The cancel
 	form says it was shown for a claimed slot (`expected`), see the `cancel` action.
+
+	Once anyone has joined (`others`), the owner is the one who starts the call: the page says how,
+	the claimer's number becomes the biggest thing on it, and the joiners are listed under it.
 -->
 <script lang="ts">
 	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
 	import ContactLinks from './ContactLinks.svelte';
+	import OpenToMutuals from './OpenToMutuals.svelte';
+	import People from './People.svelte';
 	import SlotNote from './SlotNote.svelte';
 
 	type Props = {
@@ -14,15 +19,23 @@
 		claimerName: string;
 		note: string | null;
 		contact: { phone: string | null };
+		opened: boolean;
+		others: { name: string; contact: { phone: string | null } | null }[];
 	};
 
-	let { heading, claimerName, note, contact }: Props = $props();
+	let { heading, claimerName, note, contact, opened, others }: Props = $props();
+
+	/** Somebody joined: more than the two of them are on the call. */
+	const group = $derived(others.length > 0);
 </script>
 
 <div class="card stack settled">
 	<h1 class="page-title">{heading}</h1>
 	<SlotNote {note} />
-	<ContactLinks name={claimerName} {contact} />
+	{#if group}<p>Call {claimerName}, then add the others.</p>{/if}
+	<ContactLinks name={claimerName} {contact} primary={group} />
+	<People people={others} />
+	<OpenToMutuals {opened} canClose={!group} otherName={claimerName} expected={claimerName} />
 </div>
 
 <ConfirmDetails
@@ -33,5 +46,9 @@
 	fields={{ expected: 'claimed' }}
 	button
 >
-	Cancel this one? {claimerName} will see that you had to cancel.
+	{#if group}
+		Cancel it for everyone on the call?
+	{:else}
+		Cancel this one? {claimerName} will see that you had to cancel.
+	{/if}
 </ConfirmDetails>

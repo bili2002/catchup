@@ -18,6 +18,8 @@
 	  something else where the action itself is a cancellation ("Keep it").
 	- `fields` — hidden form fields to post, as `{ name: value }`. Default none.
 	- `button` — draw the opener as a button rather than as accent-coloured text. Default false.
+	- `tone` — how the button that does it is drawn: `danger` (the default) for something taken
+	  away or called off, `primary` for a step forward that still wants a second tap.
 	- `lead` — optional snippet shown at the start of the opener's row, e.g. the name of the
 	  person the action is about. The opener's text then sits at the end of the row.
 	- `children` — the warning: what will happen, in a sentence or two.
@@ -42,6 +44,7 @@
 		cancelLabel?: string;
 		fields?: Record<string, string>;
 		button?: boolean;
+		tone?: 'danger' | 'primary';
 		lead?: Snippet;
 		children: Snippet;
 		ondone?: () => void;
@@ -54,6 +57,7 @@
 		cancelLabel = 'Cancel',
 		fields = {},
 		button = false,
+		tone = 'danger',
 		lead,
 		children,
 		ondone
@@ -88,7 +92,7 @@
 			{#each Object.entries(fields) as [name, value] (name)}
 				<input type="hidden" {name} {value} />
 			{/each}
-			<button class="btn btn-danger" type="submit" disabled={sending}>{confirmLabel}</button>
+			<button class="btn btn-{tone}" type="submit" disabled={sending}>{confirmLabel}</button>
 			<button class="btn btn-quiet" type="button" onclick={() => (open = false)}>
 				{cancelLabel}
 			</button>

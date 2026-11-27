@@ -1,7 +1,7 @@
 // The slot page's wording and small decisions, kept out of the components so they can be tested.
 // Safe to import on the server and in the browser.
 
-import type { SlotDetail, SlotView } from '#lib/server/slots/index.ts';
+import type { Joiner, SlotDetail, SlotView } from '#lib/server/slots/index.ts';
 import {
 	datePartsInZone,
 	dayLabel,
@@ -16,6 +16,19 @@ import {
  * message, so it is repeated here and a test holds the two together.
  */
 export const LOST_RACE_MESSAGE = 'Someone got there a moment before you';
+
+/**
+ * What the mutual friend who lost the race for the last seat is told. The same sentence as
+ * `joinSlot`'s `full` message, repeated here for the reason `LOST_RACE_MESSAGE` is; a test holds
+ * the two together.
+ */
+export const FULL_MESSAGE = 'This one filled up a moment ago';
+
+/**
+ * What the owner or the claimer is told when they went to close a catch-up and a friend had
+ * joined in the meantime. `closeToMutuals`'s `has_joiners` message; a test holds the two together.
+ */
+export const HAS_JOINERS_MESSAGE = 'Someone has already joined';
 
 /** A slot's time as the page words it, in the viewer's zone. */
 export type When = {
@@ -104,6 +117,9 @@ export function sharedHeading(sharerName: string): string {
  * owner (while it is open, open again, or claimed) and the friend who claimed it. They are the
  * two who will be told when something changes; everybody else on the page has nothing coming.
  * Never where the server has no push keys: the line would lead to "not set up".
+ *
+ * #27 (group notifications): a joiner (`joined`) is on the call but is sent nothing yet, so the
+ * line would promise what does not come. Add `joined` here when joiners are told of changes.
  */
 export function wantsNudge(view: SlotView | null, pushConfigured: boolean): boolean {
 	if (!pushConfigured) return false;
@@ -121,23 +137,56 @@ export function whatsAppNumber(phone: string): string {
 }
 
 /**
+ * The people of a call besides its owner and its claimer, for a sentence that reads on after the
+ * two: "With Mira", "With Mira, Teo and 2 more", "With 2 others". `others` are the joiners the
+ * viewer may be told the names of, `moreCount` how many more there are. `''` when nobody has
+ * joined: an opening nobody answered is never put into words.
+ */
+export function joiningLine(others: Joiner[], moreCount: number): string {
+	const names = others.map((person) => person.name);
+	if (names.length === 0) {
+		if (moreCount <= 0) return '';
+		return `With ${moreCount} ${moreCount === 1 ? 'other' : 'others'}`;
+	}
+	if (moreCount > 0) return `With ${names.join(', ')} and ${moreCount} more`;
+	if (names.length === 1) return `With ${names[0]}`;
+	return `With ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
  * What the page acknowledges after one of its own actions sent the viewer back to it:
  * - `lost`: they tried to claim and a friend was faster (`?lost=1`);
- * - `released`: they gave the slot back (`?released=1`);
+ * - `full`: they tried to join and the last seat went a moment before (`?full=1`);
+ * - `released`: they gave the slot back and it is open again (`?released=1`);
+ * - `left`: they are off a call that goes on without them: a joiner who left, or the claimer who
+ *   gave it back while others had joined (`?left=1`);
+ * - `kept`: they went to close a catch-up to their mutual friends, and one had joined in the
+ *   meantime, so it stays open (`?kept=1`);
+ * - `changed`: they went to open their slot to the friends they share with one person, and
+ *   someone else holds it now, so it was not opened (`?changed=1`);
  * - `cancelled`: they cancelled their own slot (`?cancelled=1`);
  * - `claimed`: they went to cancel their slot as an open one, and a friend had claimed it in the
  *   meantime, so it was not cancelled (`?claimed=1`).
  */
-export type Notice = 'lost' | 'released' | 'cancelled' | 'claimed';
+export type Notice =
+	'lost' | 'full' | 'released' | 'left' | 'kept' | 'changed' | 'cancelled' | 'claimed';
 
 /**
  * The notice a flag in the address earns. A flag counts only while the slot is in the state that
  * action leaves behind (`view` is `null` when the viewer cannot see the slot), so a flag typed by
  * hand, or one left in the address after the slot changed again, says nothing.
+ *
+ * Someone who is not on a call and may not join it sees `taken` whatever the call has become, so
+ * a flag typed onto that page earns the same notice in every state and tells them nothing.
  */
 export function noticeFor(query: URLSearchParams, view: SlotView | null): Notice | null {
 	if (query.has('lost') && view === 'taken') return 'lost';
+	if (query.has('full') && view === 'taken') return 'full';
 	if (query.has('released') && view === 'open') return 'released';
+	// Off the call, it is theirs to join again, or (not a friend of whoever holds it now) taken.
+	if (query.has('left') && (view === 'joinable' || view === 'taken')) return 'left';
+	if (query.has('kept') && (view === 'mine-claimed' || view === 'claimed-by-me')) return 'kept';
+	if (query.has('changed') && view === 'mine-claimed') return 'changed';
 	if (query.has('cancelled') && view === null) return 'cancelled';
 	if (query.has('claimed') && view === 'mine-claimed') return 'claimed';
 	return null;
@@ -155,24 +204,31 @@ export function headingFor(
 ): string {
 	if (!slot || !when) return notice === 'cancelled' ? 'Cancelled' : "That one's gone";
 	const between = `between ${when.from} and ${when.to} ${when.day}`;
+	// Who starts the call. Between two people the claimer calls the owner. Once anyone has joined,
+	// the owner calls everyone, so nobody waits for anybody else: the claimer then reads what a
+	// joiner reads. Someone who took the claimer's place reads the same two headings, and nothing
+	// says that they did.
+	const ownerCalls = `You're in — ${slot.ownerName} will call you ${between}`;
 	switch (slot.view) {
 		case 'open':
 			return `${slot.ownerName} is free ${when.range} ${when.day}`;
 		case 'claimed-by-me':
-			return `It's yours — call ${slot.ownerName} ${between}`;
+			return slot.others.length > 0 ? ownerCalls : `It's yours — call ${slot.ownerName} ${between}`;
 		case 'mine-open':
 		case 'mine-released':
 			return `You're free ${when.range} ${when.day}`;
 		case 'mine-claimed':
-			return `${slot.claimerName} will call you ${between}`;
-		// Placeholders: the group screens issue (#25) owns these two headings and their wording.
+			return slot.others.length > 0
+				? `You start the call ${between}`
+				: `${slot.claimerName} will call you ${between}`;
 		case 'joinable':
-			return 'Open to join';
+			return `${slot.ownerName} and ${slot.claimerName} are catching up ${when.range} ${when.day}`;
 		case 'joined':
-			return "You're in";
+			return ownerCalls;
 		case 'taken':
 			// Who has it is not said, and is not known here.
-			return notice === 'lost' ? LOST_RACE_MESSAGE : 'Taken';
+			if (notice === 'lost') return LOST_RACE_MESSAGE;
+			return notice === 'full' ? FULL_MESSAGE : 'Taken';
 		case 'cancelled-on-me':
 			return `${slot.ownerName} had to cancel this one`;
 	}
@@ -187,6 +243,19 @@ export function statusFor(slot: SlotDetail | null, notice: Notice | null): strin
 	if (notice === 'released') return `You gave it back. ${slot.ownerName} sees it's open again.`;
 	if (notice === 'claimed' && slot.view === 'mine-claimed') {
 		return `${slot.claimerName} just claimed this — cancel again if you still need to`;
+	}
+	if (notice === 'left') return "You're out.";
+	// Each of the next two is said only while the page bears it out: someone is on the list, or
+	// the catch-up is indeed not opened.
+	if (
+		notice === 'kept' &&
+		(slot.view === 'mine-claimed' || slot.view === 'claimed-by-me') &&
+		slot.others.length > 0
+	) {
+		return HAS_JOINERS_MESSAGE;
+	}
+	if (notice === 'changed' && slot.view === 'mine-claimed' && !slot.opened) {
+		return `${slot.claimerName} has it now, so it wasn't opened.`;
 	}
 	return '';
 }

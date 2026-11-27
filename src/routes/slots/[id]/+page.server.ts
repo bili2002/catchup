@@ -7,7 +7,16 @@ import {
 	notifySlotReleased,
 	pushSetup
 } from '#lib/server/notify.ts';
-import { cancelSlot, claimSlot, getSlotForViewer, releaseSlot } from '#lib/server/slots/index.ts';
+import {
+	cancelSlot,
+	claimSlot,
+	closeToMutuals,
+	getSlotForViewer,
+	joinSlot,
+	leaveSlot,
+	openToMutuals,
+	releaseSlot
+} from '#lib/server/slots/index.ts';
 import { connectByShare, resolveShare } from '#lib/server/slots/share.ts';
 import { describeWhen, noticeFor, onAnotherClock, shareText, wantsNudge } from './slot-page.ts';
 import type { Actions, PageServerLoad } from './$types';
@@ -16,8 +25,11 @@ import type { Actions, PageServerLoad } from './$types';
 //
 // Every action answers with a redirect back to this page, whatever the rules said. The page then
 // shows the slot as it now is for this viewer, which is the right answer to each refusal too: a
-// second tap, a slot that ended meanwhile, one that was never theirs to see. Four outcomes add a
+// second tap, a slot that ended meanwhile, one that was never theirs to see. Some outcomes add a
 // flag to the address so the page can say what just happened; see `noticeFor`.
+//
+// The group actions (`open`, `close`, `join`, `leave`) send no notifications yet: each has a
+// spot marked `#27` where the group notifications issue adds its call.
 //
 // A link shared into a chat is this page's address with `?via=<the sharer's invite token>`. What
 // that adds is decided by `resolveShare`; without a `via` that is somebody's current token, the
@@ -26,8 +38,9 @@ import type { Actions, PageServerLoad } from './$types';
 /**
  * `slot` is the slot as the viewer may see it, or `null` when they may not (ended, cancelled,
  * someone else's friend's, or never there: the page shows one neutral screen for all of these).
- * It is passed on exactly as the slot rules built it, so contact details are present only on the
- * views the rules put them on.
+ * It is passed on exactly as the slot rules built it, so contact details, who claimed, whether
+ * the call is opened to mutual friends and who joined are present only on the views the rules put
+ * them on. The group screens read all they show from it: they add no key of their own.
  *
  * `share` is in the data only on the viewer's own slot while nobody holds it: the link to send
  * (it carries the viewer's own invite token, so it goes to nobody else), the sentence to send
@@ -93,7 +106,13 @@ export const actions: Actions = {
 		redirect(303, url.pathname);
 	},
 
-	/** The claimer gives the slot back. A second tap finds nothing to give back and changes nothing. */
+	/**
+	 * The claimer gives the slot back. A second tap finds nothing to give back and changes nothing.
+	 *
+	 * With nobody else on the call the slot is open again (`?released=1`). With joiners, the
+	 * earliest of them has the claimer's place and the call goes on without this person
+	 * (`?left=1`).
+	 */
 	release: ({ locals, params, url }) => {
 		const me = locals.user;
 		if (!me) redirect(303, '/welcome');
@@ -101,7 +120,9 @@ export const actions: Actions = {
 		const released = releaseSlot(getDb(), params.id, me.id, Date.now());
 		if (!released.ok) redirect(303, url.pathname);
 		notifySlotReleased(params.id, me.id);
-		redirect(303, `${url.pathname}?released=1`);
+		// #27: when `released.value.promotedId` is not null, the call goes on with that person in
+		// this one's place, and `notifySlotReleased` above sends nothing (`released_by` stays empty).
+		redirect(303, `${url.pathname}?${released.value.promotedId === null ? 'released' : 'left'}=1`);
 	},
 
 	/**
@@ -137,6 +158,86 @@ export const actions: Actions = {
 		if (cancelled.ok) notifySlotCancelled(params.id, cancelled.value.previousClaimerId);
 		else if (cancelled.error.code !== 'already_cancelled') redirect(303, url.pathname);
 		redirect(303, `${url.pathname}?cancelled=1`);
+	},
+
+	/**
+	 * The owner or the claimer opens their call to the friends they both have. Opening one that is
+	 * open already (a second tap, or the other of the two got there first) changes nothing.
+	 *
+	 * The owner's form says whom its warning named (`expected`, the claimer's name as the page
+	 * showed it): "Friends you and Bob both have will see this". If someone else holds the slot by
+	 * the time the owner confirms, that is no longer who it would be shown to, so nothing is
+	 * opened: the owner goes back to the page, which now names the new person, and can open it
+	 * from there with the right warning in front of them (`?changed=1`). A name is all the page
+	 * has of the claimer, so two friends with the same name pass for each other here. The
+	 * claimer's own form needs no such check: the two people cannot change without them.
+	 */
+	open: async ({ locals, params, url, request }) => {
+		const me = locals.user;
+		if (!me) redirect(303, '/welcome');
+
+		const expected = (await request.formData()).get('expected');
+		const db = getDb();
+		const now = Date.now();
+		// One `immediate` transaction, so the claimer cannot change between the look and the
+		// opening. `openToMutuals` then runs as a savepoint under this transaction's write lock.
+		const opened = db.transaction(
+			() => {
+				const seen = getSlotForViewer(db, params.id, me.id, now);
+				if (seen?.view === 'mine-claimed' && seen.claimerName !== expected) return null;
+				return openToMutuals(db, params.id, me.id, now);
+			},
+			{ behavior: 'immediate' }
+		);
+		if (!opened) redirect(303, `${url.pathname}?changed=1`);
+		// #27: when `opened.ok && opened.value.firstTime`, tell the other of the two that `me.id`
+		// opened the call (the rules keep no record of who did).
+		redirect(303, url.pathname);
+	},
+
+	/**
+	 * The owner or the claimer closes the call to their mutual friends again, which only works
+	 * while nobody has joined: with a joiner it stays open, and the page says why (`?kept=1`).
+	 */
+	close: ({ locals, params, url }) => {
+		const me = locals.user;
+		if (!me) redirect(303, '/welcome');
+
+		const closed = closeToMutuals(getDb(), params.id, me.id, Date.now());
+		// #27: nothing to send on `closed.ok` as the issue stands: nobody had joined, and nothing
+		// is kept of the call having been open.
+		if (!closed.ok && closed.error.code === 'has_joiners') redirect(303, `${url.pathname}?kept=1`);
+		redirect(303, url.pathname);
+	},
+
+	/**
+	 * A mutual friend joins an opened call. Being on it already (a second tap, or having been
+	 * moved into the claimer's place meanwhile) is the same as joining. The last seat gone a
+	 * moment before is `?full=1`; every other refusal is the page as it now is for this person.
+	 */
+	join: ({ locals, params, url }) => {
+		const me = locals.user;
+		if (!me) redirect(303, '/welcome');
+
+		const joined = joinSlot(getDb(), params.id, me.id, Date.now());
+		// #27: when `joined.ok`, tell the people on the call that `me.id` joined (`peopleOnCall`
+		// names them). Not on `already_joined`: they were told the first time.
+		if (!joined.ok && joined.error.code === 'full') redirect(303, `${url.pathname}?full=1`);
+		redirect(303, url.pathname);
+	},
+
+	/**
+	 * A joiner leaves a call that goes on without them. A second leave, or one from someone who
+	 * holds no joiner's seat, changes nothing and is answered with the page.
+	 */
+	leave: ({ locals, params, url }) => {
+		const me = locals.user;
+		if (!me) redirect(303, '/welcome');
+
+		const left = leaveSlot(getDb(), params.id, me.id, Date.now());
+		if (!left.ok) redirect(303, url.pathname);
+		// #27: tell the people still on the call that `me.id` left (`peopleOnCall` names them).
+		redirect(303, `${url.pathname}?left=1`);
 	},
 
 	/**
