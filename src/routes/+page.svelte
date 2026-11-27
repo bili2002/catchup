@@ -45,7 +45,8 @@
 	{#each data.sections as section, at (section.title)}
 		<section class="stack" aria-labelledby="feed-section-{at}">
 			<h2 id="feed-section-{at}">{section.title}</h2>
-			<ul>
+			<!-- The role is not redundant: Safari stops calling it a list once its bullets are gone. -->
+			<ul role="list">
 				{#each section.rows as row (row.id)}
 					<li><SlotCard {row} tz={data.tz} /></li>
 				{/each}

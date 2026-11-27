@@ -43,6 +43,8 @@
 	}
 
 	const href = $derived(resolve('/slots/[id]', { id: row.id }));
+	/** The id of the name-and-time link, which is what says which slot a "Claim" button claims. */
+	const whoId = $derived(`slot-${row.id}`);
 	const mine = $derived(
 		row.view === 'mine-open' || row.view === 'mine-claimed' || row.view === 'mine-released'
 	);
@@ -55,15 +57,15 @@
 
 <article class="card slot" class:muted={closed}>
 	<h3>
-		<a {href}>
-			<span class="name">{mine ? 'You' : row.ownerName}</span>
+		<a id={whoId} {href}>
+			<span>{mine ? 'You' : row.ownerName}</span>
 			<span class="time">{formatTimeRange(row.startsAt, row.endsAt, tz)}</span>
 		</a>
 	</h3>
-	{#if row.note}<p class="note">“{row.note}”</p>{/if}
+	{#if row.note}<p>“{row.note}”</p>{/if}
 	{#if line === null}
 		<form method="POST" action="{href}?/claim">
-			<button class="btn btn-primary" type="submit">Claim</button>
+			<button class="btn btn-primary" type="submit" aria-describedby={whoId}>Claim</button>
 		</form>
 	{:else}
 		<p class:agreed class:muted={row.view === 'mine-open'}>{line}</p>
@@ -73,9 +75,22 @@
 <style>
 	.slot {
 		position: relative;
+		/*
+		 * A stacking context of its own, so the form's place above the stretched link is settled
+		 * inside the card. Without it the form would also lie above anything on the page with no
+		 * z-index, such as the bar at the bottom, and take the taps meant for it.
+		 */
+		isolation: isolate;
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-2);
+		/* A name or a note may be one long word, in the heading and in the state line alike. */
+		overflow-wrap: anywhere;
+	}
+
+	/* A tap on the card shows at once, before the slot's page arrives. Not a press on Claim. */
+	.slot:has(a:active) {
+		background: var(--color-accent-soft);
 	}
 
 	h3 {
@@ -109,11 +124,6 @@
 	a:focus-visible::after {
 		outline: 2px solid var(--color-accent);
 		outline-offset: 2px;
-	}
-
-	.name,
-	.note {
-		overflow-wrap: anywhere;
 	}
 
 	.time {

@@ -35,6 +35,29 @@ function moveSlot(slot: Slot, startsAt: number, endsAt: number): void {
 	seedDb().update(slots).set({ startsAt, endsAt }).where(eq(slots.id, slot.id)).run();
 }
 
+/**
+ * That hour of tomorrow's date (UTC), for a slot that must be under "Tomorrow" whenever the tests
+ * run. A time counted in hours from now will not do: 26 hours ahead is tomorrow until 22:00 and
+ * the day after from then on.
+ */
+function tomorrowAt(hour: number): number {
+	const today = new Date();
+	return Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1, hour);
+}
+
+/**
+ * Opens `path` with the page's clock stopped from before it loads: time on the page moves only
+ * when the test calls `page.clock.fastForward`. So the page never refreshes by itself while the
+ * test is busy, however slow the machine, and its 30-second timer starts at exactly zero.
+ */
+async function openWithClockStopped(page: Page, path: string): Promise<void> {
+	const start = new Date();
+	await page.clock.install({ time: start });
+	await page.clock.pauseAt(start);
+	await page.goto(path);
+	await hydrated(page);
+}
+
 test("a friend's open slot shows who, when and the note, opens its page, and can be claimed", async ({
 	page,
 	context
@@ -54,14 +77,20 @@ test("a friend's open slot shows who, when and the note, opens its page, and can
 	const bobs = card(page, 'walking the dog');
 	await expect(bobs.getByRole('link')).toHaveText(`Bob ${range(slot)}`);
 	await expect(bobs.getByRole('link')).toHaveAttribute('href', `/slots/${slot.id}`);
-	await expect(bobs.getByRole('button', { name: 'Claim' })).toBeVisible();
+	// Every such button is called "Claim"; its description says whose slot and when.
+	await expect(bobs.getByRole('button', { name: 'Claim' })).toHaveAccessibleDescription(
+		`Bob ${range(slot)}`
+	);
 	await expect(page.getByRole('article')).toHaveCount(1);
 	await expect(page.getByText(NOBODY)).toHaveCount(0);
 	await expect(page.getByText(NO_FRIENDS)).toHaveCount(0);
-	// Nothing about Ana herself beyond her name is in the page, seen or unseen.
+	// Nothing about Ana herself beyond her name is in the page, seen or unseen, and nothing
+	// that identifies anyone else: a slot comes with its owner's name, not their id.
 	const html = await page.content();
 	expect(html).not.toContain(ana.inviteToken);
 	expect(html).not.toContain('15550100');
+	expect(html).not.toContain(bob.id);
+	expect(html).not.toContain(niko.id);
 
 	// The whole card is the link: a tap on its edge, away from the text, opens the slot.
 	await bobs.click({ position: { x: 6, y: 6 } });
@@ -114,7 +143,9 @@ test('each card says where its slot stands for the person looking', async ({ pag
 	// Taken: whose it is and that it is taken. Who took it is not in the page at all.
 	await expect(card(page, 'taken').getByRole('link')).toContainText('Teo');
 	await expect(card(page, 'taken').getByText('Taken', { exact: true })).toBeVisible();
-	expect(await page.content()).not.toContain('Mira');
+	const html = await page.content();
+	expect(html).not.toContain('Mira');
+	for (const other of [bob, teo, mira]) expect(html).not.toContain(other.id);
 	await expect(card(page, 'cancelled on me').getByText('Teo had to cancel this one')).toBeVisible();
 
 	// The two with nothing left to do are drawn muted; the rest are not.
@@ -133,11 +164,10 @@ test('slots under way come first under "Now", and later days under their own hea
 	const ana = seedUser({ displayName: 'Ana' });
 	const bob = seedUser({ displayName: 'Bob' });
 	befriend(ana, bob);
-	const now = Date.now();
-	// Seeded out of order. A day ahead is "tomorrow" at any time of day; an hour ahead may be
-	// either side of midnight, so "Later today" is left to the unit tests.
-	seedSlot(bob, { note: 'a day away', startsAt: now + 24 * HOUR_MS });
-	seedSlot(bob, { note: 'under way', startsAt: now - 10 * MINUTE_MS });
+	// Seeded out of order. An hour ahead may be either side of midnight, so "Later today" is left
+	// to the unit tests.
+	seedSlot(bob, { note: 'a day away', startsAt: tomorrowAt(11) });
+	seedSlot(bob, { note: 'under way', startsAt: Date.now() - 10 * MINUTE_MS });
 	await signIn(context, ana);
 	await page.goto('/');
 
@@ -201,45 +231,162 @@ test('with friends but nothing posted, the feed says so and offers "I\'m free"',
 	await expect(page.getByText(NOBODY)).toHaveCount(0);
 });
 
-test('the feed keeps up by itself: new slots appear, begun ones move to "Now", ended ones go', async ({
-	page,
-	context
-}) => {
-	const ana = seedUser({ displayName: 'Ana' });
-	const bob = seedUser({ displayName: 'Bob' });
-	befriend(ana, bob);
-	const first = seedSlot(bob, { note: 'first', startsAt: Date.now() + 24 * HOUR_MS });
-	await signIn(context, ana);
-	await page.clock.install();
-	await page.goto('/');
-	await hydrated(page);
-	await expect(section(page, 'Tomorrow').getByText('“first”')).toBeVisible();
-	let loads = 0;
-	page.on('load', () => loads++);
-	const requests: string[] = [];
-	page.on('request', (request) => requests.push(new URL(request.url()).pathname));
+test.describe('staying fresh', () => {
+	test('new slots appear, begun ones move to "Now" and ended ones go, every 30 seconds', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		const bob = seedUser({ displayName: 'Bob' });
+		befriend(ana, bob);
+		const first = seedSlot(bob, { note: 'first', startsAt: tomorrowAt(11) });
+		await signIn(context, ana);
+		await openWithClockStopped(page, '/');
+		await expect(section(page, 'Tomorrow').getByText('“first”')).toBeVisible();
+		let loads = 0;
+		page.on('load', () => loads++);
+		const requests: string[] = [];
+		page.on('request', (request) => requests.push(new URL(request.url()).pathname));
 
-	seedSlot(bob, { note: 'second', startsAt: Date.now() + 26 * HOUR_MS });
-	// Not yet: the page asks every 30 seconds, not more often.
-	await page.clock.fastForward(29_000);
-	expect(requests).toEqual([]);
-	await expect(page.getByRole('article')).toHaveCount(1);
+		seedSlot(bob, { note: 'second', startsAt: tomorrowAt(13) });
+		// Not yet: the page asks every 30 seconds, not more often.
+		await page.clock.fastForward(29_999);
+		expect(requests).toEqual([]);
+		await expect(page.getByRole('article')).toHaveCount(1);
 
-	await page.clock.fastForward(1_000);
-	await expect(card(page, 'second')).toBeVisible();
+		await page.clock.fastForward(1);
+		await expect(card(page, 'second')).toBeVisible();
 
-	// The first one begins...
-	moveSlot(first, Date.now() - MINUTE_MS, Date.now() + HOUR_MS);
-	await page.clock.fastForward(30_000);
-	await expect(section(page, 'Now').getByText('“first”')).toBeVisible();
+		// The first one begins...
+		moveSlot(first, Date.now() - MINUTE_MS, Date.now() + HOUR_MS);
+		await page.clock.fastForward(30_000);
+		await expect(section(page, 'Now').getByText('“first”')).toBeVisible();
 
-	// ...and ends.
-	moveSlot(first, Date.now() - HOUR_MS, Date.now() - MINUTE_MS);
-	await page.clock.fastForward(30_000);
-	await expect(card(page, 'first')).toHaveCount(0);
-	await expect(page.getByRole('heading', { level: 2 })).toHaveText(['Tomorrow']);
-	await expect(card(page, 'second')).toBeVisible();
-	expect(loads).toBe(0);
+		// ...and ends.
+		moveSlot(first, Date.now() - HOUR_MS, Date.now() - MINUTE_MS);
+		await page.clock.fastForward(30_000);
+		await expect(card(page, 'first')).toHaveCount(0);
+		await expect(page.getByRole('heading', { level: 2 })).toHaveText(['Tomorrow']);
+		await expect(card(page, 'second')).toBeVisible();
+		expect(loads).toBe(0);
+	});
+
+	test('coming back to the window brings the news at once, without waiting for the timer', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		const bob = seedUser({ displayName: 'Bob' });
+		befriend(ana, bob);
+		seedSlot(bob, { note: 'first', startsAt: tomorrowAt(11) });
+		await signIn(context, ana);
+		// The clock never moves in this test, so the timer cannot be what refreshes the page.
+		await openWithClockStopped(page, '/');
+		await expect(card(page, 'first')).toBeVisible();
+		let loads = 0;
+		page.on('load', () => loads++);
+
+		seedSlot(bob, { note: 'second', startsAt: tomorrowAt(13) });
+		await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+
+		await expect(card(page, 'second')).toBeVisible();
+		expect(loads).toBe(0);
+	});
+});
+
+test.describe('on a phone-sized screen', () => {
+	test.use({ viewport: { width: 375, height: 667 } });
+
+	test('a Claim button scrolled down to the bottom bar takes no taps meant for the bar', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		const bob = seedUser({ displayName: 'Bob' });
+		befriend(ana, bob);
+		// More open slots than fit on the screen, an hour apart.
+		for (let hour = 7; hour < 21; hour++) seedSlot(bob, { startsAt: tomorrowAt(hour) });
+		await signIn(context, ana);
+		const posts: string[] = [];
+		page.on('request', (request) => {
+			if (request.method() === 'POST') posts.push(new URL(request.url()).pathname);
+		});
+
+		for (const [name, href] of [
+			['Feed', '/'],
+			['Friends', '/friends'],
+			['Settings', '/settings']
+		]) {
+			await page.goto('/');
+			const tab = page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name });
+			const box = (await tab.boundingBox())!;
+			const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+			// Scroll one of the Claim buttons to the height of the bar's middle.
+			const under = await page.evaluate(({ x, y }) => {
+				const button = document.querySelectorAll('article button')[8];
+				const before = button.getBoundingClientRect();
+				window.scrollBy(0, before.top + before.height / 2 - y);
+				const after = button.getBoundingClientRect();
+				return {
+					level: after.top < y && y < after.bottom,
+					exactly: after.left < x && x < after.right
+				};
+			}, point);
+			expect(under.level, name).toBe(true);
+			// The buttons sit at the left of their cards: one is right behind the middle of "Feed".
+			if (name === 'Feed') expect(under.exactly).toBe(true);
+
+			// What is at that point of the screen is the tab, not something of a card's.
+			expect(
+				await tab.evaluate(
+					(link, { x, y }) => link.contains(document.elementFromPoint(x, y)),
+					point
+				),
+				name
+			).toBe(true);
+
+			await page.mouse.click(point.x, point.y);
+			await expect(page).toHaveURL(href);
+			// Time for a form post to leave, had the tap landed on a button.
+			await page.waitForTimeout(250);
+			await expect(page).toHaveURL(href);
+		}
+
+		expect(posts).toEqual([]);
+		const bobs = seedDb().select().from(slots).where(eq(slots.ownerId, bob.id)).all();
+		expect(bobs).toHaveLength(14);
+		expect(bobs.filter((slot) => slot.status !== 'open' || slot.claimedBy !== null)).toEqual([]);
+	});
+
+	test('a name that is one long word wraps inside its card, wherever the card says it', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		// As long as a name may be, in the widest letter there is.
+		const wide = seedUser({ displayName: 'W'.repeat(40) });
+		befriend(ana, wide);
+		seedSlot(ana, { claimedBy: wide.id, startsAt: tomorrowAt(9) });
+		seedSlot(ana, { releasedBy: wide.id, startsAt: tomorrowAt(11) });
+		seedSlot(wide, { startsAt: tomorrowAt(13) });
+		seedSlot(wide, { claimedBy: ana.id, startsAt: tomorrowAt(15) });
+		seedSlot(wide, { status: 'cancelled', claimedBy: ana.id, startsAt: tomorrowAt(17) });
+		await signIn(context, ana);
+		await page.goto('/');
+
+		await expect(page.getByRole('article')).toHaveCount(5);
+		// The page does not scroll sideways, and nothing sticks out of a card.
+		expect(
+			await page.evaluate(
+				() => document.documentElement.scrollWidth - document.documentElement.clientWidth
+			)
+		).toBe(0);
+		expect(
+			await page
+				.getByRole('article')
+				.evaluateAll((cards) => cards.map((card) => card.scrollWidth - card.clientWidth))
+		).toEqual([0, 0, 0, 0, 0]);
+	});
 });
 
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
