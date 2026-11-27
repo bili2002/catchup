@@ -57,7 +57,7 @@ describe('resolveShare', () => {
 		const { ana } = people(db);
 		const slot = insertSlot(db, ana.id, {}, NOW);
 
-		expect(resolveShare(db, slot.id, ana.inviteToken, null, NOW)).toEqual({
+		expect(resolveShare(db, slot.id, ana.inviteToken, null)).toEqual({
 			kind: 'join',
 			path: `/join/${ana.inviteToken}?next=%2Fslots%2F${slot.id}`
 		});
@@ -68,7 +68,7 @@ describe('resolveShare', () => {
 		const { ana, mira } = people(db);
 		const slot = insertSlot(db, ana.id, { note: 'walking the dog' }, NOW);
 
-		expect(resolveShare(db, slot.id, ana.inviteToken, mira.id, NOW)).toEqual({
+		expect(resolveShare(db, slot.id, ana.inviteToken, mira.id)).toEqual({
 			kind: 'connect',
 			sharerName: 'Ana'
 		});
@@ -79,8 +79,8 @@ describe('resolveShare', () => {
 		const { ana, bob } = people(db);
 		const slot = insertSlot(db, ana.id, {}, NOW);
 
-		expect(resolveShare(db, slot.id, ana.inviteToken, bob.id, NOW)).toEqual(PAGE);
-		expect(resolveShare(db, slot.id, ana.inviteToken, ana.id, NOW)).toEqual(PAGE);
+		expect(resolveShare(db, slot.id, ana.inviteToken, bob.id)).toEqual(PAGE);
+		expect(resolveShare(db, slot.id, ana.inviteToken, ana.id)).toEqual(PAGE);
 	});
 
 	it.each([
@@ -95,7 +95,7 @@ describe('resolveShare', () => {
 		const sent = via === 'id' ? ana.id : via;
 
 		for (const viewerId of [null, mira.id, bob.id, ana.id]) {
-			expect(resolveShare(db, slot.id, sent, viewerId, NOW)).toEqual(PAGE);
+			expect(resolveShare(db, slot.id, sent, viewerId)).toEqual(PAGE);
 		}
 	});
 
@@ -107,10 +107,10 @@ describe('resolveShare', () => {
 
 		const replaced = rotateInviteToken(db, ana.id);
 
-		expect(resolveShare(db, slot.id, shared, null, NOW)).toEqual(PAGE);
-		expect(resolveShare(db, slot.id, shared, mira.id, NOW)).toEqual(PAGE);
-		expect(resolveShare(db, slot.id, replaced, null, NOW)).toMatchObject({ kind: 'join' });
-		expect(resolveShare(db, slot.id, replaced, mira.id, NOW)).toMatchObject({ kind: 'connect' });
+		expect(resolveShare(db, slot.id, shared, null)).toEqual(PAGE);
+		expect(resolveShare(db, slot.id, shared, mira.id)).toEqual(PAGE);
+		expect(resolveShare(db, slot.id, replaced, null)).toMatchObject({ kind: 'join' });
+		expect(resolveShare(db, slot.id, replaced, mira.id)).toMatchObject({ kind: 'connect' });
 	});
 
 	it('answers the same for a slot that is live, claimed, cancelled, ended or was never there', () => {
@@ -119,16 +119,16 @@ describe('resolveShare', () => {
 		const states = anasSlots(db, ana, bob.id);
 
 		for (const [state, slot] of Object.entries(states)) {
-			expect(resolveShare(db, slot.id, ana.inviteToken, null, NOW), state).toEqual({
+			expect(resolveShare(db, slot.id, ana.inviteToken, null), state).toEqual({
 				kind: 'join',
 				path: sharedJoinPath(ana.inviteToken, slot.id)
 			});
-			expect(resolveShare(db, slot.id, ana.inviteToken, mira.id, NOW), state).toEqual({
+			expect(resolveShare(db, slot.id, ana.inviteToken, mira.id), state).toEqual({
 				kind: 'connect',
 				sharerName: 'Ana'
 			});
 			// Bob is Ana's friend already: there is nothing to offer him, whatever became of the slot.
-			expect(resolveShare(db, slot.id, ana.inviteToken, bob.id, NOW), state).toEqual(PAGE);
+			expect(resolveShare(db, slot.id, ana.inviteToken, bob.id), state).toEqual(PAGE);
 		}
 	});
 
@@ -137,13 +137,13 @@ describe('resolveShare', () => {
 		const { ana, mira } = people(db);
 		const ended = insertSlot(db, ana.id, { startsAt: NOW - 2 * HOUR, endsAt: NOW - HOUR }, NOW);
 		const before = [null, mira.id].map((viewerId) =>
-			resolveShare(db, ended.id, ana.inviteToken, viewerId, NOW)
+			resolveShare(db, ended.id, ana.inviteToken, viewerId)
 		);
 
 		expect(cleanUp(db, NOW).slots).toBe(1);
 
 		expect(
-			[null, mira.id].map((viewerId) => resolveShare(db, ended.id, ana.inviteToken, viewerId, NOW))
+			[null, mira.id].map((viewerId) => resolveShare(db, ended.id, ana.inviteToken, viewerId))
 		).toEqual(before);
 	});
 
@@ -154,20 +154,17 @@ describe('resolveShare', () => {
 
 		// Niko's token on Ana's slots: the offer is Niko's, and the same whatever the slot is.
 		for (const [state, slot] of Object.entries(states)) {
-			expect(resolveShare(db, slot.id, niko.inviteToken, null, NOW), state).toEqual({
+			expect(resolveShare(db, slot.id, niko.inviteToken, null), state).toEqual({
 				kind: 'join',
 				path: sharedJoinPath(niko.inviteToken, slot.id)
 			});
-			expect(resolveShare(db, slot.id, niko.inviteToken, mira.id, NOW), state).toEqual({
-				kind: 'connect',
-				sharerName: 'Niko'
-			});
-		}
-		// Bob may see Ana's live slots anyway, so a stranger's token on them does not get in the way.
-		// Nor does it for Ana herself: on her own slot a `via` is ignored.
-		for (const slot of [states.live, states.claimed]) {
-			expect(resolveShare(db, slot.id, niko.inviteToken, bob.id, NOW)).toEqual(PAGE);
-			expect(resolveShare(db, slot.id, niko.inviteToken, ana.id, NOW)).toEqual(PAGE);
+			// Also for Ana and for her friend Bob, who may see the slot: no slot is read here.
+			for (const viewer of [mira, bob, ana]) {
+				expect(resolveShare(db, slot.id, niko.inviteToken, viewer.id), state).toEqual({
+					kind: 'connect',
+					sharerName: 'Niko'
+				});
+			}
 		}
 	});
 
@@ -177,8 +174,8 @@ describe('resolveShare', () => {
 		const mirasSlot = insertSlot(db, mira.id, {}, NOW);
 
 		// Bob holds his own link, and his friend Ana's: neither opens Mira's slot to him.
-		expect(resolveShare(db, mirasSlot.id, bob.inviteToken, bob.id, NOW)).toEqual(PAGE);
-		expect(resolveShare(db, mirasSlot.id, ana.inviteToken, bob.id, NOW)).toEqual(PAGE);
+		expect(resolveShare(db, mirasSlot.id, bob.inviteToken, bob.id)).toEqual(PAGE);
+		expect(resolveShare(db, mirasSlot.id, ana.inviteToken, bob.id)).toEqual(PAGE);
 	});
 
 	it('never carries anything of the slot or the sharer beyond a name', () => {
@@ -186,7 +183,7 @@ describe('resolveShare', () => {
 		const { ana, mira } = people(db);
 		const slot = insertSlot(db, ana.id, { note: 'walking the dog' }, NOW);
 
-		const offer = JSON.stringify(resolveShare(db, slot.id, ana.inviteToken, mira.id, NOW));
+		const offer = JSON.stringify(resolveShare(db, slot.id, ana.inviteToken, mira.id));
 
 		for (const secret of ['walking the dog', '15550100', ana.inviteToken, ana.id, slot.id]) {
 			expect(offer).not.toContain(secret);
@@ -199,8 +196,8 @@ describe('resolveShare', () => {
 		const slot = insertSlot(db, ana.id, {}, NOW);
 		const before = everything(db);
 
-		resolveShare(db, slot.id, ana.inviteToken, null, NOW);
-		resolveShare(db, slot.id, ana.inviteToken, mira.id, NOW);
+		resolveShare(db, slot.id, ana.inviteToken, null);
+		resolveShare(db, slot.id, ana.inviteToken, mira.id);
 		sharePreview(db, slot.id, ana.id, NOW);
 
 		expect(everything(db)).toEqual(before);

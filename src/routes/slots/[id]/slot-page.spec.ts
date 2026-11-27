@@ -10,6 +10,7 @@ import {
 	headingFor,
 	LOST_RACE_MESSAGE,
 	noticeFor,
+	onAnotherClock,
 	sameClockAt,
 	sharedHeading,
 	shareText,
@@ -106,6 +107,45 @@ describe('sameClockAt', () => {
 	it('is false when the clocks show the same time on different days', () => {
 		// 24 hours apart: 02:00 on Friday on Kiritimati is 02:00 on Thursday in Honolulu.
 		expect(sameClockAt(NOON, 'Pacific/Kiritimati', 'Pacific/Honolulu')).toBe(false);
+	});
+});
+
+describe('onAnotherClock', () => {
+	const END = NOON + 60 * 60 * 1000;
+
+	it('is true when a friend’s clock shows another time than the owner’s', () => {
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', ['America/New_York'])).toBe(true);
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', ['Europe/Sofia', 'UTC'])).toBe(true);
+	});
+
+	it('is false when every friend reads the same time, whatever their zones are called', () => {
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', [])).toBe(false);
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', ['Europe/Sofia', 'Europe/Athens'])).toBe(
+			false
+		);
+	});
+
+	it('leaves out friends whose zone is not known', () => {
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', [null, null])).toBe(false);
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', [null, 'UTC'])).toBe(true);
+	});
+
+	it('leaves out a stored zone this runtime cannot read, and does not throw', () => {
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', ['Mars/Olympus', '', '+01:00'])).toBe(false);
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', ['Mars/Olympus', 'UTC'])).toBe(true);
+	});
+
+	it('counts the end of the slot too: one that runs across a clock change', () => {
+		// 28 March 2027, 00:30–01:30 UTC. London's clocks go forward at 01:00 UTC: the slot starts
+		// at 00:30 on both clocks and ends at 02:30 in London, 01:30 on UTC.
+		const startsAt = Date.UTC(2027, 2, 28, 0, 30);
+		const endsAt = Date.UTC(2027, 2, 28, 1, 30);
+
+		expect(sameClockAt(startsAt, 'Europe/London', 'UTC')).toBe(true);
+		expect(onAnotherClock(startsAt, endsAt, 'Europe/London', ['UTC'])).toBe(true);
+		expect(onAnotherClock(startsAt, endsAt, 'UTC', ['Europe/London'])).toBe(true);
+		// The hour before, both ends are on the same clock.
+		expect(onAnotherClock(startsAt - 3_600_000, startsAt, 'Europe/London', ['UTC'])).toBe(false);
 	});
 });
 

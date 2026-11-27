@@ -2,12 +2,14 @@
 //
 // Two rules, kept apart on purpose:
 // - Whether the visitor is offered to join or connect depends on the token ALONE: `via` is some
-//   person's current invite token, and the visitor is not yet their friend. No slot is read for
-//   it. A slot that ended unclaimed is deleted within the hour while a claimed one is kept, so an
-//   offer that depended on the row would tell a link holder, a day later, whether anyone took the
-//   call. It is also exactly what that person's invite link (`/join/<token>`) offers already.
+//   person's current invite token, and the visitor is not yet their friend. `resolveShare` and
+//   `connectByShare` read no slot. A slot that ended unclaimed is deleted within the hour while
+//   a claimed one is kept, so an offer that depended on the row would tell a link holder, a day
+//   later, whether anyone took the call. It is also exactly what that person's invite link
+//   (`/join/<token>`) offers already.
 // - Anything about the slot itself needs the slot to be the sharer's own: the link preview
-//   (`sharePreview`) here, and the slot page after connecting, through the ordinary slot rules.
+//   (`sharePreview`, the one function here that reads a slot), and the slot page after
+//   connecting, through the ordinary slot rules.
 //
 // Nothing here writes on a look: only `connectByShare`, called from a form post, changes anything.
 
@@ -16,7 +18,6 @@ import type { Db } from '#lib/server/db/open.ts';
 import { slots, users } from '#lib/server/db/schema.ts';
 import { addFriendship, areFriends } from '#lib/server/friends/index.ts';
 import { findUserByInviteToken } from '#lib/server/friends/invites.ts';
-import { getSlotForViewer } from '#lib/server/slots/views.ts';
 
 /** The join screen for the sharer's link, set to come back to the slot afterwards. */
 export function sharedJoinPath(via: string, slotId: string): string {
@@ -34,7 +35,7 @@ export type ShareOutcome =
 	| { kind: 'page' }
 	/** Signed out, with somebody's current invite link: on to that link's join screen, at `path`. */
 	| { kind: 'join'; path: string }
-	/** Signed in and not yet the sharer's friend: offer to connect, and show nothing of the slot. */
+	/** Signed in and not yet the sharer's friend: offer to connect, and show nothing of a slot. */
 	| { kind: 'connect'; sharerName: string };
 
 /**
@@ -42,22 +43,19 @@ export type ShareOutcome =
  *
  * `via` counts only while it is a person's current invite token: a missing, mistyped or replaced
  * one gives `page`, as does the viewer's own token or one of a person they are already friends
- * with. A signed-in viewer who may see the slot gets `page` whatever `via` says.
+ * with. The slot is not looked at: `slotId` only goes into the join screen's way back.
  */
 export function resolveShare(
 	db: Db,
 	slotId: string,
 	via: string | null,
-	viewerId: string | null,
-	now: number
+	viewerId: string | null
 ): ShareOutcome {
 	if (!via) return { kind: 'page' };
 	const sharer = findUserByInviteToken(db, via);
 	if (!sharer) return { kind: 'page' };
 	if (viewerId === null) return { kind: 'join', path: sharedJoinPath(via, slotId) };
 	if (viewerId === sharer.id || areFriends(db, viewerId, sharer.id)) return { kind: 'page' };
-	// Somebody else's friend opening the link of a third person: the slot is theirs to see already.
-	if (getSlotForViewer(db, slotId, viewerId, now)) return { kind: 'page' };
 	return { kind: 'connect', sharerName: sharer.displayName };
 }
 

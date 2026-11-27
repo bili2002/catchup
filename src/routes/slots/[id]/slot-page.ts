@@ -2,7 +2,13 @@
 // Safe to import on the server and in the browser.
 
 import type { SlotDetail, SlotView } from '#lib/server/slots/index.ts';
-import { datePartsInZone, dayLabel, formatTime, formatTimeRange } from '#lib/time.ts';
+import {
+	datePartsInZone,
+	dayLabel,
+	formatTime,
+	formatTimeRange,
+	isValidTimeZone
+} from '#lib/time.ts';
 
 /**
  * What the friend who lost a race for a slot is told. The same sentence as `claimSlot`'s
@@ -56,8 +62,30 @@ export function sameClockAt(ms: number, tzA: string, tzB: string): boolean {
 }
 
 /**
+ * True when the shared sentence should say whose clock its times are on: some friend's clock
+ * shows another time than the owner's (`tz`) when the slot starts or when it ends. The end counts
+ * too, for a slot that runs across a clock change in one of the two places.
+ *
+ * `friendZones` are the friends' stored zones. A friend whose zone is not known (`null`) is left
+ * out, and so is one whose stored zone this runtime cannot read.
+ */
+export function onAnotherClock(
+	startsAt: number,
+	endsAt: number,
+	tz: string,
+	friendZones: (string | null)[]
+): boolean {
+	return friendZones.some(
+		(zone) =>
+			zone !== null &&
+			isValidTimeZone(zone) &&
+			!(sameClockAt(startsAt, zone, tz) && sameClockAt(endsAt, zone, tz))
+	);
+}
+
+/**
  * The sentence an owner shares with the link to their open slot. `when` is in the owner's zone;
- * `myTime` says so in the sentence, for when a friend's clock shows another time.
+ * `myTime` says so in the sentence (see `onAnotherClock`).
  */
 export function shareText(when: When, myTime: boolean): string {
 	return `I'm free ${when.range}${myTime ? ' my time' : ''} ${when.day} if anyone fancies a call`;

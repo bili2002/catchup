@@ -1,12 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
 import { eq } from 'drizzle-orm';
 import { slots, type Slot, type User } from '#lib/server/db/schema.ts';
-import { areFriends, listFriends } from '#lib/server/friends/index.ts';
+import { areFriends, listFriends, removeFriendship } from '#lib/server/friends/index.ts';
 import { rotateInviteToken } from '#lib/server/friends/invites.ts';
 import { newId } from '#lib/server/ids.ts';
-import { formatTime } from '#lib/time.ts';
+import { formatTime, formatTimeRange } from '#lib/time.ts';
 import { hydrated } from '../../../../e2e/hydration.ts';
 import { befriend, seedDb, seedSlot, seedUser, signIn } from '../../../../e2e/seed.ts';
+import { dayPhrase } from './slot-page.ts';
 
 // A slot shared into a chat: `/slots/<id>?via=<the sharer's invite token>`.
 //
@@ -19,6 +20,13 @@ test.use({ timezoneId: 'UTC' });
 const HOUR_MS = 60 * 60 * 1000;
 const GONE = "That one's gone";
 const NOTE = 'walking the dog';
+/**
+ * Names for the tests that look for a name's absence in a page's source. That source also holds
+ * random ids, tokens and hashed file names, in which three letters like "Ana" turn up by chance
+ * now and then; these cannot.
+ */
+const ANA = 'Ana Shares-A-Slot';
+const NIKO = 'Niko Posts-Another';
 
 /**
  * That hour of tomorrow's date (UTC). Slots that are still to come are seeded at fixed hours of
@@ -35,8 +43,14 @@ function seedOpenSlot(owner: User, note: string | null = NOTE): Slot {
 	return seedSlot(owner, { note: note ?? undefined, startsAt: tomorrowAt(18) });
 }
 
-/** How every page words `seedOpenSlot`'s time. */
-const WHEN = '18:00–19:00 tomorrow';
+/**
+ * "18:00–19:00 tomorrow": how a page words the time of a slot, worked out when the test asks, so
+ * that a run across midnight (when "tomorrow" becomes "today") expects what the page then says.
+ */
+function when(slot: Slot, myTime = ''): string {
+	const range = formatTimeRange(slot.startsAt, slot.endsAt, 'UTC');
+	return `${range}${myTime} ${dayPhrase(slot.startsAt, 'UTC', Date.now())}`;
+}
 
 /** A slot of `owner`'s that ended an hour ago. */
 function seedEndedSlot(owner: User): Slot {
@@ -66,6 +80,15 @@ function meta(html: string, name: string): string | null {
 
 function count(text: string, part: string): number {
 	return text.split(part).length - 1;
+}
+
+/** The lines of a screen's text, in an order that does not depend on where they stand. */
+function lines(text: string): string[] {
+	return text
+		.split('\n')
+		.map((line) => line.trim())
+		.filter(Boolean)
+		.sort();
 }
 
 test.describe('what a chat app fetches to draw the preview (signed out, a plain GET)', () => {
@@ -137,7 +160,7 @@ test.describe('what a chat app fetches to draw the preview (signed out, a plain 
 	test('without a `via` that is somebody’s current token there is no card, only the welcome page', async ({
 		request
 	}) => {
-		const ana = seedUser({ displayName: 'Ana' });
+		const ana = seedUser({ displayName: ANA });
 		const slot = seedOpenSlot(ana);
 		const shared = ana.inviteToken;
 
@@ -166,7 +189,7 @@ test.describe('what a chat app fetches to draw the preview (signed out, a plain 
 			expect(new URL(response.url()).pathname, path).toBe('/welcome');
 			const html = await response.text();
 			expect(html, path).not.toContain('og:title');
-			expect(html, path).not.toContain('Ana');
+			expect(html, path).not.toContain(ANA);
 			expect(html, path).not.toContain(NOTE);
 			pages.push(html);
 		}
@@ -179,7 +202,7 @@ test.describe('what a chat app fetches to draw the preview (signed out, a plain 
 	}) => {
 		const ana = seedUser({ displayName: 'Ana' });
 		const bob = seedUser({ displayName: 'Bob' });
-		const niko = seedUser({ displayName: 'Niko' });
+		const niko = seedUser({ displayName: NIKO });
 		befriend(ana, bob);
 		const ids = {
 			claimed: seedSlot(ana, { note: NOTE, startsAt: tomorrowAt(9), claimedBy: bob.id }).id,
@@ -201,7 +224,7 @@ test.describe('what a chat app fetches to draw the preview (signed out, a plain 
 			expect(html, state).not.toContain('og:');
 			expect(html, state).not.toContain('twitter:');
 			expect(html, state).not.toContain(NOTE);
-			expect(html, state).not.toContain('Niko');
+			expect(html, state).not.toContain(NIKO);
 			// The slot's id (in `next`) is the one thing that differs from page to page.
 			pages.set(state, html.replaceAll(id, 'SLOT'));
 		}
@@ -225,14 +248,20 @@ test('a signed-out visitor opens a shared link, joins, lands on the slot and cla
 
 	await page.goto(sharedLink(slot.id, ana.inviteToken));
 
-	// The join screen, exactly as for the invite link: nothing of the slot is on it.
+	// The join screen, with the words of the invite link and no others: nothing of the slot.
 	await expect(page).toHaveURL(
 		(url) =>
 			url.pathname === `/join/${ana.inviteToken}` &&
 			url.searchParams.get('next') === `/slots/${slot.id}`
 	);
 	await expect(title(page)).toHaveText('Ana invited you');
-	expect(await page.getByRole('main').innerText()).toBe(invitation);
+	const shown = await page.getByRole('main').innerText();
+	expect(lines(shown)).toEqual(lines(invitation));
+	// One thing is moved: someone who joined before reads how to get in before the name field,
+	// where the invite link has it at the bottom.
+	expect(invitation.indexOf('Your name')).toBeLessThan(invitation.indexOf('Already joined?'));
+	expect(shown.indexOf('Already joined?')).toBeGreaterThan(-1);
+	expect(shown.indexOf('Already joined?')).toBeLessThan(shown.indexOf('Your name'));
 	// Opening it connected nobody.
 	expect(listFriends(seedDb(), ana.id)).toEqual([]);
 
@@ -241,7 +270,7 @@ test('a signed-out visitor opens a shared link, joins, lands on the slot and cla
 
 	// On the slot, ready to claim; the token is no longer in the address.
 	await expect(page).toHaveURL(`/slots/${slot.id}`);
-	await expect(title(page)).toHaveText(`Ana is free ${WHEN}`);
+	await expect(title(page)).toHaveText(`Ana is free ${when(slot)}`);
 	await expect(page.getByText(`“${NOTE}”`)).toBeVisible();
 	const [mira] = listFriends(seedDb(), ana.id);
 	expect(mira.displayName).toBe('Mira');
@@ -304,7 +333,7 @@ test('a signed-in person who is not yet a friend connects with one button and se
 	await page.getByRole('button', { name: 'Connect and view' }).click();
 
 	await expect(page).toHaveURL(`/slots/${slot.id}`);
-	await expect(title(page)).toHaveText(`Ana is free ${WHEN}`);
+	await expect(title(page)).toHaveText(`Ana is free ${when(slot)}`);
 	await expect(page.getByRole('button', { name: 'Claim this call' })).toBeVisible();
 	expect(areFriends(seedDb(), ana.id, mira.id)).toBe(true);
 });
@@ -345,7 +374,7 @@ test('another person’s token on a slot offers that person’s invitation and s
 	page,
 	context
 }) => {
-	const ana = seedUser({ displayName: 'Ana' });
+	const ana = seedUser({ displayName: ANA });
 	const niko = seedUser({ displayName: 'Niko' });
 	const mira = seedUser({ displayName: 'Mira' });
 	const slot = seedOpenSlot(ana);
@@ -356,7 +385,7 @@ test('another person’s token on a slot offers that person’s invitation and s
 
 	await expect(title(page)).toHaveText('Niko shared this with you');
 	const source = await page.content();
-	expect(source).not.toContain('Ana');
+	expect(source).not.toContain(ANA);
 	expect(source).not.toContain(NOTE);
 
 	await page.getByRole('button', { name: 'Connect and view' }).click();
@@ -408,13 +437,18 @@ test('a link shared before its owner got a new invite link connects nobody', asy
 	await expect(title(page)).toHaveText(GONE);
 });
 
-test('for a signed-in person who is not a friend, a `via` that offers nothing changes nothing', async ({
-	context
+test('to someone who is not its owner’s friend a slot looks the same whatever became of it, with any `via`', async ({
+	browser
 }) => {
-	const ana = seedUser({ displayName: 'Ana', phone: '+15550100' });
+	const ana = seedUser({ displayName: ANA, phone: '+15550100' });
 	const bob = seedUser({ displayName: 'Bob' });
+	const niko = seedUser({ displayName: NIKO });
 	const mira = seedUser({ displayName: 'Mira' });
+	// Teo was Ana's friend once.
+	const teo = seedUser({ displayName: 'Teo' });
 	befriend(ana, bob);
+	befriend(ana, teo);
+	removeFriendship(seedDb(), ana.id, teo.id, Date.now());
 	const ids = {
 		live: seedOpenSlot(ana).id,
 		claimed: seedSlot(ana, { note: NOTE, startsAt: tomorrowAt(9), claimedBy: bob.id }).id,
@@ -423,39 +457,83 @@ test('for a signed-in person who is not a friend, a `via` that offers nothing ch
 		missing: newId()
 	};
 	const replaced = ana.inviteToken;
-	rotateInviteToken(seedDb(), ana.id);
-	await signIn(context, mira);
+	const current = rotateInviteToken(seedDb(), ana.id);
+	const never = [NOTE, '15550100', 'og:', formatTime(tomorrowAt(18), 'UTC'), replaced];
 
-	// No `via`, an empty one, nobody's token, Ana's replaced one, Ana's id, and Mira's own.
-	const queries = [
-		'',
-		'?via=',
-		'?via=not-a-token',
-		`?via=${replaced}`,
-		`?via=${ana.id}`,
-		`?via=${mira.inviteToken}`
-	];
-	const pages = new Set<string>();
-	for (const [state, id] of Object.entries(ids)) {
-		for (const query of queries) {
-			const response = await context.request.get(`/slots/${id}${query}`);
-			const where = `${state} ${query}`;
+	for (const viewer of [mira, teo]) {
+		const context = await browser.newContext({ timezoneId: 'UTC' });
+		await signIn(context, viewer);
 
-			expect(response.status(), where).toBe(200);
-			expect(new URL(response.url()).pathname, where).toBe(`/slots/${id}`);
-			const html = await response.text();
-			expect(html, where).toContain(GONE);
-			for (const absent of ['Ana', NOTE, 'shared this with you', 'sharedBy', 'og:', replaced]) {
-				expect(html, where).not.toContain(absent);
+		/** The page and the data behind it (what the app fetches when it moves between pages). */
+		const fetched = async (id: string, query: string) => {
+			const where = `${viewer.displayName} ${id} ${query}`;
+			const page = await context.request.get(`/slots/${id}${query}`);
+			expect(page.status(), where).toBe(200);
+			expect(new URL(page.url()).pathname, where).toBe(`/slots/${id}`);
+			const data = await context.request.get(`/slots/${id}/__data.json${query}`);
+			expect(data.status(), where).toBe(200);
+			return {
+				html: (await page.text()).replaceAll(id, 'SLOT'),
+				data: (await data.text()).replaceAll(id, 'SLOT')
+			};
+		};
+
+		// A `via` that offers nothing: none, an empty one, nobody's token, Ana's replaced one,
+		// Ana's id, and the viewer's own. One answer for all of them and for every state, to the
+		// byte: the answer without a `via`, which tells nothing of the slot.
+		const gone = { html: new Set<string>(), data: new Set<string>() };
+		for (const id of Object.values(ids)) {
+			for (const query of [
+				'',
+				'?via=',
+				'?via=not-a-token',
+				`?via=${replaced}`,
+				`?via=${ana.id}`,
+				`?via=${viewer.inviteToken}`
+			]) {
+				const { html, data } = await fetched(id, query);
+				expect(html, query).toContain(GONE);
+				for (const absent of [...never, ANA, 'shared this with you', 'sharedBy', current]) {
+					expect(html, `${query} ${absent}`).not.toContain(absent);
+					expect(data, `${query} ${absent}`).not.toContain(absent);
+				}
+				gone.html.add(html);
+				gone.data.add(data);
 			}
-			pages.add(html.replaceAll(id, 'SLOT'));
 		}
-	}
+		expect(gone.html.size).toBe(1);
+		expect(gone.data.size).toBe(1);
 
-	// One page for all thirty, to the byte: with such a `via` the answer is the one without it,
-	// and it does not tell a live slot from a claimed, cancelled, ended or missing one.
-	expect(pages.size).toBe(1);
-	expect(listFriends(seedDb(), mira.id)).toEqual([]);
+		// A `via` that does offer something: Ana's current token, and Niko's on Ana's slots. One
+		// answer per token for every state, to the byte: who shared, and nothing of the slot.
+		for (const [token, sharer, stranger] of [
+			[current, ANA, NIKO],
+			[niko.inviteToken, NIKO, ANA]
+		]) {
+			const offer = { html: new Set<string>(), data: new Set<string>() };
+			for (const id of Object.values(ids)) {
+				const { html, data } = await fetched(id, `?via=${token}`);
+				expect(html, sharer).toContain(`${sharer} shared this with you`);
+				expect(html, sharer).not.toContain(GONE);
+				expect(data, sharer).toContain('sharedBy');
+				for (const absent of [...never, stranger]) {
+					expect(html, `${sharer} ${absent}`).not.toContain(absent);
+					expect(data, `${sharer} ${absent}`).not.toContain(absent);
+				}
+				// The token is in the page once, in the form that posts it back, and not in the data.
+				expect(count(html, token), sharer).toBe(1);
+				expect(data, sharer).not.toContain(token);
+				offer.html.add(html);
+				offer.data.add(data);
+			}
+			expect(offer.html.size, sharer).toBe(1);
+			expect(offer.data.size, sharer).toBe(1);
+		}
+
+		// All those looks connected nobody.
+		expect(listFriends(seedDb(), viewer.id)).toEqual([]);
+		await context.close();
+	}
 });
 
 test('a friend who opens the shared link gets the slot as always, and the token goes nowhere', async ({
@@ -471,7 +549,7 @@ test('a friend who opens the shared link gets the slot as always, and the token 
 	await page.goto(sharedLink(slot.id, ana.inviteToken));
 	await hydrated(page);
 
-	await expect(title(page)).toHaveText(`Ana is free ${WHEN}`);
+	await expect(title(page)).toHaveText(`Ana is free ${when(slot)}`);
 	await expect(page.getByRole('button', { name: 'Connect and view' })).toHaveCount(0);
 	// Sharing is the owner's: a friend gets no button for it.
 	await expect(page.getByRole('button', { name: 'Share' })).toHaveCount(0);
@@ -496,7 +574,8 @@ test.describe('the owner shares an open slot', () => {
 
 	test('the button copies one sentence and the link; straight after posting it is the main button', async ({
 		page,
-		context
+		context,
+		baseURL
 	}) => {
 		const ana = seedUser({ displayName: 'Ana' });
 		// Abidjan's clocks are on UTC all year, as Ana's browser is here; Mira's zone is not known.
@@ -510,27 +589,36 @@ test.describe('the owner shares an open slot', () => {
 		await page.goto(`/slots/${slot.id}`);
 		await hydrated(page);
 
+		const link = `${baseURL}/slots/${slot.id}?via=${ana.inviteToken}`;
 		const share = page.getByRole('button', { name: 'Share' });
 		await expect(page.getByText('Anyone who opens this link can connect with you.')).toBeVisible();
+		// A screen reader hears that line as what the share group is about.
+		const group = page.getByRole('group', { name: 'Share this slot' });
+		await expect(group).toHaveAccessibleDescription(
+			'Anyone who opens this link can connect with you.'
+		);
+		await expect(group.getByRole('button', { name: 'Share' })).toBeVisible();
+		// The link is printed too, to copy by hand.
+		await expect(group.getByText(link, { exact: true })).toBeVisible();
 		await expect(share).not.toHaveClass(/btn-primary/);
 
 		await share.click();
 
 		await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
 		expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-			`I'm free ${WHEN} if anyone fancies a call ` +
-				`http://localhost:4173/slots/${slot.id}?via=${ana.inviteToken}`
+			`I'm free ${when(slot)} if anyone fancies a call ${link}`
 		);
 
 		// As the post screen sends the owner here.
 		await page.goto(`/slots/${slot.id}?posted=1`);
-		await expect(title(page)).toHaveText(`You're free ${WHEN}`);
+		await expect(title(page)).toHaveText(`You're free ${when(slot)}`);
 		await expect(page.getByRole('button', { name: 'Share' })).toHaveClass(/btn-primary/);
 	});
 
 	test('the sentence says "my time" when a friend’s clock shows another time', async ({
 		page,
-		context
+		context,
+		baseURL
 	}) => {
 		const ana = seedUser({ displayName: 'Ana' });
 		const bob = seedUser({ displayName: 'Bob', tz: 'America/New_York' });
@@ -544,8 +632,8 @@ test.describe('the owner shares an open slot', () => {
 
 		await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
 		expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-			"I'm free 18:00–19:00 my time tomorrow if anyone fancies a call " +
-				`http://localhost:4173/slots/${slot.id}?via=${ana.inviteToken}`
+			`I'm free ${when(slot, ' my time')} if anyone fancies a call ` +
+				`${baseURL}/slots/${slot.id}?via=${ana.inviteToken}`
 		);
 	});
 
@@ -571,7 +659,7 @@ test.describe('the owner shares an open slot', () => {
 		await signIn(bobContext, bob);
 		const bobPage = await bobContext.newPage();
 		await bobPage.goto(`/slots/${open.id}?posted=1`);
-		await expect(title(bobPage)).toHaveText(`Ana is free ${WHEN}`);
+		await expect(title(bobPage)).toHaveText(`Ana is free ${when(open)}`);
 		await expect(bobPage.getByRole('button', { name: 'Share' })).toHaveCount(0);
 		expect(await bobPage.content()).not.toContain(ana.inviteToken);
 		await bobContext.close();
@@ -580,6 +668,23 @@ test.describe('the owner shares an open slot', () => {
 
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
 	test.use({ javaScriptEnabled: false });
+
+	test('the owner’s page has the link in plain sight, where the Share button cannot work', async ({
+		page,
+		context,
+		baseURL
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		const slot = seedOpenSlot(ana);
+		await signIn(context, ana);
+
+		await page.goto(`/slots/${slot.id}?posted=1`);
+
+		await expect(title(page)).toHaveText(`You're free ${when(slot)}`);
+		await expect(
+			page.getByText(`${baseURL}/slots/${slot.id}?via=${ana.inviteToken}`, { exact: true })
+		).toBeVisible();
+	});
 
 	test('"Connect and view" posts the form and comes back to the slot', async ({
 		page,
@@ -597,7 +702,7 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await page.getByRole('button', { name: 'Connect and view' }).click();
 
 		await expect(page).toHaveURL(`/slots/${slot.id}`);
-		await expect(title(page)).toHaveText(`Ana is free ${WHEN}`);
+		await expect(title(page)).toHaveText(`Ana is free ${when(slot)}`);
 		await expect(page.getByRole('button', { name: 'Claim this call' })).toBeVisible();
 		expect(areFriends(seedDb(), ana.id, mira.id)).toBe(true);
 	});

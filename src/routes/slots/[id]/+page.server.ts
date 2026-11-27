@@ -4,7 +4,7 @@ import { listFriends } from '#lib/server/friends/index.ts';
 import { notifySlotCancelled, notifySlotClaimed, notifySlotReleased } from '#lib/server/notify.ts';
 import { cancelSlot, claimSlot, getSlotForViewer, releaseSlot } from '#lib/server/slots/index.ts';
 import { connectByShare, resolveShare } from '#lib/server/slots/share.ts';
-import { describeWhen, noticeFor, sameClockAt, shareText } from './slot-page.ts';
+import { describeWhen, noticeFor, onAnotherClock, shareText } from './slot-page.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 // This folder is public to the route guard: the load and every action check `locals.user`.
@@ -38,26 +38,27 @@ import type { Actions, PageServerLoad } from './$types';
 export const load: PageServerLoad = ({ locals, params, url }) => {
 	const me = locals.user;
 	const db = getDb();
-	const now = Date.now();
 
 	// A look only. Chat apps fetch a shared link, signed out, to draw its preview: this connects
 	// nobody and counts against nobody. They are sent on like any signed-out visitor.
-	const shared = resolveShare(db, params.id, url.searchParams.get('via'), me?.id ?? null, now);
+	const shared = resolveShare(db, params.id, url.searchParams.get('via'), me?.id ?? null);
 	if (shared.kind === 'join') redirect(303, shared.path);
 	if (!me) redirect(303, '/welcome');
 	if (shared.kind === 'connect') {
 		return { slot: null, when: null, notice: null, sharedBy: shared.sharerName };
 	}
 
+	const now = Date.now();
 	const slot = getSlotForViewer(db, params.id, me.id, now);
 	const when = slot ? describeWhen(slot.startsAt, slot.endsAt, locals.tz, now) : null;
 	const page = { slot, when, notice: noticeFor(url.searchParams, slot?.view ?? null) };
 	if (!slot || !when || (slot.view !== 'mine-open' && slot.view !== 'mine-released')) return page;
 
-	// "my time" when some friend's clock shows another time at the start of the slot. Friends
-	// whose zone is not known are left out.
-	const myTime = listFriends(db, me.id).some(
-		(friend) => friend.tz !== null && !sameClockAt(slot.startsAt, friend.tz, locals.tz)
+	const myTime = onAnotherClock(
+		slot.startsAt,
+		slot.endsAt,
+		locals.tz,
+		listFriends(db, me.id).map((friend) => friend.tz)
 	);
 	return {
 		...page,

@@ -8,6 +8,11 @@
 
 	const asksForName = $derived(data.state === 'join' || data.state === 'setup');
 
+	// A link to a slot is shared into a chat of people who mostly joined long ago. One of them who
+	// opens it where they are not signed in must read "Already joined?" before the name field, or
+	// they become a second person. It goes by the address alone, never by what became of the slot.
+	const alreadyJoinedFirst = $derived(data.state === 'join' && data.next.startsWith('/slots/'));
+
 	// With scripts running, a second tap on Join while the first is on its way does nothing.
 	// (Once the first has answered, the server treats a signed-in browser's `join` as `connect`.)
 	let joining = $state(false);
@@ -31,6 +36,12 @@
 	{/if}
 </svelte:head>
 
+{#snippet alreadyJoined()}
+	<p class="card muted">
+		Already joined? On the phone or browser you used before, open Settings → Add another device.
+	</p>
+{/snippet}
+
 <section class="stack">
 	{#if data.state === 'invalid'}
 		<h1 class="page-title">This link doesn't work any more</h1>
@@ -44,6 +55,7 @@
 			</p>
 		{:else}
 			<h1 class="page-title">{data.inviterName} invited you</h1>
+			{#if alreadyJoinedFirst}{@render alreadyJoined()}{/if}
 			<p>
 				Catchup is a small private page where friends tell each other when they're free for a call.
 				There is no password and nothing to install: type your name and you're in.
@@ -104,9 +116,7 @@
 		<p><a class="btn btn-primary" href={resolve('/')}>Go to the feed</a></p>
 	{/if}
 
-	{#if !data.user && data.state !== 'setup'}
-		<p class="card muted">
-			Already joined? On the phone or browser you used before, open Settings → Add another device.
-		</p>
+	{#if !data.user && data.state !== 'setup' && !alreadyJoinedFirst}
+		{@render alreadyJoined()}
 	{/if}
 </section>
