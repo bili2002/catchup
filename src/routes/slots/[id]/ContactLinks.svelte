@@ -25,11 +25,16 @@
 
 {#if contact.phone}
 	<div class="links">
+		<!--
+			`noreferrer`: this page may have been opened from a shared link, whose address carries
+			the sharer's invite token. The one link that leaves the site must not pass that on.
+		-->
 		<a
 			class="btn btn-block"
 			class:btn-primary={primary}
 			class:big={primary}
 			href="https://wa.me/{whatsAppNumber(contact.phone)}"
+			rel="noreferrer"
 		>
 			WhatsApp
 		</a>

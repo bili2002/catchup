@@ -7,7 +7,8 @@
 	import MineClaimed from './MineClaimed.svelte';
 	import MineOpen from './MineOpen.svelte';
 	import OpenSlot from './OpenSlot.svelte';
-	import { detailFor, headingFor, statusFor } from './slot-page.ts';
+	import SharedWithYou from './SharedWithYou.svelte';
+	import { detailFor, headingFor, sharedHeading, statusFor } from './slot-page.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -17,7 +18,9 @@
 
 	const slot = $derived(data.slot);
 	const when = $derived(data.when);
-	const heading = $derived(headingFor(slot, when, data.notice));
+	const heading = $derived(
+		data.sharedBy ? sharedHeading(data.sharedBy) : headingFor(slot, when, data.notice)
+	);
 	const acknowledgement = $derived(statusFor(slot, data.notice));
 
 	// When the slot changes under the viewer (a refresh brought "Bob will call you", or "Ana had
@@ -70,7 +73,10 @@
 
 	<!-- Keyed, so nothing a view remembers (an open confirm, a failure) moves on to another slot. -->
 	{#key slot?.id}
-		{#if !slot || !when}
+		{#if data.sharedBy}
+			<!-- A shared link, opened by someone its sharer is not connected with yet. No slot here. -->
+			<SharedWithYou {heading} sharerName={data.sharedBy} />
+		{:else if !slot || !when}
 			<!-- Ended, cancelled, not a friend's, never there: one screen, so none can be told apart. -->
 			<Closed {heading} detail={detailFor(slot, when, data.notice)} />
 		{:else if slot.view === 'open'}
@@ -78,9 +84,9 @@
 		{:else if slot.view === 'claimed-by-me'}
 			<ClaimedByMe {heading} ownerName={slot.ownerName} note={slot.note} contact={slot.contact} />
 		{:else if slot.view === 'mine-open'}
-			<MineOpen {heading} note={slot.note} />
+			<MineOpen {heading} note={slot.note} share={data.share} />
 		{:else if slot.view === 'mine-released'}
-			<MineOpen {heading} note={slot.note} releaserName={slot.releaserName} />
+			<MineOpen {heading} note={slot.note} releaserName={slot.releaserName} share={data.share} />
 		{:else if slot.view === 'mine-claimed'}
 			<MineClaimed
 				{heading}

@@ -1,11 +1,17 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
 
 	const asksForName = $derived(data.state === 'join' || data.state === 'setup');
+
+	// A link to a slot is shared into a chat of people who mostly joined long ago. One of them who
+	// opens it where they are not signed in must read "Already joined?" before the name field, or
+	// they become a second person. It goes by the address alone, never by what became of the slot.
+	const alreadyJoinedFirst = $derived(data.state === 'join' && data.next.startsWith('/slots/'));
 
 	// With scripts running, a second tap on Join while the first is on its way does nothing.
 	// (Once the first has answered, the server treats a signed-in browser's `join` as `connect`.)
@@ -14,7 +20,27 @@
 
 <svelte:head>
 	<title>{data.inviterName ? `${data.inviterName} invited you` : 'Join'} · Catchup</title>
+	<!--
+		The card a chat app draws for a shared slot link: its fetch, signed out, is sent on to this
+		screen. No time (the reader's zone is not known there) and no address (it carries a token).
+	-->
+	{#if data.preview}
+		<meta property="og:title" content={data.preview.title} />
+		<meta property="og:description" content={data.preview.description} />
+		<meta property="og:image" content="{page.url.origin}/og.png" />
+		<meta property="og:image:width" content="1200" />
+		<meta property="og:image:height" content="630" />
+		<meta property="og:type" content="website" />
+		<meta property="og:site_name" content="Catchup" />
+		<meta name="twitter:card" content="summary_large_image" />
+	{/if}
 </svelte:head>
+
+{#snippet alreadyJoined()}
+	<p class="card muted">
+		Already joined? On the phone or browser you used before, open Settings → Add another device.
+	</p>
+{/snippet}
 
 <section class="stack">
 	{#if data.state === 'invalid'}
@@ -29,6 +55,7 @@
 			</p>
 		{:else}
 			<h1 class="page-title">{data.inviterName} invited you</h1>
+			{#if alreadyJoinedFirst}{@render alreadyJoined()}{/if}
 			<p>
 				Catchup is a small private page where friends tell each other when they're free for a call.
 				There is no password and nothing to install: type your name and you're in.
@@ -89,9 +116,7 @@
 		<p><a class="btn btn-primary" href={resolve('/')}>Go to the feed</a></p>
 	{/if}
 
-	{#if !data.user && data.state !== 'setup'}
-		<p class="card muted">
-			Already joined? On the phone or browser you used before, open Settings → Add another device.
-		</p>
+	{#if !data.user && data.state !== 'setup' && !alreadyJoinedFirst}
+		{@render alreadyJoined()}
 	{/if}
 </section>

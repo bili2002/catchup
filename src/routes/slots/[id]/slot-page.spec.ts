@@ -10,6 +10,10 @@ import {
 	headingFor,
 	LOST_RACE_MESSAGE,
 	noticeFor,
+	onAnotherClock,
+	sameClockAt,
+	sharedHeading,
+	shareText,
 	statusFor,
 	whatsAppNumber,
 	type When
@@ -76,6 +80,98 @@ describe('dayPhrase', () => {
 describe('whatsAppNumber', () => {
 	it('is the stored number without its plus', () => {
 		expect(whatsAppNumber('+15550100')).toBe('15550100');
+	});
+});
+
+describe('sameClockAt', () => {
+	it('is true for two zones whose clocks agree, whatever the zones are called', () => {
+		expect(sameClockAt(NOON, 'Europe/Sofia', 'Europe/Athens')).toBe(true);
+		expect(sameClockAt(NOON, 'Europe/Sofia', 'Europe/Sofia')).toBe(true);
+		expect(sameClockAt(NOON, 'UTC', 'Africa/Abidjan')).toBe(true);
+	});
+
+	it('is false for two zones whose clocks show another time', () => {
+		expect(sameClockAt(NOON, 'Europe/Sofia', 'UTC')).toBe(false);
+		expect(sameClockAt(NOON, 'Europe/Sofia', 'America/New_York')).toBe(false);
+		// Half an hour apart is apart.
+		expect(sameClockAt(NOON, 'Asia/Kolkata', 'Asia/Karachi')).toBe(false);
+	});
+
+	it('goes by the moment asked about, not by today: London is on UTC in winter only', () => {
+		const july = Date.UTC(2027, 6, 1, 12, 0);
+
+		expect(sameClockAt(NOON, 'Europe/London', 'UTC')).toBe(true);
+		expect(sameClockAt(july, 'Europe/London', 'UTC')).toBe(false);
+	});
+
+	it('is false when the clocks show the same time on different days', () => {
+		// 24 hours apart: 02:00 on Friday on Kiritimati is 02:00 on Thursday in Honolulu.
+		expect(sameClockAt(NOON, 'Pacific/Kiritimati', 'Pacific/Honolulu')).toBe(false);
+	});
+});
+
+describe('onAnotherClock', () => {
+	const END = NOON + 60 * 60 * 1000;
+
+	it('is true when a friend’s clock shows another time than the owner’s', () => {
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', ['America/New_York'])).toBe(true);
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', ['Europe/Sofia', 'UTC'])).toBe(true);
+	});
+
+	it('is false when every friend reads the same time, whatever their zones are called', () => {
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', [])).toBe(false);
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', ['Europe/Sofia', 'Europe/Athens'])).toBe(
+			false
+		);
+	});
+
+	it('leaves out friends whose zone is not known', () => {
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', [null, null])).toBe(false);
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', [null, 'UTC'])).toBe(true);
+	});
+
+	it('leaves out a stored zone this runtime cannot read, and does not throw', () => {
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', ['Mars/Olympus', '', '+01:00'])).toBe(false);
+		expect(onAnotherClock(NOON, END, 'Europe/Sofia', ['Mars/Olympus', 'UTC'])).toBe(true);
+	});
+
+	it('counts the end of the slot too: one that runs across a clock change', () => {
+		// 28 March 2027, 00:30–01:30 UTC. London's clocks go forward at 01:00 UTC: the slot starts
+		// at 00:30 on both clocks and ends at 02:30 in London, 01:30 on UTC.
+		const startsAt = Date.UTC(2027, 2, 28, 0, 30);
+		const endsAt = Date.UTC(2027, 2, 28, 1, 30);
+
+		expect(sameClockAt(startsAt, 'Europe/London', 'UTC')).toBe(true);
+		expect(onAnotherClock(startsAt, endsAt, 'Europe/London', ['UTC'])).toBe(true);
+		expect(onAnotherClock(startsAt, endsAt, 'UTC', ['Europe/London'])).toBe(true);
+		// The hour before, both ends are on the same clock.
+		expect(onAnotherClock(startsAt - 3_600_000, startsAt, 'Europe/London', ['UTC'])).toBe(false);
+	});
+});
+
+describe('shareText', () => {
+	const when: When = { from: '18:00', to: '19:00', range: '18:00–19:00', day: 'today' };
+
+	it('is one sentence a person could have typed into the chat themselves', () => {
+		expect(shareText(when, false)).toBe("I'm free 18:00–19:00 today if anyone fancies a call");
+		expect(shareText({ ...when, day: 'on Friday' }, false)).toBe(
+			"I'm free 18:00–19:00 on Friday if anyone fancies a call"
+		);
+	});
+
+	it('says whose clock the time is on when a friend’s shows another', () => {
+		expect(shareText(when, true)).toBe(
+			"I'm free 18:00–19:00 my time today if anyone fancies a call"
+		);
+		expect(shareText({ ...when, day: 'tomorrow' }, true)).toBe(
+			"I'm free 18:00–19:00 my time tomorrow if anyone fancies a call"
+		);
+	});
+});
+
+describe('sharedHeading', () => {
+	it('names who shared the link', () => {
+		expect(sharedHeading('Ana')).toBe('Ana shared this with you');
 	});
 });
 
