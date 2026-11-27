@@ -33,7 +33,18 @@ export const init: ServerInit = () => {
 	setInterval(runCleanup, CLEANUP_INTERVAL_MS).unref();
 };
 
-export const handle: Handle = ({ event, resolve }) => {
+/**
+ * A signed-in person's page is theirs alone (on an iPhone it even carries a sign-in code, in its
+ * manifest address): a cache between the server and the browser must not keep it, and the browser
+ * must ask before showing its own copy again. Pages that set their own `cache-control` keep it.
+ */
+function keepPageOutOfSharedCaches(response: Response): void {
+	if (response.headers.has('cache-control')) return;
+	if (!response.headers.get('content-type')?.startsWith('text/html')) return;
+	response.headers.set('cache-control', 'private, no-cache');
+}
+
+export const handle: Handle = async ({ event, resolve }) => {
 	const now = Date.now();
 	const token = event.cookies.get(SESSION_COOKIE);
 	const found = token ? getUserBySessionToken(getDb(), token) : null;
@@ -59,7 +70,9 @@ export const handle: Handle = ({ event, resolve }) => {
 	if (!found && event.route.id !== null && !isPublicRoute(event.route.id)) {
 		redirect(303, '/welcome');
 	}
-	return resolve(event);
+	const response = await resolve(event);
+	if (found) keepPageOutOfSharedCaches(response);
+	return response;
 };
 
 /**
@@ -73,6 +86,10 @@ export const handle: Handle = ({ event, resolve }) => {
 export const handleError: HandleServerError = ({ kind, error, event }) => {
 	if (kind !== 'unknown') return;
 	const ref = randomBytes(3).toString('hex').toUpperCase();
-	console.error(`[ref ${ref}] ${event.request.method} ${event.url.pathname} failed:`, error);
+	// The route, not the address: `/device/<code>` and `/join/<token>` carry what signs somebody
+	// in or connects them, and a log is no place for that. An address with no route has no token
+	// this app knows.
+	const where = event.route.id ?? event.url.pathname;
+	console.error(`[ref ${ref}] ${event.request.method} ${where} failed:`, error);
 	return { message: `Something broke on our side (ref ${ref})`, ref };
 };

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+	createDeviceLink,
+	peekDeviceLink,
+	redeemDeviceLink
+} from '#lib/server/auth/device-links.ts';
+import {
 	createSession,
 	getUserBySessionToken,
 	revokeSession,
@@ -8,7 +13,7 @@ import {
 } from '#lib/server/auth/sessions.ts';
 import { insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb, type Db } from '#lib/server/db/open.ts';
-import { pushSubscriptions, sessions } from '#lib/server/db/schema.ts';
+import { deviceLinks, pushSubscriptions, sessions } from '#lib/server/db/schema.ts';
 import { hashToken, newId } from '#lib/server/ids.ts';
 
 const NOW = Date.UTC(2026, 10, 26, 12, 0);
@@ -101,6 +106,28 @@ describe('sessions', () => {
 
 		const left = db.select().from(pushSubscriptions).all();
 		expect(left.map((row) => row.sessionId)).toEqual([laptop.id]);
+	});
+
+	it("deletes the unused sign-in links the revoked session made, and nobody else's", () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const phone = getUserBySessionToken(db, createSession(db, ana.id, NOW))!.session;
+		const laptop = getUserBySessionToken(db, createSession(db, ana.id, NOW))!.session;
+		const day = 24 * 60 * 60 * 1000;
+		const fromPhone = createDeviceLink(db, ana.id, { ttlMs: day, sessionId: phone.id }, NOW);
+		const usedFromPhone = createDeviceLink(db, ana.id, { ttlMs: day, sessionId: phone.id }, NOW);
+		const fromLaptop = createDeviceLink(db, ana.id, { ttlMs: day, sessionId: laptop.id }, NOW);
+		const fromSettings = createDeviceLink(db, ana.id, { ttlMs: day }, NOW);
+		redeemDeviceLink(db, usedFromPhone, NOW);
+
+		revokeSession(db, phone.id, NOW + 1);
+
+		expect(peekDeviceLink(db, fromPhone, NOW + 2)).toBeNull();
+		expect(redeemDeviceLink(db, fromPhone, NOW + 2)).toBeNull();
+		expect(peekDeviceLink(db, fromLaptop, NOW + 2)).toBe('Ana');
+		expect(peekDeviceLink(db, fromSettings, NOW + 2)).toBe('Ana');
+		// The used one stays as a record until the hourly cleanup takes it.
+		expect(db.select().from(deviceLinks).all()).toHaveLength(3);
 	});
 
 	it('moves last_seen_at forward at most once per hour', () => {

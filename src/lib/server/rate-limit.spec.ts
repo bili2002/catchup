@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { allow, resetRateLimits } from '#lib/server/rate-limit.ts';
+import { allow, resetRateLimits, spent } from '#lib/server/rate-limit.ts';
 
 const MINUTE = 60 * 1000;
 
@@ -34,5 +34,29 @@ describe('allow', () => {
 		allow('trigger', 1, MINUTE, 2 * MINUTE);
 		expect(allow('old:1', 1, MINUTE, 2 * MINUTE)).toBe(true);
 		expect(allow('live', 1, 60 * MINUTE, 2 * MINUTE)).toBe(false);
+	});
+});
+
+describe('spent', () => {
+	beforeEach(() => resetRateLimits());
+
+	it('says when a key has used its limit, without counting anything itself', () => {
+		expect(spent('code:a', 2, 0)).toBe(false);
+		expect(spent('code:a', 2, 0)).toBe(false);
+		allow('code:a', 2, 10 * MINUTE, 0);
+		expect(spent('code:a', 2, 1)).toBe(false);
+		allow('code:a', 2, 10 * MINUTE, 2);
+		expect(spent('code:a', 2, 3)).toBe(true);
+		expect(spent('code:b', 2, 3)).toBe(false);
+	});
+
+	it('is over when the window that was counted in has passed', () => {
+		allow('code:a', 1, 10 * MINUTE, 0);
+		expect(spent('code:a', 1, 10 * MINUTE - 1)).toBe(true);
+		expect(spent('code:a', 1, 10 * MINUTE)).toBe(false);
+	});
+
+	it('is always spent when the limit is zero', () => {
+		expect(spent('code:a', 0, 0)).toBe(true);
 	});
 });

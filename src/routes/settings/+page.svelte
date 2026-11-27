@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { resolve } from '$app/paths';
 	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
 	import ShareButton from '#lib/components/ShareButton.svelte';
 	import type { PageProps } from './$types';
@@ -105,6 +106,12 @@
 			{saveStatus}
 		</p>
 	</form>
+
+	<section class="card stack" aria-labelledby="install-heading">
+		<h2 id="install-heading">Install Catchup</h2>
+		<p class="muted">Put Catchup on your Home Screen, so it opens like an app.</p>
+		<p><a class="btn" href={resolve('/settings/install')}>How to install</a></p>
+	</section>
 
 	<section class="card stack" aria-labelledby="device-heading">
 		<h2 id="device-heading">Add another device</h2>
