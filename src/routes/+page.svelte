@@ -17,7 +17,8 @@
 </script>
 
 <section class="stack">
-	<h1 class="page-title">Who's free</h1>
+	<!-- The name says whose session this is: there are no accounts and no sign-in screen to say it. -->
+	<h1 class="page-title">Hi, {data.user?.displayName}</h1>
 
 	{#if !data.hasFriends}
 		<!-- Shown above my own slots too: with no friends, nobody can see those yet. -->
