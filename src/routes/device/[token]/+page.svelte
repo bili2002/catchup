@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -29,6 +30,11 @@
 		<p class="card">
 			To get a new one, take the phone or browser where you're signed in, open Settings → Add
 			another device, and open the new link here.
+		</p>
+		<!-- An app on the Home Screen has no address bar to open a new link in. -->
+		<p>
+			Opened Catchup from your Home Screen? A link can't be opened there, so
+			<a href={resolve('/welcome')}>type a sign-in code</a> instead.
 		</p>
 	{/if}
 </section>

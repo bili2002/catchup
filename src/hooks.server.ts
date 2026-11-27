@@ -33,7 +33,18 @@ export const init: ServerInit = () => {
 	setInterval(runCleanup, CLEANUP_INTERVAL_MS).unref();
 };
 
-export const handle: Handle = ({ event, resolve }) => {
+/**
+ * A signed-in person's page is theirs alone (on an iPhone it even carries a sign-in code, in its
+ * manifest address): a cache between the server and the browser must not keep it, and the browser
+ * must ask before showing its own copy again. Pages that set their own `cache-control` keep it.
+ */
+function keepPageOutOfSharedCaches(response: Response): void {
+	if (response.headers.has('cache-control')) return;
+	if (!response.headers.get('content-type')?.startsWith('text/html')) return;
+	response.headers.set('cache-control', 'private, no-cache');
+}
+
+export const handle: Handle = async ({ event, resolve }) => {
 	const now = Date.now();
 	const token = event.cookies.get(SESSION_COOKIE);
 	const found = token ? getUserBySessionToken(getDb(), token) : null;
@@ -59,7 +70,9 @@ export const handle: Handle = ({ event, resolve }) => {
 	if (!found && event.route.id !== null && !isPublicRoute(event.route.id)) {
 		redirect(303, '/welcome');
 	}
-	return resolve(event);
+	const response = await resolve(event);
+	if (found) keepPageOutOfSharedCaches(response);
+	return response;
 };
 
 /**

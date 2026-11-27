@@ -2,8 +2,9 @@
 	import '../app.css';
 	import { onMount } from 'svelte';
 	import { invalidateAll } from '$app/navigation';
+	import { asset, resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import favicon from '#lib/assets/favicon.svg';
+	import { watchInstallPrompt } from '#lib/install-prompt.svelte.ts';
 	import { TZ_COOKIE } from '#lib/time.ts';
 	import type { LayoutProps } from './$types';
 
@@ -12,25 +13,36 @@
 	const path = $derived(page.url.pathname);
 	const tabs = [
 		{
-			href: '/',
+			route: '/',
 			label: 'Feed',
 			icon: 'M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z'
 		},
 		{
-			href: '/friends',
+			route: '/friends',
 			label: 'Friends',
 			icon: 'M9 11a3.25 3.25 0 1 0 0-6.5A3.25 3.25 0 0 0 9 11Zm-6 8c0-3 2.7-5 6-5s6 2 6 5M16 4.8a3.25 3.25 0 0 1 0 6.1M17.5 14.3c2.1.6 3.5 2.3 3.5 4.7'
 		},
 		{
-			href: '/settings',
+			route: '/settings',
 			label: 'Settings',
 			icon: 'M4 7h9m4 0h3M4 17h3m4 0h9M15 4.75v4.5M9 14.75v4.5'
 		}
-	];
+	] as const;
 
-	function isCurrent(href: string): boolean {
-		return href === '/' ? path === '/' : path === href || path.startsWith(href + '/');
+	function isCurrent(route: string): boolean {
+		return route === '/' ? path === '/' : path === route || path.startsWith(route + '/');
 	}
+
+	// A signed-in page on an iPhone or iPad carries a sign-in code in its manifest address, so
+	// that the copy added to the Home Screen can start as the same person. The code goes nowhere
+	// else on the page.
+	const manifestHref = $derived(
+		resolve('/manifest.webmanifest') +
+			(data.manifestCode ? `?c=${encodeURIComponent(data.manifestCode)}` : '')
+	);
+
+	// From the first moment: the browser offers its install prompt once per page load.
+	onMount(watchInstallPrompt);
 
 	// Tell the server which zone to render times in. Rewritten on every visit because Safari
 	// keeps script-written cookies for only a week.
@@ -45,17 +57,13 @@
 
 <svelte:head>
 	<title>Catchup</title>
-	<link rel="icon" href={favicon} />
+	<link rel="icon" type="image/png" href={asset('icons/icon-192.png')} />
+	<link rel="manifest" href={manifestHref} />
 </svelte:head>
 
-<!--
-	The tab and "I'm free" targets are plain paths: `resolve()` accepts only routes that exist, these
-	screens arrive in later issues, and the app is always served from the root.
--->
-<!-- eslint-disable svelte/no-navigation-without-resolve -->
 <div class="app">
 	<header class="app-header">
-		<a class="app-name" href="/">Catchup</a>
+		<a class="app-name" href={resolve('/')}>Catchup</a>
 	</header>
 
 	<main class="app-main" class:with-nav={data.user !== null}>
@@ -65,7 +73,7 @@
 	{#if data.user}
 		<div class="app-footer">
 			{#if path !== '/new'}
-				<a class="btn btn-primary free-button" href="/new">
+				<a class="btn btn-primary free-button" href={resolve('/new')}>
 					<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
 						<path d="M12 5v14M5 12h14" />
 					</svg>
@@ -73,8 +81,8 @@
 				</a>
 			{/if}
 			<nav class="app-nav" aria-label="Main">
-				{#each tabs as tab (tab.href)}
-					<a href={tab.href} aria-current={isCurrent(tab.href) ? 'page' : undefined}>
+				{#each tabs as tab (tab.route)}
+					<a href={resolve(tab.route)} aria-current={isCurrent(tab.route) ? 'page' : undefined}>
 						<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
 							<path d={tab.icon} />
 						</svg>

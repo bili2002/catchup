@@ -33,12 +33,7 @@
 		<div class="card stack">
 			<p class="nobody">Nobody's free right now</p>
 			<p class="muted">Tell your friends when you are.</p>
-			<!--
-				A plain path, as in the layout: `resolve()` accepts only routes that exist, and the
-				post screen arrives in its own issue.
-			-->
-			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-			<p><a class="btn btn-primary" href="/new">I'm free</a></p>
+			<p><a class="btn btn-primary" href={resolve('/new')}>I'm free</a></p>
 		</div>
 	{/if}
 

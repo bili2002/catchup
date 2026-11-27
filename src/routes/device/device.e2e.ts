@@ -68,6 +68,10 @@ test('a used link explains how to get a new one, or goes to the feed where signe
 	await expect(otherPage.getByText('open Settings → Add another device')).toBeVisible();
 	await expect(otherPage.getByText(/invite/i)).toHaveCount(0);
 	await expect(otherPage.getByRole('button')).toHaveCount(0);
+	// A Home Screen app cannot open a link: it is pointed to where a code can be typed.
+	await otherPage.getByRole('link', { name: 'type a sign-in code' }).click();
+	await expect(otherPage).toHaveURL('/welcome');
+	await expect(otherPage.getByRole('textbox', { name: 'Sign-in code' })).toBeVisible();
 	await other.close();
 });
 
@@ -89,24 +93,24 @@ test('a link for someone else replaces the session on this browser', async ({ pa
 	expect(bobSession?.revokedAt).toEqual(expect.any(Number));
 });
 
-test('signing in as the person already signed in keeps their session', async ({
+test('a live link for the person already signed in goes straight to the feed, unused', async ({
 	page,
 	context
 }) => {
 	const ana = seedUser({ displayName: 'Ana' });
 	await signIn(context, ana);
 
+	// An installed app that shares the browser's cookies opens its start address like this on
+	// every launch: there is nobody to sign in and nothing to ask.
 	await page.goto(`/device/${linkFor(ana)}`);
-	// Nobody is signed out by this, so there is nothing to warn about.
-	await expect(page.getByText('This browser is signed in as')).toHaveCount(0);
-	await page.getByRole('button', { name: 'Sign in as Ana' }).click();
 
 	await expect(page).toHaveURL('/');
 	await expect(page.getByRole('heading', { name: 'Hi, Ana' })).toBeVisible();
 	const all = seedDb().select().from(sessions).where(eq(sessions.userId, ana.id)).all();
 	expect(all).toHaveLength(1);
 	expect(all[0].revokedAt).toBeNull();
-	expect(usedAt(ana)).toEqual(expect.any(Number));
+	// A GET uses nothing up: the link still works on the device it was meant for.
+	expect(usedAt(ana)).toBeNull();
 });
 
 test('a typed sign-in code is not accepted as a link', async ({ page, request, baseURL }) => {

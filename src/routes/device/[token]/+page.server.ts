@@ -26,9 +26,11 @@ export const load: PageServerLoad = ({ params, locals }) => {
 	const person = isShortCode(params.token)
 		? null
 		: peekDeviceLinkUser(getDb(), params.token, Date.now());
-	// Used or expired, but this browser is signed in already (an installed app reopening its
-	// start address, a link tapped twice): nothing to explain.
-	if (!person && locals.user) redirect(303, '/');
+	// This browser is signed in already, and the link is used or expired (an installed app
+	// reopening its start address, a link tapped twice) or is for the very person signed in (an
+	// installed app that shares the browser's cookies, on its first launch): nothing to ask and
+	// nothing to explain. The link is not used up by this.
+	if (locals.user && (!person || person.id === locals.user.id)) redirect(303, '/');
 	return {
 		name: person?.displayName ?? null,
 		// Set only when signing in would sign somebody ELSE out of this browser.
