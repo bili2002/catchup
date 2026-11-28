@@ -8,6 +8,7 @@ import {
 	withHashSlot
 } from '#lib/server/accounts/hash-gate.ts';
 import { verifySignIn } from '#lib/server/accounts/verify-sign-in.ts';
+import { UNKNOWN_ADDRESS } from '#lib/server/client-address.ts';
 import { insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb, type Db } from '#lib/server/db/open.ts';
 import { friendships, passwords, users } from '#lib/server/db/schema.ts';
@@ -18,11 +19,11 @@ import {
 	findUserByInviteToken,
 	INVITE_TAKEN_ADDRESS_LIMIT,
 	INVITE_TAKEN_ADDRESS_WINDOW_MS,
-	INVITE_TAKEN_LINK_LIMIT,
-	INVITE_TAKEN_LINK_WINDOW_MS,
 	joinByInvite,
 	lookUpInvite,
-	rotateInviteToken
+	rotateInviteToken,
+	SIGN_UP_ADDRESS_LIMIT,
+	signUp
 } from '#lib/server/friends/invites.ts';
 import { resetRateLimits } from '#lib/server/rate-limit.ts';
 
@@ -171,7 +172,7 @@ describe('joinByInvite', () => {
 		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
 		const mira = insertUser(db, { displayName: 'Mira' }, NOW);
 
-		const joined = await joinByInvite(db, ana, { ...bob, tz: 'Europe/Sofia' }, ADDRESS, NOW);
+		const joined = await joinByInvite(db, ana.id, { ...bob, tz: 'Europe/Sofia' }, ADDRESS, NOW);
 
 		expect(joined).toMatchObject({
 			ok: true,
@@ -215,6 +216,10 @@ describe('joinByInvite', () => {
 
 		expect(first).toMatchObject({ ok: true, value: { username: 'bob.b', isAdmin: true } });
 		expect(second).toMatchObject({ ok: false, error: { code: 'invite_invalid' } });
+		// The link is dead before anything typed is looked at.
+		expect(await code(joinByInvite(db, null, { ...bob, displayName: ' ' }, ADDRESS, NOW + 2))).toBe(
+			'invite_invalid'
+		);
 		// The second was refused before anything was hashed for it.
 		expect(scryptCalls.count).toBe(1);
 		expect(db.select().from(users).all()).toHaveLength(1);
@@ -228,7 +233,7 @@ describe('joinByInvite', () => {
 
 		const friend = await joinByInvite(
 			db,
-			first.value,
+			first.value.id,
 			{ displayName: 'Mira', credentials: { username: 'mira', password: PASSWORD } },
 			ADDRESS,
 			NOW + 1
@@ -265,7 +270,7 @@ describe('joinByInvite', () => {
 		const ana = insertUser(db, { displayName: 'Ana', username: 'ana.m' }, NOW);
 		const attempt = (displayName: string, username: string, password: string) =>
 			code(
-				joinByInvite(db, ana, { displayName, credentials: { username, password } }, ADDRESS, NOW)
+				joinByInvite(db, ana.id, { displayName, credentials: { username, password } }, ADDRESS, NOW)
 			);
 
 		expect(await attempt('  ', 'bob.b', PASSWORD)).toBe('name_empty');
@@ -298,7 +303,7 @@ describe('joinByInvite', () => {
 				await code(
 					joinByInvite(
 						db,
-						ana,
+						ana.id,
 						{ displayName: 'Bob', credentials: { username, password } },
 						ADDRESS,
 						NOW
@@ -322,7 +327,7 @@ describe('joinByInvite', () => {
 		const db = createTestDb();
 		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
 
-		const pending = joinByInvite(db, ana, bob, ADDRESS, NOW);
+		const pending = joinByInvite(db, ana.id, bob, ADDRESS, NOW);
 		// Lands while `pending` is hashing: the look before the hash saw nobody with it.
 		db.update(users).set({ username: 'bob.b' }).where(eq(users.id, ana.id)).run();
 
@@ -347,10 +352,10 @@ describe('joinByInvite', () => {
 		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
 
 		const results = await Promise.all([
-			joinByInvite(db, ana, bob, ADDRESS, NOW),
+			joinByInvite(db, ana.id, bob, ADDRESS, NOW),
 			joinByInvite(
 				db,
-				ana,
+				ana.id,
 				{ displayName: 'Bobby', credentials: { username: 'BOB.B', password: PASSWORD } },
 				ADDRESS,
 				NOW
@@ -369,9 +374,9 @@ describe('joinByInvite', () => {
 	it('leaves no person behind when the friendship cannot be made', async () => {
 		const db = createTestDb();
 
-		await expect(
-			joinByInvite(db, { id: 'no-such-inviter', inviteToken: 'no-such-token' }, bob, ADDRESS, NOW)
-		).rejects.toThrow(/FOREIGN KEY/);
+		await expect(joinByInvite(db, 'no-such-inviter', bob, ADDRESS, NOW)).rejects.toThrow(
+			/FOREIGN KEY/
+		);
 
 		expect(db.select().from(users).all()).toEqual([]);
 		expect(db.select().from(passwords).all()).toEqual([]);
@@ -386,7 +391,7 @@ describe('joinByInvite', () => {
 			withHashSlot(() => held)
 		);
 
-		expect(await joinByInvite(db, ana, bob, ADDRESS, NOW)).toEqual({
+		expect(await joinByInvite(db, ana.id, bob, ADDRESS, NOW)).toEqual({
 			ok: false,
 			error: { code: 'refused', message: 'Catchup is busy right now. Try again in a moment.' }
 		});
@@ -394,7 +399,7 @@ describe('joinByInvite', () => {
 		await Promise.all(occupying);
 
 		expect(db.select().from(users).all()).toHaveLength(1);
-		expect(await code(joinByInvite(db, ana, bob, ADDRESS, NOW))).toBe('ok');
+		expect(await code(joinByInvite(db, ana.id, bob, ADDRESS, NOW))).toBe('ok');
 	});
 });
 
@@ -424,25 +429,25 @@ describe('joinByInvite: the limits on "taken" answers', () => {
 	it(`answers "taken" ${INVITE_TAKEN_ADDRESS_LIMIT} times an hour to one visitor, then busy, before the lookup or a hash, taken or not`, async () => {
 		const { db, ana } = withPeople();
 		for (let i = 0; i < INVITE_TAKEN_ADDRESS_LIMIT; i++) {
-			expect(await code(joinByInvite(db, ana, typed('bob.b'), ADDRESS, NOW + i))).toBe(
+			expect(await code(joinByInvite(db, ana.id, typed('bob.b'), ADDRESS, NOW + i))).toBe(
 				'username_taken'
 			);
 		}
 		lookups.count = 0;
 
-		expect(await joinByInvite(db, ana, typed('bob.b'), ADDRESS, NOW + 10)).toEqual(limited);
-		expect(await joinByInvite(db, ana, free(), ADDRESS, NOW + 10)).toEqual(limited);
+		expect(await joinByInvite(db, ana.id, typed('bob.b'), ADDRESS, NOW + 10)).toEqual(limited);
+		expect(await joinByInvite(db, ana.id, free(), ADDRESS, NOW + 10)).toEqual(limited);
 		expect(lookups.count).toBe(0);
 		expect(scryptCalls.count).toBe(0);
 		expect(people(db)).toBe(2);
 
 		// Another visitor is not held up, and the hour passes.
-		expect(await code(joinByInvite(db, ana, typed('bob.b'), '198.51.100.9', NOW + 10))).toBe(
+		expect(await code(joinByInvite(db, ana.id, typed('bob.b'), '198.51.100.9', NOW + 10))).toBe(
 			'username_taken'
 		);
 		expect(
 			await code(
-				joinByInvite(db, ana, typed('bob.b'), ADDRESS, NOW + INVITE_TAKEN_ADDRESS_WINDOW_MS)
+				joinByInvite(db, ana.id, typed('bob.b'), ADDRESS, NOW + INVITE_TAKEN_ADDRESS_WINDOW_MS)
 			)
 		).toBe('username_taken');
 	});
@@ -450,10 +455,10 @@ describe('joinByInvite: the limits on "taken" answers', () => {
 	it('never counts somebody joining with a free username', async () => {
 		const { db, ana } = withPeople();
 		for (let i = 0; i < INVITE_TAKEN_ADDRESS_LIMIT + 2; i++) {
-			expect(await code(joinByInvite(db, ana, free(), ADDRESS, NOW))).toBe('ok');
+			expect(await code(joinByInvite(db, ana.id, free(), ADDRESS, NOW))).toBe('ok');
 		}
 		for (let i = 0; i < INVITE_TAKEN_ADDRESS_LIMIT; i++) {
-			expect(await code(joinByInvite(db, ana, typed('bob.b'), ADDRESS, NOW))).toBe(
+			expect(await code(joinByInvite(db, ana.id, typed('bob.b'), ADDRESS, NOW))).toBe(
 				'username_taken'
 			);
 		}
@@ -463,21 +468,23 @@ describe('joinByInvite: the limits on "taken" answers', () => {
 		const { db, ana } = withPeople();
 		for (let i = 0; i < 10; i++) {
 			// Taken, but the password reason comes first, without a lookup.
-			expect(await code(joinByInvite(db, ana, typed('bob.b', 'short'), ADDRESS, NOW))).toBe(
+			expect(await code(joinByInvite(db, ana.id, typed('bob.b', 'short'), ADDRESS, NOW))).toBe(
 				'password_too_short'
 			);
-			expect(await code(joinByInvite(db, ana, typed('x'), ADDRESS, NOW))).toBe('username_length');
-			expect(await code(joinByInvite(db, ana, typed('catchup'), ADDRESS, NOW))).toBe(
+			expect(await code(joinByInvite(db, ana.id, typed('x'), ADDRESS, NOW))).toBe(
+				'username_length'
+			);
+			expect(await code(joinByInvite(db, ana.id, typed('catchup'), ADDRESS, NOW))).toBe(
 				'username_taken'
 			);
 			expect(
-				await code(joinByInvite(db, ana, { ...typed('bob.b'), displayName: ' ' }, ADDRESS, NOW))
+				await code(joinByInvite(db, ana.id, { ...typed('bob.b'), displayName: ' ' }, ADDRESS, NOW))
 			).toBe('name_empty');
 		}
 		expect(lookups.count).toBe(0);
 
 		for (let i = 0; i < INVITE_TAKEN_ADDRESS_LIMIT; i++) {
-			expect(await code(joinByInvite(db, ana, typed('bob.b'), ADDRESS, NOW))).toBe(
+			expect(await code(joinByInvite(db, ana.id, typed('bob.b'), ADDRESS, NOW))).toBe(
 				'username_taken'
 			);
 		}
@@ -486,55 +493,21 @@ describe('joinByInvite: the limits on "taken" answers', () => {
 	it('counts the addresses of one IPv6 /64 as one visitor', async () => {
 		const { db, ana } = withPeople();
 		for (let i = 1; i <= INVITE_TAKEN_ADDRESS_LIMIT; i++) {
-			await joinByInvite(db, ana, typed('bob.b'), `2001:db8:aa:bb::${i}`, NOW);
+			await joinByInvite(db, ana.id, typed('bob.b'), `2001:db8:aa:bb::${i}`, NOW);
 		}
 
-		expect(await joinByInvite(db, ana, typed('bob.b'), '2001:db8:aa:bb:ffff::9', NOW)).toEqual(
+		expect(await joinByInvite(db, ana.id, typed('bob.b'), '2001:db8:aa:bb:ffff::9', NOW)).toEqual(
 			limited
 		);
-		expect(await code(joinByInvite(db, ana, typed('bob.b'), '2001:db8:aa:bc::1', NOW))).toBe(
+		expect(await code(joinByInvite(db, ana.id, typed('bob.b'), '2001:db8:aa:bc::1', NOW))).toBe(
 			'username_taken'
 		);
-	});
-
-	it(`answers "taken" ${INVITE_TAKEN_LINK_LIMIT} times a day through one link, from everyone together; a new link starts afresh`, async () => {
-		const { db, ana } = withPeople();
-		const teo = insertUser(db, { displayName: 'Teo' }, NOW);
-		for (let i = 0; i < INVITE_TAKEN_LINK_LIMIT; i++) {
-			expect(await code(joinByInvite(db, ana, typed('bob.b'), `192.0.2.${i + 1}`, NOW))).toBe(
-				'username_taken'
-			);
-		}
-		lookups.count = 0;
-
-		expect(await joinByInvite(db, ana, free(), '198.51.100.77', NOW + 60_000)).toEqual(limited);
-		expect(lookups.count).toBe(0);
-		expect(scryptCalls.count).toBe(0);
-		expect(people(db)).toBe(3);
-
-		// Another person's link, from that same visitor, is not held up.
-		expect(await code(joinByInvite(db, teo, typed('bob.b'), '198.51.100.77', NOW + 60_000))).toBe(
-			'username_taken'
-		);
-		// The day passes.
-		const nextDay = NOW + INVITE_TAKEN_LINK_WINDOW_MS;
-		expect(await code(joinByInvite(db, ana, typed('bob.b'), '198.51.100.78', nextDay))).toBe(
-			'username_taken'
-		);
-
-		// Used up again, Ana makes a new link, which works at once.
-		for (let i = 1; i < INVITE_TAKEN_LINK_LIMIT; i++) {
-			await joinByInvite(db, ana, typed('bob.b'), `192.0.2.${i + 100}`, nextDay);
-		}
-		expect(await joinByInvite(db, ana, free(), '198.51.100.79', nextDay)).toEqual(limited);
-		const renewed = { ...ana, inviteToken: rotateInviteToken(db, ana.id) };
-		expect(await code(joinByInvite(db, renewed, free(), '198.51.100.79', nextDay))).toBe('ok');
 	});
 
 	it('checks the visitor on the setup link too', async () => {
 		const { db, ana } = withPeople();
 		for (let i = 0; i < INVITE_TAKEN_ADDRESS_LIMIT; i++) {
-			await joinByInvite(db, ana, typed('bob.b'), ADDRESS, NOW);
+			await joinByInvite(db, ana.id, typed('bob.b'), ADDRESS, NOW);
 		}
 		const empty = createTestDb();
 
@@ -547,12 +520,54 @@ describe('joinByInvite: the limits on "taken" answers', () => {
 		});
 	});
 
+	it('has no limit for visitors whose address could not be read, and says so once, naming nothing', async () => {
+		const { db, ana } = withPeople();
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			for (let i = 0; i < INVITE_TAKEN_ADDRESS_LIMIT + 2; i++) {
+				expect(await code(joinByInvite(db, ana.id, typed('bob.b'), UNKNOWN_ADDRESS, NOW))).toBe(
+					'username_taken'
+				);
+			}
+			expect(await code(joinByInvite(db, ana.id, free(), UNKNOWN_ADDRESS, NOW))).toBe('ok');
+
+			expect(logged).toHaveBeenCalledTimes(1);
+			const said = JSON.stringify(logged.mock.calls);
+			expect(said).not.toContain('bob.b');
+			expect(said).not.toContain(ana.inviteToken);
+		} finally {
+			logged.mockRestore();
+		}
+	});
+
+	it('keeps its count apart from the sign-up page’s, both ways', async () => {
+		const { db, ana } = withPeople();
+		for (let i = 0; i < INVITE_TAKEN_ADDRESS_LIMIT; i++) {
+			await joinByInvite(db, ana.id, typed('bob.b'), ADDRESS, NOW);
+		}
+		expect(await joinByInvite(db, ana.id, typed('bob.b'), ADDRESS, NOW)).toEqual(limited);
+		for (let i = 0; i < SIGN_UP_ADDRESS_LIMIT; i++) {
+			expect((await signUp(db, free(), ADDRESS, NOW)).ok).toBe(true);
+		}
+
+		const other = '198.51.100.9';
+		for (let i = 0; i < SIGN_UP_ADDRESS_LIMIT; i++) {
+			expect((await signUp(db, free(), other, NOW)).ok).toBe(true);
+		}
+		expect((await signUp(db, free(), other, NOW)).ok).toBe(false);
+		for (let i = 0; i < INVITE_TAKEN_ADDRESS_LIMIT; i++) {
+			expect(await code(joinByInvite(db, ana.id, typed('bob.b'), other, NOW))).toBe(
+				'username_taken'
+			);
+		}
+	});
+
 	it('counts posts that arrive together one by one: no more than the limit reach the lookup', async () => {
 		const { db, ana } = withPeople();
 		const posts = INVITE_TAKEN_ADDRESS_LIMIT + 3;
 
 		const results = await Promise.all(
-			Array.from({ length: posts }, () => joinByInvite(db, ana, typed('bob.b'), ADDRESS, NOW))
+			Array.from({ length: posts }, () => joinByInvite(db, ana.id, typed('bob.b'), ADDRESS, NOW))
 		);
 
 		expect(results.map((result) => (result.ok ? 'ok' : result.error.code))).toEqual([

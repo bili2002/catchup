@@ -140,7 +140,7 @@ describe('signUp', () => {
 		for (const input of cases) {
 			resetRateLimits();
 			const viaSignUp = await signUp(db, input, ADDRESS, NOW);
-			const viaInvite = await joinByInvite(db, ana, input, ADDRESS, NOW);
+			const viaInvite = await joinByInvite(db, ana.id, input, ADDRESS, NOW);
 			expect(viaSignUp.ok, JSON.stringify(input)).toBe(false);
 			expect(viaSignUp, JSON.stringify(input)).toEqual(viaInvite);
 		}
@@ -252,7 +252,7 @@ describe('signUp', () => {
 
 		const [first, second] = await Promise.all([
 			signUp(db, input, ADDRESS, NOW),
-			joinByInvite(db, ana, input, ADDRESS, NOW)
+			joinByInvite(db, ana.id, input, ADDRESS, NOW)
 		]);
 
 		const outcomes = [first, second].map((result) => (result.ok ? 'ok' : result.error.code));

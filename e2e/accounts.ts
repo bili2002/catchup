@@ -19,8 +19,8 @@
 // `--repeat-each` on that file. A person a test needs is seeded, or made with `signUp` itself from
 // the test process (its own memory), as `share.e2e.ts` does.
 //
-// THE "TAKEN" BUDGET. An invite link answers "That one is taken" 5 times an hour per address and
-// 10 times a day per link (`joinByInvite`); joins with a free username count nothing. A run is
+// THE "TAKEN" BUDGET. Invite links answer "That one is taken" 5 times an hour per address
+// (`joinByInvite`); joins with a free username count nothing. A run is
 // told "taken" once today (`src/routes/join/join.e2e.ts`). Never browser-test the limit (the unit
 // tests are `friends/invites.spec.ts` and `routes/join/join.spec.ts`).
 

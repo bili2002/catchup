@@ -11,7 +11,7 @@ import { busy } from '#lib/server/accounts/hash-gate.ts';
 import { hashPassword } from '#lib/server/accounts/hash.ts';
 import { checkPassword } from '#lib/server/accounts/password-rules.ts';
 import { checkUsername, usernameTaken } from '#lib/server/accounts/usernames.ts';
-import { addressBlock } from '#lib/server/client-address.ts';
+import { addressBlock, UNKNOWN_ADDRESS } from '#lib/server/client-address.ts';
 import type { Db } from '#lib/server/db/open.ts';
 import { users, type User } from '#lib/server/db/schema.ts';
 import { addFriendship } from '#lib/server/friends/index.ts';
@@ -141,28 +141,31 @@ function countTry(limits: Limit[], now: number): void {
  */
 export const INVITE_TAKEN_ADDRESS_LIMIT = 5;
 export const INVITE_TAKEN_ADDRESS_WINDOW_MS = 60 * 60 * 1000;
-/** "Taken" answers one invite link may give, to everyone together, in `INVITE_TAKEN_LINK_WINDOW_MS`. */
-export const INVITE_TAKEN_LINK_LIMIT = 10;
-export const INVITE_TAKEN_LINK_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+let unknownAddressLogged = false;
 
 /**
- * The limits on "taken" answers for a join through `inviter`'s link (null: the setup link, which
- * has no link of a person to count against) from `clientAddress`. Keyed on the link's token, so a
- * new link starts with a fresh count.
+ * The limit on "taken" answers for a join from `clientAddress`. None when the address could not
+ * be read (`UNKNOWN_ADDRESS`): every visitor would share one count, and five "taken" answers to
+ * anyone would stop every invite join for an hour. Said once per process, naming no request.
  */
-function takenLimits(inviter: Pick<User, 'inviteToken'> | null, clientAddress: string): Limit[] {
-	const visitor = {
-		key: `invite-taken:${addressBlock(clientAddress)}`,
-		limit: INVITE_TAKEN_ADDRESS_LIMIT,
-		windowMs: INVITE_TAKEN_ADDRESS_WINDOW_MS
-	};
-	if (!inviter) return [visitor];
-	const link = {
-		key: `invite-taken-link:${inviter.inviteToken}`,
-		limit: INVITE_TAKEN_LINK_LIMIT,
-		windowMs: INVITE_TAKEN_LINK_WINDOW_MS
-	};
-	return [visitor, link];
+function takenLimits(clientAddress: string): Limit[] {
+	if (clientAddress === UNKNOWN_ADDRESS) {
+		if (!unknownAddressLogged) {
+			unknownAddressLogged = true;
+			console.error(
+				'The visitor\'s address is unknown: invite joins answer "taken" without a limit until this is fixed'
+			);
+		}
+		return [];
+	}
+	return [
+		{
+			key: `invite-taken:${addressBlock(clientAddress)}`,
+			limit: INVITE_TAKEN_ADDRESS_LIMIT,
+			windowMs: INVITE_TAKEN_ADDRESS_WINDOW_MS
+		}
+	];
 }
 
 /** Sign-ups one visitor (`addressBlock` of their address) may try in `SIGN_UP_ADDRESS_WINDOW_MS`. */
@@ -252,20 +255,20 @@ async function createAccount(
 }
 
 /**
- * Creates the person who opened `inviter`'s invite link, with the username and password they
- * chose, and makes the two friends. With `null` (the setup link) this is the first account, which
- * is the owner, refused as `invite_invalid` if somebody exists by now. One transaction: a failure
- * leaves no person without the friendship or without their way to sign in.
+ * Creates the person who opened an invite link, with the username and password they chose. With
+ * an `inviterId` the two become friends; with `null` (the setup link) this is the first account,
+ * which is the owner, refused as `invite_invalid` if somebody exists by now. One transaction: a
+ * failure leaves no person without the friendship or without their way to sign in.
  *
  * In this order, so that "taken" cannot be asked about without end by anyone holding a link:
  * 1. the setup link once somebody exists: `invite_invalid`;
  * 2. the name, username and password rules (the typed text alone, not counted);
- * 3. the limits on "taken" answers: `INVITE_TAKEN_ADDRESS_LIMIT` per visitor (`addressBlock` of
- *    `clientAddress`) and, for a person's link, `INVITE_TAKEN_LINK_LIMIT` per link. Once either is
- *    used up the answer is `busy()`, the same as when the server is hashing too much, before the
- *    username is looked up or anything is hashed;
- * 4. whether the username is taken, counted against both limits only when it is (somebody joining
- *    with a free one never counts);
+ * 3. the limit on "taken" answers, `INVITE_TAKEN_ADDRESS_LIMIT` per visitor (`addressBlock` of
+ *    `clientAddress`; none when it is `UNKNOWN_ADDRESS`). Once it is used up the answer is
+ *    `busy()`, the same as when the server is hashing too much, before the username is looked up
+ *    or anything is hashed;
+ * 4. whether the username is taken, counted only when it is (somebody joining with a free one
+ *    never counts);
  * 5. the hash, then the transaction.
  *
  * Steps 3 and 4 run with nothing awaited between them, so posts arriving together are counted one
@@ -274,24 +277,23 @@ async function createAccount(
  */
 export async function joinByInvite(
 	db: Db,
-	inviter: Pick<User, 'id' | 'inviteToken'> | null,
+	inviterId: string | null,
 	input: JoinInput & { credentials: Credentials },
 	clientAddress: string,
 	now: number
 ): Promise<Result<User, JoinErrorCode | CredentialsErrorCode | 'refused'>> {
-	if (inviter === null && hasAnyUser(db)) return inviteInvalid();
+	if (inviterId === null && hasAnyUser(db)) return inviteInvalid();
 	const checked = checkTyped(input);
 	if (!checked.ok) return checked;
 
-	const limits = takenLimits(inviter, clientAddress);
+	const limits = takenLimits(clientAddress);
 	if (anySpent(limits, now)) return busy();
 	if (usernameIsTaken(db, checked.value.username)) {
 		countTry(limits, now);
 		return usernameTaken();
 	}
 
-	const joining: Joining =
-		inviter === null ? { kind: 'setup' } : { kind: 'invite', inviterId: inviter.id };
+	const joining: Joining = inviterId === null ? { kind: 'setup' } : { kind: 'invite', inviterId };
 	return createAccount(db, joining, input, checked.value, now);
 }
 
