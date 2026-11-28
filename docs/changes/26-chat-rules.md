@@ -30,6 +30,12 @@ What the screen issue (#28) must know:
   `dir="auto"` (or `unicode-bidi: isolate`) so one message cannot reorder the line after it.
 - **Call `postMessage` at top level or inside an `immediate` transaction**, never inside a
   deferred one that has already read (the same rule as the group rules, for the same reason).
+- **Pass the text as a string:** `String(form.get('body') ?? '')`. A body that is missing or not
+  a string throws for someone on the call (someone off it gets `not_on_call` first).
+- **Take `Date.now()` after the last `await`**, right before calling a rule, as the slot page's
+  actions do today. Who reads what is decided by comparing times: a join whose time was taken
+  before an `await` can be stamped earlier than a message that was written first, and that
+  message would then be shown to the person who joined.
 - **`not_on_call` is not an error to show:** answer it with the bare redirect every other action
   gives. Every other refusal (`empty`, `too_long`, `too_fast`, `chat_full`) is given only to
   people on the call and has a `message` to show beside the kept text.
@@ -127,12 +133,13 @@ about who can read what.
 **[2026-11-27] Limits, and text kept as written**
 What: A message is trimmed and otherwise stored as written: 1 to 500 characters counted in code
 points (as the slot note is), at least one of them something a person would see (text that is
-only spaces, control or format characters, or characters drawn as nothing is refused as empty).
+only spaces, control or format characters, characters drawn as nothing, or marks with no letter
+to sit on is refused as empty).
 Text over 2000 UTF-16 units is refused before anything is done with it. One person can send 20
 messages a minute over all their catch-ups (the in-memory limiter: a fixed window from their
 first message in it, forgotten on a restart), and one chat holds 200 (counted in the database
 inside the write transaction). Whether the person is on the call is decided first; only a
-message that is stored counts toward the 20.
+message that was written counts toward the 20, not a refused one and not one whose write failed.
 Why: It is a note pad for a call, not a messenger. Nothing is escaped or cleaned on the way in
 because the screen renders text as text; cleaning in two places is how text gets mangled.
 
