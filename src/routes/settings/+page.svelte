@@ -11,6 +11,7 @@
 	import SubmitButton from '#lib/components/SubmitButton.svelte';
 	import UsernameField from '#lib/components/UsernameField.svelte';
 	import { enhanceInPlace, undeliveredMessage } from '#lib/enhance-in-place.ts';
+	import { fieldsAnswer, ServerField } from '#lib/server-field.svelte.ts';
 	import type { PageProps, SubmitFunction } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -20,34 +21,57 @@
 	// following `form` and `data`, they would be written again whenever anything drawn beside them
 	// changed: by the page's scripts starting, by the words on "Make a sign-in link" changing, by
 	// the answer to another of the page's forms taking a refused number out of `form`. Each time
-	// over a name or a number typed and not yet saved. Only the answer to this form writes them.
-	let name = $state(untrack(() => form?.typed?.displayName ?? data.profile.displayName));
-	let phone = $state(untrack(() => form?.typed?.phone ?? data.profile.phone));
+	// over a name or a number typed and not yet saved. Two things write them (see `ServerField`):
+	// the answer to this form, from the row it carries, and a change of the stored value in the
+	// page's data (a refresh, a rename on another device), only into a field left untouched since
+	// it last took a stored value.
+	const name = new ServerField(
+		untrack(() => data.profile.displayName),
+		untrack(() => form?.typed?.displayName)
+	);
+	const phone = new ServerField(
+		untrack(() => data.profile.phone),
+		untrack(() => form?.typed?.phone)
+	);
+	$effect.pre(() => {
+		const { displayName, phone: storedPhone } = data.profile;
+		untrack(() => {
+			name.follow(displayName);
+			phone.follow(storedPhone);
+		});
+	});
 
+	let savingProfile = $state(false);
+	let profileUndelivered = $state('');
 	// `reset: false` keeps what was typed in the fields; `refreshAll` reloads the page's data even
-	// when a field was refused, because the other fields were still saved. Then a refused field
-	// shows what was sent and the others what is stored now (a number as it was saved, not as it
-	// was typed). A field changed while the answer was on its way is left as it is.
-	const saveProfile: SubmitFunction = ({ formData }) => {
-		const sent = { displayName: formData.get('displayName'), phone: formData.get('phone') };
-		return async ({ result, update }) => {
-			await update({ reset: false, refreshAll: true });
-			if (result.type !== 'success' && result.type !== 'failure') return;
-			const refused =
-				result.type === 'failure' && result.data && 'typed' in result.data ? result.data.typed : {};
-			if (name === sent.displayName) name = refused.displayName ?? data.profile.displayName;
-			if (phone === sent.phone) phone = refused.phone ?? data.profile.phone;
-		};
-	};
+	// when a field was refused, because the other field was still saved (the name in the layout).
+	// The fields take the saved row from the answer itself, never from `data`: a refresh batched
+	// with another one (a colour tapped meanwhile) can return before the data has arrived.
+	const saveProfile = enhanceInPlace({
+		onfailure: (message) => (profileUndelivered = message),
+		onsending: (now) => (savingProfile = now),
+		unchanged: 'nothing was saved',
+		update: { reset: false, refreshAll: true },
+		ondone: (result, sent) => {
+			const { stored, refused } = fieldsAnswer(result, ['displayName', 'phone']);
+			if (stored.displayName !== undefined) {
+				name.answered(sent.get('displayName'), stored.displayName, refused.displayName);
+			}
+			if (stored.phone !== undefined) {
+				phone.answered(sent.get('phone'), stored.phone, refused.phone);
+			}
+		}
+	});
 
 	const errors: Partial<Record<'displayName' | 'phone', string>> = $derived(form?.errors ?? {});
-	const saveRefused = $derived(!!form?.errors);
+	const saveRefused = $derived(!!profileUndelivered || !!form?.errors);
 	const saveStatus = $derived(
-		form?.saved
-			? 'Saved.'
-			: form?.errors
-				? 'Not everything was saved: check the marked field. The rest is saved.'
-				: ''
+		profileUndelivered ||
+			(form?.saved
+				? 'Saved.'
+				: form?.errors
+					? 'Not everything was saved: check the marked field. The rest is saved.'
+					: '')
 	);
 
 	// Choosing a username and password (for somebody who has none): a refusal is about one field,
@@ -209,7 +233,7 @@
 				required
 				autocomplete="name"
 				autocapitalize="words"
-				bind:value={name}
+				bind:value={name.value}
 				aria-invalid={errors.displayName ? 'true' : undefined}
 				aria-describedby={errors.displayName ? 'displayName-error' : undefined}
 			/>
@@ -226,7 +250,7 @@
 				type="tel"
 				autocomplete="tel"
 				placeholder="+15550100"
-				bind:value={phone}
+				bind:value={phone.value}
 				aria-invalid={errors.phone ? 'true' : undefined}
 				aria-describedby={errors.phone ? 'phone-error phone-hint' : 'phone-hint'}
 			/>
@@ -236,7 +260,7 @@
 			<p class="muted hint" id="phone-hint">Your friends can quickly call you on WhatsApp.</p>
 		</div>
 
-		<button class="btn btn-primary btn-block" type="submit">Save</button>
+		<SubmitButton sending={savingProfile} primary block>Save</SubmitButton>
 		<!-- Always in the page, so that screen readers announce its text when it changes. -->
 		<p class="status" class:idle={!saveStatus} class:error-text={saveRefused} role="status">
 			{saveStatus}

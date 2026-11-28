@@ -32,6 +32,10 @@ export const actions: Actions = {
 	 * without a country code) never stops the other being saved. Refused fields come back as
 	 * typed, each with its reason. A field that was not posted at all is left as it is, and so is
 	 * anything else a post carries.
+	 *
+	 * Either answer carries the row as it is now stored, `profile: { displayName, phone }` (a
+	 * number as it was saved, `''` for none): the page takes the saved values from there, never
+	 * from its data, which a refresh racing another may not have reloaded yet.
 	 */
 	profile: async ({ locals, request }) => {
 		if (!locals.user) redirect(303, '/welcome');
@@ -52,8 +56,9 @@ export const actions: Actions = {
 				errors[field] = saved.error.message;
 			}
 		}
-		if (Object.keys(errors).length > 0) return fail(400, { typed, errors });
-		return { saved: true };
+		const profile = { displayName: locals.user.displayName, phone: locals.user.phone ?? '' };
+		if (Object.keys(errors).length > 0) return fail(400, { typed, errors, profile });
+		return { saved: true, profile };
 	},
 
 	/**

@@ -235,4 +235,33 @@ describe('enhanceInPlace', () => {
 
 		expect(sending).toEqual([true, false]);
 	});
+
+	it('applies the result as asked, and hands `ondone` what the post carried', async () => {
+		vi.stubGlobal('navigator', { onLine: true });
+		const done: [string, FormDataEntryValue | null][] = [];
+		const submit = enhanceInPlace({
+			onfailure: () => {},
+			update: { reset: false, refreshAll: true },
+			ondone: (result, sent) => done.push([result.type, sent.get('displayName')])
+		});
+		const formData = new FormData();
+		formData.set('displayName', 'Ana M');
+		const answered = await submit({ formData } as unknown as Parameters<typeof submit>[0]);
+		if (!answered) throw new Error('enhanceInPlace must answer the post itself');
+		const update = vi.fn(() => Promise.resolve());
+
+		await answered({
+			result: { type: 'failure', status: 400 },
+			update
+		} as unknown as Parameters<typeof answered>[0]);
+
+		expect(update).toHaveBeenCalledWith({ reset: false, refreshAll: true });
+		expect(done).toEqual([['failure', 'Ana M']]);
+	});
+
+	it('applies the result as `enhance` does by itself when not asked otherwise', async () => {
+		const { update } = await post({ type: 'success', status: 200 });
+
+		expect(update).toHaveBeenCalledWith(undefined);
+	});
 });

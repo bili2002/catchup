@@ -19,8 +19,17 @@ export type InPlaceOptions = {
 	 * yours yet". Default "nothing was changed".
 	 */
 	unchanged?: string;
-	/** Called with the result once it has been applied to the page (not after a failed post). */
-	ondone?: (result: ActionResult) => void;
+	/**
+	 * Called with the result once it has been applied to the page (not after a failed post), and
+	 * with what the post carried.
+	 */
+	ondone?: (result: ActionResult, sent: FormData) => void;
+	/**
+	 * How the result is applied, as `enhance`'s `update` takes it: `reset: false` keeps what was
+	 * typed after a success, `refreshAll: true` reloads the page's data after a refusal too.
+	 * Default `enhance`'s own (the form reset and the data reloaded after a success only).
+	 */
+	update?: { reset?: boolean; refreshAll?: boolean };
 };
 
 /**
@@ -79,7 +88,7 @@ export function enhanceInPlace(options: InPlaceOptions): SubmitFunction {
 	// leaves focus where it is, where `disabled` throws it off the button) can be sent a second
 	// time: that post is dropped here.
 	let underWay = false;
-	return ({ cancel }) => {
+	return ({ cancel, formData }) => {
 		if (underWay) {
 			cancel();
 			return;
@@ -102,8 +111,8 @@ export function enhanceInPlace(options: InPlaceOptions): SubmitFunction {
 					options.onfailure(undeliveredMessage(result.error, navigator.onLine, options.unchanged));
 					return;
 				}
-				await update();
-				options.ondone?.(result);
+				await update(options.update);
+				options.ondone?.(result, formData);
 			} finally {
 				underWay = false;
 				options.onsending?.(false);
