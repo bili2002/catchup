@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { listMessages } from '#lib/server/chat/index.ts';
 import { insertSlot } from '#lib/server/db/fixtures.ts';
 import type { Slot, User } from '#lib/server/db/schema.ts';
@@ -113,8 +113,13 @@ test('two people on a call write to each other, and each sees the other’s line
 	const slot = seedCall(ana, bob);
 	await signIn(context, ana);
 	await openWithClockStopped(page, `/slots/${slot.id}`);
-	const bobs = await openAs(browser, bob, `/slots/${slot.id}`);
-	await hydrated(bobs);
+	// Bob's clock is stopped too: his page brings Ana's answer when the test says so.
+	const bobsContext = await browser.newContext({ timezoneId: 'UTC' });
+	await signIn(bobsContext, bob);
+	const bobs = await bobsContext.newPage();
+	await openWithClockStopped(bobs, `/slots/${slot.id}`);
+	const steps = (on: Page) => on.evaluate(() => history.length);
+	const bobsSteps = await steps(bobs);
 	// An empty chat is a field and a button, and says nothing of being empty.
 	await expect(lines(page)).toHaveCount(0);
 	await expect(field(page)).toHaveAttribute('placeholder', 'Message');
@@ -133,6 +138,11 @@ test('two people on a call write to each other, and each sees the other’s line
 	await expect(field(bobs)).toHaveValue('');
 	await expect(field(bobs)).toBeFocused();
 	await expect(bobs).toHaveURL(`/slots/${slot.id}`);
+	// Drawn as his own (on the other side), with no name over it.
+	await expect(lines(bobs).first()).toHaveClass(/\bmine\b/);
+	await expect(lines(bobs).first().locator('.who')).toHaveCount(0);
+	// A message is no step in the browser's history: Back leaves the page, not the last line.
+	expect(await steps(bobs)).toBe(bobsSteps);
 	expect(written(slot, ana)).toEqual(['Calling in 5']);
 
 	// Ana's page asks every 5 seconds while it has a chat, not more often.
@@ -144,6 +154,8 @@ test('two people on a call write to each other, and each sees the other’s line
 
 	// Under his name, with the time it was written (in her zone).
 	await expect(lines(page)).toHaveText([/^Bob\s+Calling in 5\s+\d\d:\d\d$/]);
+	await expect(lines(page).first()).not.toHaveClass(/\bmine\b/);
+	await expect(lines(page).first().locator('.who')).toHaveText('Bob');
 	const sentAt = listMessages(seedDb(), slot.id, ana.id, Date.now())!.items[0].at;
 	await expect(log(page).locator('time')).toHaveText(formatTime(sentAt, 'UTC'));
 	await expect(log(page).locator('time')).toHaveAttribute(
@@ -160,11 +172,10 @@ test('two people on a call write to each other, and each sees the other’s line
 	await expect(field(page)).toHaveValue('');
 	await expect(field(page)).toBeFocused();
 	expect(loads).toBe(0);
-	// Bob's page, whose clock runs, brings it by itself.
-	await expect(lines(bobs)).toHaveText([/^You\s+Calling in 5/, /^Ana\s+ok, on the balcony/], {
-		timeout: 15_000
-	});
-	await bobs.context().close();
+	// Bob's page brings it by itself, at its next turn.
+	await bobs.clock.fastForward(5_000);
+	await expect(lines(bobs)).toHaveText([/^You\s+Calling in 5/, /^Ana\s+ok, on the balcony/]);
+	await bobsContext.close();
 });
 
 test('a friend who joins reads only what was written after, and the others see where she came in', async ({
@@ -337,9 +348,12 @@ test.describe('the field while a message is on its way', () => {
 		seedMessage(slot, ana, { body: 'Are you there?', at: claimedAt(slot) + 1000 });
 		await signIn(context, bob);
 		await openWithClockStopped(page, `/slots/${slot.id}`);
-		// The post is held until the test lets it through.
+		// Each post is held until the test lets it through.
 		let letThrough = () => {};
-		const held = new Promise<void>((resolve) => (letThrough = resolve));
+		let held = Promise.resolve();
+		const hold = () => {
+			held = new Promise<void>((resolve) => (letThrough = resolve));
+		};
 		let posts = 0;
 		await page.route(
 			(url) => url.search.startsWith('?/say'),
@@ -350,22 +364,27 @@ test.describe('the field while a message is on its way', () => {
 			}
 		);
 
+		// Sent with the Enter key, then Send tapped while it is on its way.
+		hold();
 		await field(page).fill('Calling in 5');
-		await send(page).click();
+		await field(page).press('Enter');
 		await expect.poll(() => posts).toBe(1);
 
-		// Under way: nothing the person can see or use has changed, and nothing is switched off.
+		// Under way: the text, the list and the focus are as they were; Send looks switched off
+		// and says so, but is not: a disabled button would drop the focus.
 		await expect(field(page)).toHaveValue('Calling in 5');
 		await expect(field(page)).toBeFocused();
 		await expect(field(page)).toBeEditable();
+		await expect(send(page)).toHaveAttribute('aria-disabled', 'true');
 		await expect(send(page)).toBeEnabled();
 		await expect(lines(page)).toHaveText([/^Ana\s+Are you there\?/]);
-		// A second tap does not send it twice, and the person types on.
+		// The tap sends nothing more, and leaves the focus in the field: a phone keeps its keyboard.
 		await send(page).click();
-		await field(page).press('End');
-		await field(page).pressSequentially(' or maybe 10');
-		await expect(field(page)).toHaveValue('Calling in 5 or maybe 10');
 		await expect(field(page)).toBeFocused();
+		// The person types on.
+		await page.keyboard.press('End');
+		await page.keyboard.type(' or maybe 10');
+		await expect(field(page)).toHaveValue('Calling in 5 or maybe 10');
 
 		letThrough();
 
@@ -373,8 +392,22 @@ test.describe('the field while a message is on its way', () => {
 		await expect(lines(page)).toHaveText([/^Ana\s+Are you there\?/, /^You\s+Calling in 5\s/]);
 		await expect(field(page)).toHaveValue('or maybe 10');
 		await expect(field(page)).toBeFocused();
+		await expect(send(page)).not.toHaveAttribute('aria-disabled');
 		expect(posts).toBe(1);
 		expect(written(slot, ana)).toEqual(['Are you there?', 'Calling in 5']);
+
+		// Two taps on Send: one post, and the focus back in the field after each and at the end.
+		hold();
+		await send(page).click();
+		await expect.poll(() => posts).toBe(2);
+		await expect(field(page)).toBeFocused();
+		await send(page).click();
+		await expect(field(page)).toBeFocused();
+		letThrough();
+		await expect(lines(page)).toHaveCount(3);
+		await expect(field(page)).toBeFocused();
+		expect(posts).toBe(2);
+		expect(written(slot, ana)).toEqual(['Are you there?', 'Calling in 5', 'or maybe 10']);
 	});
 
 	test('with no signal the page stays, says so under the field, and the same text is sent on the next tap', async ({
@@ -470,11 +503,16 @@ test('the list starts at the newest line and follows new ones only while the per
 	await page.clock.fastForward(5_000);
 	await expect(line('the first new line')).toBeInViewport();
 
-	// Scrolled up to read: a new line arrives below and the list stays where it was put.
-	await log(page).evaluate((list) => (list.scrollTop = 0));
+	// Scrolled up to read: a new line arrives below and the list stays where it was put. The
+	// page hears of the scroll when the browser sends the event: wait for that, not for a time.
+	await log(page).evaluate(
+		(list) =>
+			new Promise<void>((done) => {
+				list.addEventListener('scroll', () => done(), { once: true });
+				list.scrollTop = 0;
+			})
+	);
 	await expect(line('line 1 of thirty')).toBeInViewport();
-	// Time for the browser to tell the page that it scrolled.
-	await page.waitForTimeout(250);
 	seedMessage(slot, bob, { body: 'the second new line', at: claimed + 2000 });
 	await page.clock.fastForward(5_000);
 	await expect(line('the second new line')).toHaveCount(1);
@@ -485,6 +523,13 @@ test('the list starts at the newest line and follows new ones only while the per
 	await field(page).fill('my own line');
 	await field(page).press('Enter');
 	await expect(line('my own line')).toBeInViewport();
+
+	// The list can be reached and scrolled with the keyboard: it is the stop before the field.
+	await page.keyboard.press('Shift+Tab');
+	await expect(log(page)).toBeFocused();
+	await page.keyboard.press('Home');
+	await expect.poll(scrolledTo).toBe(0);
+	await expect(line('line 1 of thirty')).toBeInViewport();
 });
 
 test('an owner’s open slot becomes a chat page through the refresh, and asks every 5 seconds only while it is one', async ({
@@ -520,7 +565,9 @@ test('an owner’s open slot becomes a chat page through the refresh, and asks e
 	await expect(lines(page)).toHaveText([/^Bob\s+Calling in 5/]);
 	expect(health()).toBe(1);
 
-	// Bob gives it back: the chat is gone with the call, and so is the 5-second timer.
+	// Bob gives it back while Ana is typing to him: the chat is gone with the call, and so is
+	// the 5-second timer.
+	await field(page).fill('meant for Bob only');
 	expect(releaseSlot(seedDb(), slot.id, bob.id, Date.now()).ok).toBe(true);
 	await page.clock.fastForward(5_000);
 	await expect(field(page)).toHaveCount(0);
@@ -530,7 +577,153 @@ test('an owner’s open slot becomes a chat page through the refresh, and asks e
 	expect(asked).toEqual([]);
 	await page.clock.fastForward(1);
 	await expect.poll(health).toBe(1);
+
+	// Another friend claims it: a new chat, and what she typed to Bob went with the old one.
+	const niko = seedUser({ displayName: 'Niko', phone: '+15550103' });
+	befriend(ana, niko);
+	expect(claimSlot(seedDb(), slot.id, niko.id, Date.now()).ok).toBe(true);
+	await page.clock.fastForward(15_000);
+	await expect(title(page)).toHaveText(`Niko will call you ${betweenAndDay(slot)}`);
+	await expect(field(page)).toHaveValue('');
 	expect(loads).toBe(0);
+});
+
+test('a line typed on one call is not carried to another', async ({ page, context }) => {
+	const { ana, bob } = anaAndBob();
+	const first = seedCall(ana, bob);
+	const second = seedCall(ana, bob, { startsAt: tomorrowAt(20) });
+	await signIn(context, ana);
+	await openWithClockStopped(page, `/slots/${first.id}`);
+	let loads = 0;
+	page.on('load', () => loads++);
+	await field(page).fill('for the first call');
+
+	// To the other call within the page, as a link there would go (no page has one yet).
+	await page.evaluate((id) => {
+		const link = document.createElement('a');
+		link.href = `/slots/${id}`;
+		link.textContent = 'The other call';
+		document.querySelector('main')!.append(link);
+	}, second.id);
+	await page.getByRole('link', { name: 'The other call' }).click();
+
+	await expect(page).toHaveURL(`/slots/${second.id}`);
+	await expect(field(page)).toHaveValue('');
+	expect(loads).toBe(0);
+});
+
+test('the 51st message is one line more on screen, and no other line is written again', async ({
+	page,
+	context
+}) => {
+	const { ana, bob } = anaAndBob();
+	const slot = seedCall(ana, bob);
+	const claimed = claimedAt(slot);
+	for (let line = 1; line <= 50; line++) {
+		seedMessage(slot, bob, { body: `line ${line} of the chat`, at: claimed + line });
+	}
+	await signIn(context, ana);
+	await openWithClockStopped(page, `/slots/${slot.id}`);
+	await expect(lines(page)).toHaveCount(50);
+	// Every change to the list from here on, sorted: lines added, lines taken away, anything else.
+	await log(page).evaluate((list) => {
+		const seen = { added: 0, removed: 0, other: 0 };
+		Object.assign(window, { seen });
+		const ol = list.querySelector('ol')!;
+		const counts = (node: Node) =>
+			node.nodeType === Node.ELEMENT_NODE || !!node.textContent?.trim();
+		new MutationObserver((records) => {
+			for (const record of records) {
+				if (record.type !== 'childList' || record.target !== ol) {
+					seen.other++;
+					continue;
+				}
+				for (const node of record.addedNodes) {
+					if (node.nodeName === 'LI') seen.added++;
+					else if (counts(node)) seen.other++;
+				}
+				for (const node of record.removedNodes) {
+					if (node.nodeName === 'LI') seen.removed++;
+					else if (counts(node)) seen.other++;
+				}
+			}
+		}).observe(ol, { childList: true, subtree: true, characterData: true });
+	});
+
+	seedMessage(slot, bob, { body: 'line 51 of the chat', at: claimed + 51 });
+	await page.clock.fastForward(5_000);
+	await expect(lines(page).last()).toContainText('line 51 of the chat');
+
+	// The newest 50 are listed: the oldest goes at the top, the new one comes at the end, and
+	// the 49 between are left exactly as they were (a screen reader reads out only the new one).
+	await expect(lines(page).first()).toContainText('line 2 of the chat');
+	expect(await page.evaluate(() => (window as unknown as { seen: object }).seen)).toEqual({
+		added: 1,
+		removed: 1,
+		other: 0
+	});
+});
+
+test('a name ending in a direction override turns neither the time nor the words after it', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana', phone: '+15550100' });
+	const bob = seedUser({ displayName: 'Bob\u202e', phone: '+15550101' });
+	befriend(ana, bob);
+	const mira = mutualFriend(ana, bob, 'Mira\u202e');
+	const slot = seedCall(ana, bob, { openedAt: Date.now() - MINUTE_MS });
+	const claimed = claimedAt(slot);
+	seedMessage(slot, bob, { body: 'see you soon', at: claimed + 1000 });
+	expect(joinSlot(seedDb(), slot.id, mira.id, claimed + 2000).ok).toBe(true);
+	await signIn(context, ana);
+	await page.goto(`/slots/${slot.id}`);
+	await expect(lines(page)).toHaveCount(2);
+
+	// Left to right: the name, the message, then the time, its digits in their order.
+	const drawn = await lines(page)
+		.first()
+		.evaluate((line) => {
+			const box = (element: Element) => element.getBoundingClientRect();
+			const time = line.querySelector('time')!;
+			const text = time.firstChild as Text;
+			const at = (index: number) => {
+				const range = document.createRange();
+				range.setStart(text, index);
+				range.setEnd(text, index + 1);
+				return range.getBoundingClientRect().left;
+			};
+			const first = text.data.search(/\d/);
+			return {
+				name: box(line.querySelector('.who')!),
+				body: box(line.querySelector('[dir="auto"]')!),
+				time: box(time),
+				digitsInOrder: at(first) < at(first + 1) && at(first + 1) < at(first + 3)
+			};
+		});
+	expect(drawn.digitsInOrder).toBe(true);
+	expect(drawn.name.right).toBeLessThanOrEqual(drawn.body.left);
+	expect(drawn.body.right).toBeLessThanOrEqual(drawn.time.left);
+
+	// The joined line reads "Mira joined", the word after the name the right way round.
+	const joined = await lines(page)
+		.nth(1)
+		.evaluate((line) => {
+			const name = line.querySelector('bdi')!;
+			const text = name.nextSibling as Text;
+			const at = (index: number) => {
+				const range = document.createRange();
+				range.setStart(text, index);
+				range.setEnd(text, index + 1);
+				return range.getBoundingClientRect().left;
+			};
+			const j = text.data.indexOf('j');
+			return {
+				inOrder: at(j) < at(j + 5),
+				after: name.getBoundingClientRect().right <= at(j)
+			};
+		});
+	expect(joined).toEqual({ inOrder: true, after: true });
 });
 
 test.describe('on a phone', () => {
@@ -548,7 +741,9 @@ test.describe('on a phone', () => {
 		const markup = '<b>bold</b> <script>alert(1)</script> https://example.com/a?b=c&d';
 		seedMessage(slot, bob, { body: 'x'.repeat(500), at: claimed + 1 });
 		seedMessage(slot, ana, { body: 'y'.repeat(500), at: claimed + 2 });
-		seedMessage(slot, bob, { body: `first line\nsecond line\n${markup}`, at: claimed + 3 });
+		// Made by hand: the field cannot type a line break.
+		seedMessage(slot, bob, { body: `one${'\n'.repeat(40)}two`, at: claimed + 3 });
+		seedMessage(slot, bob, { body: `first line\nsecond line\n${markup}`, at: claimed + 4 });
 		await signIn(context, ana);
 		await page.goto(`/slots/${slot.id}`);
 		await hydrated(page);
@@ -557,41 +752,138 @@ test.describe('on a phone', () => {
 		// The way to reach Bob is still on screen above the chat, and the field is too.
 		await expect(page.getByRole('link', { name: `WhatsApp ${'B'.repeat(40)}` })).toBeInViewport();
 		await expect(field(page)).toBeInViewport();
-		// Text and nothing else: no element was made of it, no link, and its line breaks are kept.
+		// Text and nothing else: no element was made of it, and no link.
 		await expect(lines(page).last()).toContainText(markup);
 		await expect(log(page).locator('a, b, script')).toHaveCount(0);
 		const body = lines(page).last().locator('[dir="auto"]');
-		expect(await body.evaluate((element) => getComputedStyle(element).whiteSpace)).toContain('pre');
 		expect(await body.evaluate((element) => element.textContent)).toBe(
 			`first line\nsecond line\n${markup}`
 		);
+		// Its line breaks are drawn as spaces: forty of them leave a bubble of one line.
+		const tall = await lines(page).nth(2).boundingBox();
+		await expect(lines(page).nth(2)).toHaveText(/^\S+\s+one two\s+\d\d:\d\d$/);
+		expect(tall!.height).toBeLessThan(48);
 	});
 
-	test('tapping into the field brings it and Send clear of the bar and the floating button', async ({
+	test('a tap into a field half under the bar brings it and Send clear of the bar', async ({
 		browser
 	}) => {
 		const { ana, bob } = anaAndBob();
 		const mira = mutualFriend(ana, bob, 'Mira');
-		// The owner's page of a call with a joiner is the tallest card there is.
+		// The owner's page of a call with a joiner is the tallest card there is: at this height the
+		// chat is wholly below the bar when the page opens.
 		const slot = seedCall(ana, bob, { note: 'walking the dog', joiners: [mira.id] });
 		for (let line = 1; line <= 6; line++) {
 			seedMessage(slot, bob, { body: `line ${line}`, at: claimedAt(slot) + line * 1000 });
 		}
 		const page = await openAs(browser, ana, `/slots/${slot.id}`);
 		await hydrated(page);
-		/** What a tap in the middle of Send would land on. */
-		const underTap = () =>
-			send(page).evaluate((button) => {
-				const { left, top, width, height } = button.getBoundingClientRect();
-				const hit = document.elementFromPoint(left + width / 2, top + height / 2);
-				return hit === button ? 'Send' : (hit?.textContent?.trim() ?? 'nothing');
-			});
+		expect(await underPoint(page, send(page))).not.toBe('Send');
 
-		await field(page).click();
+		// Scrolled until only the top of the field shows above the bar, which a tap there hits.
+		// Taps at a point scroll nothing themselves (a locator's `click()` would).
+		await tapFieldUnderTheBar(page, 15);
 
 		await expect(field(page)).toBeFocused();
-		await expect.poll(underTap).toBe('Send');
+		await expect.poll(() => underPoint(page, send(page))).toBe('Send');
+		await expect.poll(() => underPoint(page, field(page))).toBe('Message');
 		await expect(lines(page).last()).toBeInViewport();
+		// A tap on Send's middle lands on it: here it sends an empty line, which is refused.
+		const box = (await send(page).boundingBox())!;
+		await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+		await expect(refusal(page)).toHaveText('Type a message');
+		await page.context().close();
+	});
+
+	test('the reason a message was not sent is never under the bar', async ({ browser }) => {
+		test.slow();
+		const { ana, bob } = anaAndBob();
+		// The claimer's page of a call with a note and three lines.
+		const slot = seedCall(ana, bob, { note: 'walking the dog' });
+		for (let line = 1; line <= 3; line++) {
+			seedMessage(slot, ana, { body: `line ${line}`, at: claimedAt(slot) + line * 1000 });
+		}
+		const page = await openAs(browser, bob, `/slots/${slot.id}`);
+		await hydrated(page);
+		// The post never reaches the server, which gives the longest reason there is.
+		let failing = false;
+		await page.route(
+			(url) => url.search.startsWith('?/say'),
+			(route) => (failing ? route.abort() : route.continue())
+		);
+		const longest = "Catchup didn't answer, so it wasn't sent. Tap again in a moment.";
+
+		// From 640 to 800 high, and 430 for a phone with its keyboard open.
+		for (const height of [640, 680, 720, 760, 800, 430]) {
+			await page.setViewportSize({ width: 375, height });
+			for (const [typed, reason] of [
+				['Calling in 5', longest],
+				['   ', 'Type a message']
+			]) {
+				failing = reason === longest;
+				await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+				// The worst place for it: the field just above the bar, all of its line below.
+				await tapFieldUnderTheBar(page, 15);
+				await expect(field(page)).toBeFocused();
+				await page.keyboard.press('ControlOrMeta+A');
+				await page.keyboard.type(typed);
+				await page.keyboard.press('Enter');
+
+				await expect(refusal(page)).toHaveText(reason);
+				const where = `${reason} at ${height}`;
+				await expect.poll(() => hiddenLetters(page), { message: where }).toEqual([]);
+				expect(await underPoint(page, field(page)), where).toBe('Message');
+				expect(await underPoint(page, send(page)), where).toBe('Send');
+			}
+		}
+		expect(written(slot, ana)).toEqual(['line 1', 'line 2', 'line 3']);
 		await page.context().close();
 	});
 });
+
+/**
+ * What a tap on the middle of `target` would land on: "Send", "Message" (the field), or the text
+ * of whatever lies over it ("nothing" off screen).
+ */
+async function underPoint(page: Page, target: Locator): Promise<string> {
+	return target.evaluate((element) => {
+		const { left, top, width, height } = element.getBoundingClientRect();
+		const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+		if (hit === element) return element instanceof HTMLInputElement ? 'Message' : 'Send';
+		return hit?.textContent?.trim() || 'nothing';
+	});
+}
+
+/**
+ * Scrolls the page until the field's top `showing` pixels are above the bottom bar (as far as the
+ * page goes), then taps there at a point, as a finger would: nothing is scrolled by the tap.
+ */
+async function tapFieldUnderTheBar(page: Page, showing: number): Promise<void> {
+	const top = await field(page).evaluate((input, showing) => {
+		const bar = document.querySelector('nav[aria-label="Main"]')!.parentElement!;
+		const gap = input.getBoundingClientRect().top - bar.getBoundingClientRect().top + showing;
+		window.scrollBy({ top: gap, behavior: 'instant' });
+		return input.getBoundingClientRect().top;
+	}, showing);
+	const box = (await field(page).boundingBox())!;
+	await page.mouse.click(box.x + 24, Math.max(top, 0) + Math.min(7, showing / 2));
+}
+
+/** The letters of the line under the field that something else is drawn over, or that are off screen. */
+async function hiddenLetters(page: Page): Promise<string[]> {
+	return refusal(page).evaluate((line) => {
+		const text = line.firstChild;
+		if (!(text instanceof Text)) return ['no text'];
+		const hidden: string[] = [];
+		for (let index = 0; index < text.length; index++) {
+			if (!text.data[index].trim()) continue;
+			const range = document.createRange();
+			range.setStart(text, index);
+			range.setEnd(text, index + 1);
+			const { left, top, width, height } = range.getBoundingClientRect();
+			const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+			if (hit !== line) hidden.push(`${index}:${text.data[index]}`);
+		}
+		return hidden;
+	});
+}
