@@ -1,0 +1,14 @@
+/** A field of a form that asks for a name, a username or a password. */
+export type CredentialField = 'name' | 'username' | 'password';
+
+/**
+ * Which field a refusal from the account rules is about, by its code (`name_too_long`,
+ * `username_taken`, `password_too_short`, …): the reason is shown under that field and focus
+ * goes to it. `null` for a refusal that is about no one field (a dead link, a busy server).
+ */
+export function fieldAtFault(code: string): CredentialField | null {
+	for (const field of ['name', 'username', 'password'] as const) {
+		if (code.startsWith(`${field}_`)) return field;
+	}
+	return null;
+}
