@@ -4,7 +4,7 @@
 // number and no reach note ever goes in one: a notification shows on a locked screen.
 
 import type { PushPayload } from '#lib/push/payload.ts';
-import type { SlotCore } from '#lib/server/slots/index.ts';
+import type { SlotCore, SlotDetail } from '#lib/server/slots/index.ts';
 import { dayLabel, formatTimeRange } from '#lib/time.ts';
 
 /**
@@ -74,5 +74,108 @@ export function cancelledMessage(slot: SlotCore, tz: RecipientZone, now: number)
 		slot,
 		`${slot.ownerName} had to cancel ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
 		'That call is off.'
+	);
+}
+
+/** A catch-up as someone on its call sees it: its owner, its claimer, or a friend who joined. */
+export type OnCall = Extract<SlotDetail, { view: 'mine-claimed' | 'claimed-by-me' | 'joined' }>;
+
+/**
+ * Who starts the call, as the reader's own page says it (`headingFor` on the slot's page; a test
+ * holds the two together). Between two people the claimer calls the owner; once anyone has
+ * joined, the owner calls everyone. It changes when someone joins or leaves, which is why every
+ * notification about that says it again.
+ */
+export function whoCalls(slot: OnCall): string {
+	switch (slot.view) {
+		case 'mine-claimed':
+			return slot.others.length > 0 ? 'You start the call' : `${slot.claimerName} will call you`;
+		case 'claimed-by-me':
+			return slot.others.length > 0
+				? `${slot.ownerName} will call you`
+				: `You're calling ${slot.ownerName}`;
+		case 'joined':
+			return `${slot.ownerName} will call you`;
+	}
+}
+
+/**
+ * To the other of a call's two people: `openerName` (the owner or the claimer, as the reader's
+ * view names them) opened it to the friends they both have.
+ */
+export function openedMessage(
+	slot: SlotCore,
+	openerName: string,
+	tz: RecipientZone,
+	now: number
+): PushPayload {
+	return forSlot(
+		slot,
+		`${openerName} opened your catch-up ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
+		'Mutual friends can join.'
+	);
+}
+
+/**
+ * To a friend of both the owner and the claimer: they may join. It names those two and nobody
+ * who has joined since.
+ */
+export function joinableMessage(
+	slot: SlotCore & { claimerName: string },
+	tz: RecipientZone,
+	now: number
+): PushPayload {
+	return forSlot(
+		slot,
+		`${slot.ownerName} and ${slot.claimerName} are catching up ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
+		'Tap to join them.'
+	);
+}
+
+/** To someone on the call: `joinerName` (one of the `others` on their page) has joined it. */
+export function joinedMessage(
+	slot: OnCall,
+	joinerName: string,
+	tz: RecipientZone,
+	now: number
+): PushPayload {
+	return forSlot(
+		slot,
+		`${joinerName} is joining ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
+		`${whoCalls(slot)}.`
+	);
+}
+
+/**
+ * To someone still on the call: `leaverName`, who was on it with them, has gone (a joiner left,
+ * or the claimer gave their place to the first joiner), and the call goes on.
+ */
+export function cantMakeItMessage(
+	slot: OnCall,
+	leaverName: string,
+	tz: RecipientZone,
+	now: number
+): PushPayload {
+	return forSlot(
+		slot,
+		`${leaverName} can't make it`,
+		`${whoCalls(slot)} ${whenText(slot.startsAt, slot.endsAt, tz, now)}.`
+	);
+}
+
+/**
+ * To the joiner who has the claimer's place now and is alone on the call with the owner: the
+ * call is theirs to make, which it was not a moment ago.
+ */
+export function promotedMessage(
+	slot: SlotCore,
+	leaverName: string,
+	tz: RecipientZone,
+	now: number
+): PushPayload {
+	return forSlot(
+		slot,
+		`You're calling ${slot.ownerName} now`,
+		`${leaverName} can't make it ${whenText(slot.startsAt, slot.endsAt, tz, now)}.`
 	);
 }

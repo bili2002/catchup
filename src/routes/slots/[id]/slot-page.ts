@@ -114,12 +114,10 @@ export function sharedHeading(sharerName: string): string {
 
 /**
  * Whether this viewer's page gets the line "Want to hear about this straight away?": the slot's
- * owner (while it is open, open again, or claimed) and the friend who claimed it. They are the
- * two who will be told when something changes; everybody else on the page has nothing coming.
+ * owner (while it is open, open again, or claimed), the friend who claimed it and the friends
+ * who joined. They are the ones who will be told when something changes; everybody else on the
+ * page has nothing coming (a friend who may join is told once that they may, and no more).
  * Never where the server has no push keys: the line would lead to "not set up".
- *
- * #27 (group notifications): a joiner (`joined`) is on the call but is sent nothing yet, so the
- * line would promise what does not come. Add `joined` here when joiners are told of changes.
  */
 export function wantsNudge(view: SlotView | null, pushConfigured: boolean): boolean {
 	if (!pushConfigured) return false;
@@ -127,7 +125,8 @@ export function wantsNudge(view: SlotView | null, pushConfigured: boolean): bool
 		view === 'mine-open' ||
 		view === 'mine-released' ||
 		view === 'mine-claimed' ||
-		view === 'claimed-by-me'
+		view === 'claimed-by-me' ||
+		view === 'joined'
 	);
 }
 

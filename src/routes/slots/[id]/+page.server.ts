@@ -4,6 +4,9 @@ import { listFriends } from '#lib/server/friends/index.ts';
 import {
 	notifySlotCancelled,
 	notifySlotClaimed,
+	notifySlotJoined,
+	notifySlotLeft,
+	notifySlotOpened,
 	notifySlotReleased,
 	pushSetup
 } from '#lib/server/notify.ts';
@@ -35,8 +38,8 @@ import type { Actions, PageServerLoad } from './$types';
 // second tap, a slot that ended meanwhile, one that was never theirs to see. Some outcomes add a
 // flag to the address so the page can say what just happened; see `noticeFor`.
 //
-// The group actions (`open`, `close`, `join`, `leave`) send no notifications yet: each has a
-// spot marked `#27` where the group notifications issue adds its call.
+// An action that changed something calls its `notify*` hook and does not wait for it: the hook
+// returns at once and decides who is told after this request is answered. `close` has none.
 //
 // A link shared into a chat is this page's address with `?via=<the sharer's invite token>`. What
 // that adds is decided by `resolveShare`; without a `via` that is somebody's current token, the
@@ -57,9 +60,9 @@ import type { Actions, PageServerLoad } from './$types';
  * are not connected with: that person's name. It comes with no slot at all: the page offers to
  * connect and shows nothing else.
  *
- * `pushReady` is in the data (and `true`) only for the slot's owner and its claimer, on a server
- * that can send notifications: the page then offers them the way to turn notifications on (see
- * `wantsNudge`).
+ * `pushReady` is in the data (and `true`) only for the slot's owner and the people on its call
+ * (its claimer, and friends who joined), on a server that can send notifications: the page then
+ * offers them the way to turn notifications on (see `wantsNudge`).
  *
  * None of the three keys is sent otherwise, so what everybody else gets is exactly `slot`, `when`
  * and `notice`, as before there were shared links or notifications.
@@ -126,9 +129,7 @@ export const actions: Actions = {
 
 		const released = releaseSlot(getDb(), params.id, me.id, Date.now());
 		if (!released.ok) redirect(303, url.pathname);
-		notifySlotReleased(params.id, me.id);
-		// #27: when `released.value.promotedId` is not null, the call goes on with that person in
-		// this one's place, and `notifySlotReleased` above sends nothing (`released_by` stays empty).
+		notifySlotReleased(params.id, me.id, released.value.promotedId);
 		redirect(303, `${url.pathname}?${released.value.promotedId === null ? 'released' : 'left'}=1`);
 	},
 
@@ -162,7 +163,9 @@ export const actions: Actions = {
 			{ behavior: 'immediate' }
 		);
 		if (!cancelled) redirect(303, `${url.pathname}?claimed=1`);
-		if (cancelled.ok) notifySlotCancelled(params.id, cancelled.value.previousClaimerId);
+		if (cancelled.ok) {
+			notifySlotCancelled(params.id, cancelled.value.previousClaimerId, cancelled.value.joinerIds);
+		}
 		else if (cancelled.error.code !== 'already_cancelled') redirect(303, url.pathname);
 		redirect(303, `${url.pathname}?cancelled=1`);
 	},
@@ -197,8 +200,8 @@ export const actions: Actions = {
 			{ behavior: 'immediate' }
 		);
 		if (!opened) redirect(303, `${url.pathname}?changed=1`);
-		// #27: when `opened.ok && opened.value.firstTime`, tell the other of the two that `me.id`
-		// opened the call (the rules keep no record of who did).
+		// The rules keep no record of who opened it: the notification is told here.
+		if (opened.ok && opened.value.firstTime) notifySlotOpened(params.id, me.id);
 		redirect(303, url.pathname);
 	},
 
@@ -211,8 +214,7 @@ export const actions: Actions = {
 		if (!me) redirect(303, '/welcome');
 
 		const closed = closeToMutuals(getDb(), params.id, me.id, Date.now());
-		// #27: nothing to send on `closed.ok` as the issue stands: nobody had joined, and nothing
-		// is kept of the call having been open.
+		// Nobody is told: nobody had joined, and nothing is kept of the call having been open.
 		if (!closed.ok && closed.error.code === 'has_joiners') redirect(303, `${url.pathname}?kept=1`);
 		redirect(303, url.pathname);
 	},
@@ -227,8 +229,8 @@ export const actions: Actions = {
 		if (!me) redirect(303, '/welcome');
 
 		const joined = joinSlot(getDb(), params.id, me.id, Date.now());
-		// #27: when `joined.ok`, tell the people on the call that `me.id` joined (`peopleOnCall`
-		// names them). Not on `already_joined`: they were told the first time.
+		// Not on `already_joined`: the people on the call were told the first time.
+		if (joined.ok) notifySlotJoined(params.id, me.id);
 		if (!joined.ok && joined.error.code === 'full') redirect(303, `${url.pathname}?full=1`);
 		redirect(303, url.pathname);
 	},
@@ -243,7 +245,7 @@ export const actions: Actions = {
 
 		const left = leaveSlot(getDb(), params.id, me.id, Date.now());
 		if (!left.ok) redirect(303, url.pathname);
-		// #27: tell the people still on the call that `me.id` left (`peopleOnCall` names them).
+		notifySlotLeft(params.id, me.id);
 		redirect(303, `${url.pathname}?left=1`);
 	},
 
