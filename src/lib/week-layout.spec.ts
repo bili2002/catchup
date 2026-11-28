@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { dayOptions } from '#lib/presets.ts';
+import { dayOptions, startOptions } from '#lib/presets.ts';
 import { zonedTimeToUtc } from '#lib/time.ts';
 import {
 	axisHours,
 	blockStyle,
 	MIN_BLOCK_PX,
+	tapHours,
+	tappedStart,
 	weekLayout,
 	weekSlot,
 	type BlockStyle,
@@ -63,27 +65,142 @@ describe('axisHours', () => {
 		expect(axisHours([])).toEqual({ firstHour: 8, lastHour: 23 });
 	});
 
-	it('leaves an hour either side of what is drawn, in whole hours', () => {
+	it('is 08–23 still with slots inside those hours, however few and wherever', () => {
+		expect(axisHours([span([18, 0], [19, 0])])).toEqual({ firstHour: 8, lastHour: 23 });
 		expect(axisHours([span([9, 30], [11, 0]), span([18, 0], [21, 15])])).toEqual({
 			firstHour: 8,
 			lastHour: 23
 		});
+		// Also right at its edges: no hour of room is added.
+		expect(axisHours([span([8, 0], [9, 0])])).toEqual({ firstHour: 8, lastHour: 23 });
+		expect(axisHours([span([22, 0], [22, 15])])).toEqual({ firstHour: 8, lastHour: 23 });
+		expect(axisHours([span([22, 0], [23, 0])])).toEqual({ firstHour: 8, lastHour: 23 });
 	});
 
-	it('covers at least six hours, grown later first', () => {
-		expect(axisHours([span([18, 0], [19, 0])])).toEqual({ firstHour: 17, lastHour: 23 });
+	it('grows for a slot outside them, just as far as the slot needs, to the whole hour', () => {
+		expect(axisHours([span([6, 30], [7, 30])])).toEqual({ firstHour: 6, lastHour: 23 });
+		expect(axisHours([span([7, 0], [8, 0])])).toEqual({ firstHour: 7, lastHour: 23 });
+		expect(axisHours([span([22, 30], [23, 1])])).toEqual({ firstHour: 8, lastHour: 24 });
+		expect(axisHours([span([5, 59], [6, 30]), span([22, 30], [23, 30])])).toEqual({
+			firstHour: 5,
+			lastHour: 24
+		});
 	});
 
-	it('grows earlier when there is no later left', () => {
-		expect(axisHours([span([22, 0], [23, 0])])).toEqual({ firstHour: 18, lastHour: 24 });
-	});
-
-	it('never leaves the day', () => {
-		expect(axisHours([span([0, 15], [0, 45])])).toEqual({ firstHour: 0, lastHour: 6 });
+	it('is the whole day for a slot that crosses midnight, and never more', () => {
+		expect(axisHours([span([0, 15], [0, 45])])).toEqual({ firstHour: 0, lastHour: 23 });
 		expect(axisHours([span([23, 30], [24, 0]), span([0, 0], [0, 30])])).toEqual({
 			firstHour: 0,
 			lastHour: 24
 		});
+	});
+});
+
+describe('tapHours', () => {
+	const clock = (hours: number[]) =>
+		hours.map((minutes) => `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`);
+
+	it('is every hour on the axis for a later day, each from its full hour', () => {
+		expect(clock(tapHours(8, 23, 0))).toEqual([
+			'8:00',
+			'9:00',
+			'10:00',
+			'11:00',
+			'12:00',
+			'13:00',
+			'14:00',
+			'15:00',
+			'16:00',
+			'17:00',
+			'18:00',
+			'19:00',
+			'20:00',
+			'21:00',
+			'22:00'
+		]);
+	});
+
+	it('ends with 23:00 only when the axis reaches midnight, and begins where the axis does', () => {
+		expect(clock(tapHours(8, 23, 0)).at(-1)).toBe('22:00');
+		expect(clock(tapHours(8, 24, 0)).at(-1)).toBe('23:00');
+		expect(clock(tapHours(0, 24, 0))).toHaveLength(24);
+		expect(clock(tapHours(0, 24, 0))[0]).toBe('0:00');
+	});
+
+	it('has none for a day the post screen does not offer', () => {
+		expect(tapHours(8, 23, null)).toEqual([]);
+	});
+
+	it('leaves out the hours of today that have passed', () => {
+		// 17:00 exactly: the next start on offer is 17:00 itself.
+		expect(clock(tapHours(8, 23, 17 * 60)).slice(0, 2)).toEqual(['17:00', '18:00']);
+		expect(tapHours(8, 23, 17 * 60)).toHaveLength(6);
+	});
+
+	it('starts the hour under way at its first quarter still on offer', () => {
+		// 17:01 to 17:15, then 17:31 to 17:45.
+		expect(clock(tapHours(8, 23, 17 * 60 + 15)).slice(0, 2)).toEqual(['17:15', '18:00']);
+		expect(clock(tapHours(8, 23, 17 * 60 + 45)).slice(0, 2)).toEqual(['17:45', '18:00']);
+	});
+
+	it('drops the hour under way once its last quarter has passed', () => {
+		// 17:46: the next start is 18:00.
+		expect(clock(tapHours(8, 23, 18 * 60))[0]).toBe('18:00');
+	});
+
+	it('has none late in the evening, when the starts left are past the end of the axis', () => {
+		expect(tapHours(8, 23, 23 * 60)).toEqual([]);
+		expect(clock(tapHours(8, 24, 23 * 60 + 45))).toEqual(['23:45']);
+	});
+
+	it('agrees with the post screen: every hour holds a start it offers, today and later', () => {
+		// 17:40 on Thursday in Sofia.
+		const now = sofia(26, 17, 40);
+		const [today, tomorrow] = dayOptions(now, SOFIA);
+		const label = (minutes: number) =>
+			`${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+
+		for (const day of [today, tomorrow]) {
+			const offered = startOptions(day.firstStart);
+			const hours = tapHours(0, 24, day.firstStart);
+			expect(hours.every((from) => offered.includes(label(from)))).toBe(true);
+			// And no hour with a start on offer is missing.
+			expect(new Set(offered.map((start) => start.slice(0, 2))).size).toBe(hours.length);
+		}
+		expect(label(tapHours(0, 24, today.firstStart)[0])).toBe('17:45');
+	});
+});
+
+describe('tappedStart', () => {
+	const at18 = 18 * 60;
+
+	it('rounds down to the quarter-hour', () => {
+		expect(tappedStart(at18, 0)).toBe(at18);
+		expect(tappedStart(at18, 0.249)).toBe(at18);
+		expect(tappedStart(at18, 0.25)).toBe(at18 + 15);
+		expect(tappedStart(at18, 0.49)).toBe(at18 + 15);
+		expect(tappedStart(at18, 0.5)).toBe(at18 + 30);
+		expect(tappedStart(at18, 0.75)).toBe(at18 + 45);
+		expect(tappedStart(at18, 0.999)).toBe(at18 + 45);
+	});
+
+	it('takes a tap on or just past an edge as that edge', () => {
+		expect(tappedStart(at18, 1)).toBe(at18 + 45);
+		expect(tappedStart(at18, 1.2)).toBe(at18 + 45);
+		expect(tappedStart(at18, -0.1)).toBe(at18);
+	});
+
+	it('is the top of the hour when the position cannot be worked out', () => {
+		// A box with no height: 0 divided by 0.
+		expect(tappedStart(at18, NaN)).toBe(at18);
+	});
+
+	it('never starts before the first quarter on offer in the hour under way', () => {
+		const from = 17 * 60 + 30;
+		expect(tappedStart(from, 0)).toBe(from);
+		expect(tappedStart(from, 0.4)).toBe(from);
+		expect(tappedStart(from, 0.5)).toBe(from);
+		expect(tappedStart(from, 0.8)).toBe(from + 15);
 	});
 });
 
@@ -134,9 +251,9 @@ describe('weekLayout', () => {
 			THURSDAY_MORNING
 		);
 
-		expect(axis(layout)).toBe('17–23, 360px');
+		expect(axis(layout)).toBe('8–23, 900px');
 		expect(layout.empty).toBe(false);
-		expect(column(layout, 1)).toEqual(['Ana @60 90px 0/1']);
+		expect(column(layout, 1)).toEqual(['Ana @600 90px 0/1']);
 		expect(layout.days.filter((day) => day.items.length > 0)).toHaveLength(1);
 	});
 
@@ -144,7 +261,7 @@ describe('weekLayout', () => {
 		const ana = slot('Ana', sofia(27, 18), sofia(27, 19), 'call');
 		const [item] = weekLayout([ana], SOFIA, THURSDAY_MORNING).days[1].items;
 
-		expect(item).toEqual({ kind: 'slot', ...ana, top: 60, height: 60, lane: 0, lanes: 1 });
+		expect(item).toEqual({ kind: 'slot', ...ana, top: 600, height: 60, lane: 0, lanes: 1 });
 	});
 
 	it('never draws a block shorter than a thumb can hit', () => {
@@ -155,7 +272,7 @@ describe('weekLayout', () => {
 		);
 
 		expect(MIN_BLOCK_PX).toBe(44);
-		expect(column(layout, 1)).toEqual(['Ana @60 44px 0/1']);
+		expect(column(layout, 1)).toEqual(['Ana @600 44px 0/1']);
 	});
 
 	it('makes the columns taller when a short slot just before midnight needs the room', () => {
@@ -165,8 +282,8 @@ describe('weekLayout', () => {
 			THURSDAY_MORNING
 		);
 
-		expect(column(layout, 1)).toEqual(['Ana @345 44px 0/1']);
-		expect(axis(layout)).toBe('18–24, 389px');
+		expect(column(layout, 1)).toEqual(['Ana @945 44px 0/1']);
+		expect(axis(layout)).toBe('8–24, 989px');
 	});
 
 	describe('lanes', () => {
@@ -177,7 +294,7 @@ describe('weekLayout', () => {
 				THURSDAY_MORNING
 			);
 
-			expect(column(layout, 1)).toEqual(['Ana @60 60px 0/1', 'Bob @120 60px 0/1']);
+			expect(column(layout, 1)).toEqual(['Ana @600 60px 0/1', 'Bob @660 60px 0/1']);
 		});
 
 		it('two at once: side by side', () => {
@@ -190,14 +307,14 @@ describe('weekLayout', () => {
 				THURSDAY_MORNING
 			);
 
-			expect(column(layout, 1)).toEqual(['Ana @60 60px 0/2', 'Bob @90 60px 1/2']);
+			expect(column(layout, 1)).toEqual(['Ana @600 60px 0/2', 'Bob @630 60px 1/2']);
 		});
 
 		it('equal starts keep the order they came in', () => {
 			const at = [sofia(27, 18), sofia(27, 19)] as const;
 			const layout = weekLayout([slot('Bob', ...at), slot('Ana', ...at)], SOFIA, THURSDAY_MORNING);
 
-			expect(column(layout, 1)).toEqual(['Bob @60 60px 0/2', 'Ana @60 60px 1/2']);
+			expect(column(layout, 1)).toEqual(['Bob @600 60px 0/2', 'Ana @600 60px 1/2']);
 		});
 
 		it('what decides is the drawn block: two short slots in a row sit side by side', () => {
@@ -210,7 +327,7 @@ describe('weekLayout', () => {
 				THURSDAY_MORNING
 			);
 
-			expect(column(layout, 1)).toEqual(['Ana @60 44px 0/2', 'Bob @80 44px 1/2']);
+			expect(column(layout, 1)).toEqual(['Ana @600 44px 0/2', 'Bob @620 44px 1/2']);
 		});
 
 		it('three at once: the first, and "+2 more" in the second lane', () => {
@@ -221,7 +338,7 @@ describe('weekLayout', () => {
 				THURSDAY_MORNING
 			);
 
-			expect(column(layout, 1)).toEqual(['Ana @60 60px 0/2', '+2 @60 60px 1/2']);
+			expect(column(layout, 1)).toEqual(['Ana @600 60px 0/2', '+2 @600 60px 1/2']);
 		});
 
 		it('folds only what the crowd touches: an earlier neighbour in the second lane stays', () => {
@@ -237,10 +354,10 @@ describe('weekLayout', () => {
 			);
 
 			expect(column(layout, 1)).toEqual([
-				'Ana @60 120px 0/2',
-				'Bob @60 60px 1/2',
+				'Ana @600 120px 0/2',
+				'Bob @600 60px 1/2',
 				// Mira and Niko, from Mira's start to Niko's end.
-				'+2 @120 90px 1/2'
+				'+2 @660 90px 1/2'
 			]);
 		});
 
@@ -258,9 +375,9 @@ describe('weekLayout', () => {
 			);
 
 			expect(column(layout, 1)).toEqual([
-				'Teo @60 60px 0/1',
-				'Ana @360 60px 0/2',
-				'+2 @360 60px 1/2'
+				'Teo @300 60px 0/1',
+				'Ana @600 60px 0/2',
+				'+2 @600 60px 1/2'
 			]);
 		});
 
@@ -274,7 +391,7 @@ describe('weekLayout', () => {
 					THURSDAY_MORNING
 				);
 
-				expect(column(layout, 1)).toEqual(['You @60 60px 0/2', '+2 @60 60px 1/2']);
+				expect(column(layout, 1)).toEqual(['You @600 60px 0/2', '+2 @600 60px 1/2']);
 			});
 
 			it('nor a call that is agreed, also when it starts last', () => {
@@ -289,7 +406,7 @@ describe('weekLayout', () => {
 				);
 
 				// Ana and Bob, from Ana's start to her end.
-				expect(column(layout, 1)).toEqual(['+2 @60 90px 1/2', 'Mira @90 60px 0/2']);
+				expect(column(layout, 1)).toEqual(['+2 @600 90px 1/2', 'Mira @630 60px 0/2']);
 			});
 
 			it('of two at once it is the one on the left', () => {
@@ -302,7 +419,7 @@ describe('weekLayout', () => {
 					THURSDAY_MORNING
 				);
 
-				expect(column(layout, 1)).toEqual(['Ana @60 60px 1/2', 'You @90 60px 0/2']);
+				expect(column(layout, 1)).toEqual(['Ana @600 60px 1/2', 'You @630 60px 0/2']);
 			});
 
 			it('taken and cancelled slots get no such place', () => {
@@ -312,7 +429,7 @@ describe('weekLayout', () => {
 					THURSDAY_MORNING
 				);
 
-				expect(column(layout, 1)).toEqual(['Ana @60 60px 0/2', '+2 @60 60px 1/2']);
+				expect(column(layout, 1)).toEqual(['Ana @600 60px 0/2', '+2 @600 60px 1/2']);
 			});
 
 			it('two of them alone are both drawn; with a third slot there is room for the earlier one only', () => {
@@ -327,20 +444,20 @@ describe('weekLayout', () => {
 				);
 
 				// Two lanes hold two things: "You", and one box standing for the call and Ana's slot.
-				expect(column(both, 1)).toEqual(['You @60 60px 0/2', '+2 @60 90px 1/2']);
+				expect(column(both, 1)).toEqual(['You @600 60px 0/2', '+2 @600 90px 1/2']);
 
 				const noCrowd = weekLayout(
 					[slot('Mira', ...at, 'call'), slot('You', ...at, 'mine')],
 					SOFIA,
 					THURSDAY_MORNING
 				);
-				expect(column(noCrowd, 1)).toEqual(['Mira @60 60px 0/2', 'You @60 60px 1/2']);
+				expect(column(noCrowd, 1)).toEqual(['Mira @600 60px 0/2', 'You @600 60px 1/2']);
 			});
 
 			it('gives the same answer whatever order the rest came in', () => {
 				const you = slot('You', ...at, 'mine');
 				const others = [slot('Ana', ...at), slot('Bob', sofia(27, 18, 10), sofia(27, 19, 10))];
-				const expected = ['You @60 60px 0/2', '+2 @60 70px 1/2'];
+				const expected = ['You @600 60px 0/2', '+2 @600 70px 1/2'];
 
 				for (const slots of [
 					[you, ...others],
@@ -364,9 +481,9 @@ describe('weekLayout', () => {
 				);
 
 				expect(column(layout, 1)).toEqual([
-					'You @60 60px 0/1',
-					'Ana @360 60px 0/2',
-					'+2 @360 60px 1/2'
+					'You @300 60px 0/1',
+					'Ana @600 60px 0/2',
+					'+2 @600 60px 1/2'
 				]);
 			});
 		});
@@ -378,8 +495,8 @@ describe('weekLayout', () => {
 				THURSDAY_MORNING
 			);
 
-			expect(column(layout, 1)).toEqual(['Ana @60 60px 0/1']);
-			expect(column(layout, 2)).toEqual(['Bob @60 60px 0/1']);
+			expect(column(layout, 1)).toEqual(['Ana @600 60px 0/1']);
+			expect(column(layout, 2)).toEqual(['Bob @600 60px 0/1']);
 		});
 	});
 
@@ -408,7 +525,7 @@ describe('weekLayout', () => {
 				sofia(26, 0, 10)
 			);
 
-			expect(axis(layout)).toBe('0–6, 360px');
+			expect(axis(layout)).toBe('0–23, 1380px');
 			expect(column(layout, 0)).toEqual(['Mira @0 60px 0/1']);
 			expect(layout.days[0].nowTop).toBe(10);
 		});
@@ -420,9 +537,9 @@ describe('weekLayout', () => {
 				THURSDAY_MORNING
 			);
 
-			expect(column(layout, 1)).toEqual(['Mira @300 60px 0/1']);
+			expect(column(layout, 1)).toEqual(['Mira @900 60px 0/1']);
 			expect(column(layout, 2)).toEqual([]);
-			expect(axis(layout)).toBe('18–24, 360px');
+			expect(axis(layout)).toBe('8–24, 960px');
 		});
 	});
 
@@ -448,9 +565,9 @@ describe('weekLayout', () => {
 				evening
 			);
 
-			expect(axis(layout)).toBe('16–22, 360px');
-			expect(column(layout, 0)).toEqual(['Ana @90 60px 0/1']);
-			expect(layout.days[0].nowTop).toBe(120);
+			expect(axis(layout)).toBe('8–23, 900px');
+			expect(column(layout, 0)).toEqual(['Ana @570 60px 0/1']);
+			expect(layout.days[0].nowTop).toBe(600);
 		});
 	});
 
@@ -462,7 +579,7 @@ describe('weekLayout', () => {
 				THURSDAY_MORNING
 			);
 
-			expect(axis(layout)).toBe('8–14, 360px');
+			expect(axis(layout)).toBe('8–23, 900px');
 			expect(layout.days.map((day) => day.nowTop)).toEqual([
 				120,
 				null,
@@ -475,13 +592,13 @@ describe('weekLayout', () => {
 		});
 
 		it('is left out when the axis does not reach the present hour', () => {
-			const layout = weekLayout(
-				[slot('Ana', sofia(27, 18), sofia(27, 19))],
-				SOFIA,
-				THURSDAY_MORNING
-			);
+			const slots = [slot('Ana', sofia(27, 18), sofia(27, 19))];
 
-			expect(layout.days[0].nowTop).toBeNull();
+			// Before 08:00 and after 23:00, with nothing drawn that early or late.
+			expect(weekLayout(slots, SOFIA, sofia(26, 7, 59)).days[0].nowTop).toBeNull();
+			expect(weekLayout(slots, SOFIA, sofia(26, 8)).days[0].nowTop).toBe(0);
+			expect(weekLayout(slots, SOFIA, sofia(26, 23)).days[0].nowTop).toBe(900);
+			expect(weekLayout(slots, SOFIA, sofia(26, 23, 1)).days[0].nowTop).toBeNull();
 		});
 	});
 
@@ -498,10 +615,10 @@ describe('weekLayout', () => {
 				THURSDAY_MORNING
 			);
 
-			expect(column(layout, 6)).toEqual(['Ana @180 60px 0/1']);
+			expect(column(layout, 6)).toEqual(['Ana @780 60px 0/1']);
 			expect(layout.days.flatMap((day) => day.items)).toHaveLength(1);
-			// The eighth day's slots do not stretch the axis either: no 00:00, no 09:00.
-			expect(axis(layout)).toBe('18–24, 360px');
+			// The eighth day's slots do not stretch the axis either: no 00:00.
+			expect(axis(layout)).toBe('8–23, 900px');
 		});
 
 		it('of a slot running from the seventh into the eighth, shows the seventh day’s part', () => {
@@ -511,8 +628,8 @@ describe('weekLayout', () => {
 				THURSDAY_MORNING
 			);
 
-			expect(column(layout, 6)).toEqual(['Ana @300 60px 0/1']);
-			expect(axis(layout)).toBe('18–24, 360px');
+			expect(column(layout, 6)).toEqual(['Ana @900 60px 0/1']);
+			expect(axis(layout)).toBe('8–24, 960px');
 		});
 	});
 
@@ -521,15 +638,15 @@ describe('weekLayout', () => {
 		const slots = [slot('Ana', sofia(27, 1), sofia(27, 2))];
 
 		const inSofia = weekLayout(slots, SOFIA, THURSDAY_MORNING);
-		expect(axis(inSofia)).toBe('0–6, 360px');
+		expect(axis(inSofia)).toBe('1–23, 1320px');
 		expect(column(inSofia, 0)).toEqual([]);
-		expect(column(inSofia, 1)).toEqual(['Ana @60 60px 0/1']);
+		expect(column(inSofia, 1)).toEqual(['Ana @0 60px 0/1']);
 
 		// The same moment is Thursday 00:00 in Los Angeles.
 		const inLosAngeles = weekLayout(slots, LOS_ANGELES, THURSDAY_MORNING);
 		expect(inLosAngeles.days[0].date).toBe('2026-11-26');
-		expect(axis(inLosAngeles)).toBe('14–20, 360px');
-		expect(column(inLosAngeles, 0)).toEqual(['Ana @60 60px 0/1']);
+		expect(axis(inLosAngeles)).toBe('8–23, 900px');
+		expect(column(inLosAngeles, 0)).toEqual(['Ana @420 60px 0/1']);
 		expect(column(inLosAngeles, 1)).toEqual([]);
 		expect(inLosAngeles.days[0].nowTop).toBeNull();
 	});
@@ -569,7 +686,8 @@ describe('weekLayout', () => {
 			const start = at(10, 25, 2, 30);
 			const layout = weekLayout([slot('Ana', start, start + 2 * HOUR)], SOFIA, at(10, 24, 10));
 
-			expect(column(layout, 1)).toEqual(['Ana @90 120px 0/1']);
+			// Half an hour down an axis that now begins at 02:00.
+			expect(column(layout, 1)).toEqual(['Ana @30 120px 0/1']);
 		});
 
 		it('the 23-hour day is split at its real midnight too', () => {

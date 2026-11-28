@@ -137,8 +137,10 @@ test('the custom row keeps what was picked before the scripts started, says what
 	const length = page.getByLabel('For', { exact: true });
 	const note = page.getByLabel('Note');
 
-	// The note's limit is not announced: it is said only when it is passed.
-	await expect(note).toHaveAttribute('placeholder', 'playing gta');
+	// The note's limit is not announced: it is said only when it is passed. Its hint is a
+	// placeholder, not a note already written.
+	await expect(note).toHaveAttribute('placeholder', "let's yap / league duo?");
+	await expect(note).toHaveValue('');
 	await expect(page.getByText('characters')).toHaveCount(0);
 
 	// Picked and typed while the page is still loading its scripts.
@@ -228,6 +230,144 @@ test('the address can name the day; a day picked on the screen comes first, also
 		'You already have a slot from 18:00 to 19:00'
 	);
 	await expect(day).toHaveValue(other);
+});
+
+/** The one-tap buttons: "Now · 30 min (…)", "Now · 1 hour (…)" and, until late, "Tonight · …". */
+const PRESETS = /^(Now|Tonight) · /;
+
+/** The screen as it is when opened for a day: the custom row alone, under the title. */
+async function expectNoPresets(page: Page): Promise<void> {
+	await expect(title(page)).toHaveText("I'm free");
+	await expect(page.getByRole('button', { name: PRESETS })).toHaveCount(0);
+	await expect(page.getByRole('heading', { level: 2 })).toHaveCount(0);
+	await expect(page.getByRole('button')).toHaveText(['Post']);
+}
+
+/** 18:00 on `day` ("2026-11-29") in Sofia. */
+function eveningOf(day: string): number {
+	const [year, month, date] = day.split('-').map(Number);
+	return zonedTimeToUtc({ year, month, day: date, hour: 18, minute: 0 }, SOFIA);
+}
+
+test('opened for a day and a start time, the screen is that day, that start and one hour, without the "Now" buttons; a refused post keeps all of it', async ({
+	page,
+	context
+}) => {
+	const ana = poster();
+	const { asked } = askedDays();
+	const evening = eveningOf(asked);
+	seedSlot(ana, { startsAt: evening, endsAt: evening + HOUR_MS });
+	await signIn(context, ana);
+	const startScripts = await openBeforeScripts(page, `/new?day=${asked}&start=18:30`);
+	const day = page.getByLabel('Day');
+	const start = page.getByLabel('Start');
+	const length = page.getByLabel('For', { exact: true });
+
+	// As the page arrives, and again once its scripts have started.
+	for (const step of [async () => {}, startScripts]) {
+		await step();
+		await expectNoPresets(page);
+		await expect(day).toHaveValue(asked);
+		await expect(start).toHaveValue('18:30');
+		await expect(length).toHaveValue('60');
+	}
+
+	// Refused: it overlaps the slot at 18:00. The answer is a page whose address names no day.
+	await page.getByRole('button', { name: 'Post' }).click();
+	await expect(page.locator('#when-error')).toHaveText(
+		'You already have a slot from 18:00 to 19:00'
+	);
+	await expect(page).toHaveURL('/new');
+	await expectNoPresets(page);
+	await expect(day).toHaveValue(asked);
+	await expect(start).toHaveValue('18:30');
+	await expect(length).toHaveValue('60');
+
+	// And again, with a start picked on the screen: that comes first.
+	await start.selectOption('18:45');
+	await page.getByRole('button', { name: 'Post' }).click();
+	await expect(page.locator('#when-error')).toBeVisible();
+	await expectNoPresets(page);
+	await expect(start).toHaveValue('18:45');
+
+	await start.selectOption('19:00');
+	await page.getByRole('button', { name: 'Post' }).click();
+
+	await expect(page).toHaveURL(SLOT_PAGE_POSTED);
+	expect(
+		slotsOf(ana)
+			.map((slot) => slot.startsAt - evening)
+			.sort((a, b) => a - b)
+	).toEqual([0, HOUR_MS]);
+	expect(slotsOf(ana).map((slot) => slot.endsAt - slot.startsAt)).toEqual([HOUR_MS, HOUR_MS]);
+});
+
+test('a day in the form\'s hidden field that the screen does not offer is not believed: the refusal comes back with the "Now" buttons', async ({
+	page,
+	context
+}) => {
+	const ana = poster();
+	const { asked } = askedDays();
+	const evening = eveningOf(asked);
+	seedSlot(ana, { startsAt: evening, endsAt: evening + HOUR_MS });
+	await signIn(context, ana);
+	await page.goto(`/new?day=${asked}&start=18:30`);
+	await hydrated(page);
+	await expectNoPresets(page);
+	const carried = page.locator('input[name="asked"]');
+	await expect(carried).toHaveValue(asked);
+
+	// As a made-up post would send it. Refused for its time: it overlaps the slot at 18:00.
+	await carried.evaluate((field: HTMLInputElement) => (field.value = '2020-01-01'));
+	await page.getByRole('button', { name: 'Post' }).click();
+
+	await expect(page.locator('#when-error')).toHaveText(
+		'You already have a slot from 18:00 to 19:00'
+	);
+	await expect(page.getByRole('button', { name: NOW_30 })).toBeVisible();
+	await expect(page.getByRole('heading', { level: 2 })).toHaveText('Or pick a time');
+	await expect(carried).toHaveCount(0);
+	// What was picked is kept all the same.
+	await expect(page.getByLabel('Day')).toHaveValue(asked);
+	await expect(page.getByLabel('Start')).toHaveValue('18:30');
+});
+
+test('a start the form does not offer is ignored, and so is a start with no day beside it: that screen has its "Now" buttons', async ({
+	page,
+	context
+}) => {
+	await signIn(context, poster());
+	const { asked } = askedDays();
+	const start = page.getByLabel('Start');
+	/** The start the form picks by itself, read again at each try: it moves on with the clock. */
+	const expectDefaultStart = () =>
+		expect(async () => {
+			expect(await start.inputValue()).toBe(nextStart(Date.now(), SOFIA));
+		}).toPass({ timeout: 5000 });
+
+	// The page is not even told of a start it will not use; of one it will, it is.
+	const refusedStart = await page.goto(`/new?day=${asked}&start=18:10`);
+	expect(await refusedStart!.text()).not.toContain('18:10');
+	const offeredStart = await page.goto(`/new?day=${asked}&start=18:15`);
+	expect(await offeredStart!.text()).toContain('start:"18:15"');
+
+	// Off the quarter-hours, not a time of day, and not a time at all.
+	for (const value of ['18:10', '25:00', '%3Cscript%3E', '']) {
+		await page.goto(`/new?day=${asked}&start=${value}`);
+		await expect(page.getByLabel('Day')).toHaveValue(asked);
+		await expectDefaultStart();
+		// The day is one on offer, so the screen is still the one for a day.
+		await expectNoPresets(page);
+	}
+
+	// No day, or a day that is not on offer: the screen as it always was.
+	for (const address of ['/new?start=18:00', '/new?day=2020-01-01&start=18:00', '/new']) {
+		await page.goto(address);
+		await expectDefaultStart();
+		await expect(page.getByRole('button', { name: NOW_30 })).toBeVisible();
+		await expect(page.getByRole('button', { name: /^Now · 1 hour/ })).toBeVisible();
+		await expect(page.getByRole('heading', { level: 2 })).toHaveText('Or pick a time');
+	}
 });
 
 test('a day the screen does not offer, or anything else in the address, is ignored', async ({
@@ -358,5 +498,51 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await expect(page.getByLabel('For', { exact: true })).toHaveValue('45');
 		await expect(page.getByLabel('Note')).toHaveValue('tea in hand');
 		expect(slotsOf(ana)).toHaveLength(1);
+	});
+
+	test('opened for a day and a start time: no "Now" buttons, also on the page that answers a refused post', async ({
+		page,
+		context
+	}) => {
+		const ana = poster();
+		const { asked } = askedDays();
+		const evening = eveningOf(asked);
+		seedSlot(ana, { startsAt: evening, endsAt: evening + HOUR_MS });
+		await signIn(context, ana);
+		await page.goto(`/new?day=${asked}&start=18:30`);
+		const day = page.getByLabel('Day');
+		const start = page.getByLabel('Start');
+
+		await expectNoPresets(page);
+		await expect(day).toHaveValue(asked);
+		await expect(start).toHaveValue('18:30');
+		await expect(page.getByLabel('For', { exact: true })).toHaveValue('60');
+
+		await page.getByRole('button', { name: 'Post' }).click();
+
+		await expect(page.locator('#when-error')).toHaveText(
+			'You already have a slot from 18:00 to 19:00'
+		);
+		await expect(page).toHaveURL('/new?/custom');
+		await expectNoPresets(page);
+		await expect(day).toHaveValue(asked);
+		await expect(start).toHaveValue('18:30');
+
+		// Refused once more, and it is still the screen for a day.
+		await start.selectOption('18:45');
+		await page.getByRole('button', { name: 'Post' }).click();
+		await expect(page.locator('#when-error')).toBeVisible();
+		await expectNoPresets(page);
+		await expect(start).toHaveValue('18:45');
+
+		await start.selectOption('19:15');
+		await page.getByRole('button', { name: 'Post' }).click();
+
+		await expect(page).toHaveURL(SLOT_PAGE_POSTED);
+		expect(
+			slotsOf(ana)
+				.map((slot) => slot.startsAt - evening)
+				.sort((a, b) => a - b)
+		).toEqual([0, 75 * MINUTE_MS]);
 	});
 });

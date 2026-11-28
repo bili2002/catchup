@@ -12,7 +12,12 @@ export const load: PageServerLoad = ({ locals, url }) => {
 	const me = locals.user;
 	if (!me) redirect(303, '/welcome');
 	return {
-		friends: listFriends(getDb(), me.id).map(({ id, displayName }) => ({ id, displayName })),
+		// The username is for telling a friend theirs when they have forgotten it.
+		friends: listFriends(getDb(), me.id).map(({ id, displayName, username }) => ({
+			id,
+			displayName,
+			username
+		})),
 		// The person's own link: theirs to see and to share.
 		inviteUrl: `${url.origin}/join/${me.inviteToken}`
 	};

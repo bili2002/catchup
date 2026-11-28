@@ -1,59 +1,105 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { enhance } from '$app/forms';
+	import PasswordField from '#lib/components/PasswordField.svelte';
+	import SubmitButton from '#lib/components/SubmitButton.svelte';
+	import UsernameField from '#lib/components/UsernameField.svelte';
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
 
-	let field = $state<HTMLInputElement>();
-	let sending = $state(false);
-	/** Why a post never reached the server (no signal). A refused code's reason is in `form`. */
-	let undelivered = $state('');
-	const refusal = $derived(undelivered || form?.message || '');
+	// Where to go once signed in. A refusal is shown at the action's address, which has no
+	// `?next=` for the load to read: the refusal brings it back.
+	const next = $derived(form?.next ?? data.next);
+
+	// The page has two forms, and `form` holds the answer to whichever was posted last: a refused
+	// code comes back with `typed`, a refused username and password with `username`.
+	const codeRefused = $derived(form?.typed !== undefined);
+
+	let passwordField = $state<HTMLInputElement>();
+	let signingIn = $state(false);
+	/** Why a post never reached the server (no signal). A refusal's reason is in `form`. */
+	let signInUndelivered = $state('');
+	const signInStatus = $derived(signInUndelivered || (codeRefused ? '' : (form?.message ?? '')));
+
+	// Whether the code's part is open, and the code typed in it, are the page's own from the first
+	// drawing on (which, without scripts, is of a refused code: open, with the code as typed).
+	// Were they attributes following `form`, they would be written again as soon as either form
+	// is sent: the part would shut on its own reason, and the code would be gone.
+	let codeOpen = $state(untrack(() => form?.typed !== undefined));
+	let code = $state(untrack(() => form?.typed ?? ''));
+	let codeField = $state<HTMLInputElement>();
+	let sendingCode = $state(false);
+	let codeUndelivered = $state('');
+	const codeStatus = $derived(codeUndelivered || (codeRefused ? (form?.message ?? '') : ''));
 </script>
 
 <svelte:head>
-	<title>Welcome · Catchup</title>
+	<title>Sign in · Catchup</title>
 </svelte:head>
 
 <section class="stack">
-	<h1 class="page-title">Find a friend who's free to talk</h1>
-	<p>
-		Catchup is a small private page where friends tell each other when they're free for a call. You
-		join through a friend's invite link, so ask one of them to send you theirs.
-	</p>
-	<p class="card muted">
-		Already joined? On the phone or browser you used before, open Settings → Add another device.
-	</p>
+	<h1 class="page-title">Sign in</h1>
 
-	{#if !data.user}
-		<!--
-			Where Catchup lands when it is opened from a Home Screen and does not know its person: there
-			is no address bar there to open a sign-in link in, so a code is typed instead.
-		-->
+	<form
+		class="stack"
+		method="POST"
+		action="?/signIn"
+		use:enhance={enhanceInPlace({
+			onfailure: (message) => (signInUndelivered = message),
+			onsending: (now) => (signingIn = now),
+			unchanged: "you aren't signed in yet",
+			ondone: (result) => {
+				if (result.type === 'failure') passwordField?.focus();
+			}
+		})}
+	>
+		<input type="hidden" name="next" value={next} />
+		<UsernameField value={form?.username ?? ''} />
+		<PasswordField
+			bind:field={passwordField}
+			id="password"
+			label="Password"
+			autocomplete="current-password"
+		/>
+		<SubmitButton sending={signingIn} primary block>Sign in</SubmitButton>
+		<!-- Always in the page, so that screen readers announce its text when it changes. -->
+		<p class="error-text refusal" class:idle={!signInStatus} id="sign-in-refusal" role="status">
+			{signInStatus}
+		</p>
+	</form>
+
+	<p class="muted">Forgot? Ask the friend who invited you for your username or a reset link.</p>
+
+	<!--
+		The other way in: a code shown where the person is signed in already, for an app on a Home
+		Screen that has no address bar to open a sign-in link in. Drawn open after a refused code, so
+		that the reason is seen without scripts too.
+	-->
+	<details class="card" bind:open={codeOpen}>
+		<summary>Have a sign-in code?</summary>
 		<form
-			class="card stack"
+			class="stack"
 			method="POST"
 			action="?/code"
-			aria-labelledby="code-heading"
 			use:enhance={enhanceInPlace({
-				onfailure: (message) => (undelivered = message),
-				onsending: (now) => (sending = now),
+				onfailure: (message) => (codeUndelivered = message),
+				onsending: (now) => (sendingCode = now),
 				unchanged: "you aren't signed in yet",
 				ondone: (result) => {
-					if (result.type === 'failure') field?.focus();
+					if (result.type !== 'failure') return;
+					codeOpen = true;
+					codeField?.focus();
 				}
 			})}
 		>
-			<h2 id="code-heading">Have a sign-in code?</h2>
-			<p class="muted">
-				Just put Catchup on your Home Screen? Go back to the browser where you're signed in, open
-				Settings → Install Catchup, and tap "Show a sign-in code". Then type it here.
-			</p>
+			<input type="hidden" name="next" value={next} />
+			<p class="muted">Get one in Settings → Install Catchup, where you're signed in.</p>
 			<div class="field">
 				<label for="code">Sign-in code</label>
 				<input
-					bind:this={field}
+					bind:this={codeField}
 					id="code"
 					name="code"
 					class="code"
@@ -64,23 +110,41 @@
 					autocorrect="off"
 					spellcheck="false"
 					placeholder="ABCD EFGH"
-					value={form?.typed ?? ''}
-					aria-invalid={form?.message ? 'true' : undefined}
+					bind:value={code}
+					aria-invalid={codeRefused ? 'true' : undefined}
 					aria-describedby="code-refusal"
 				/>
 				<!-- Always in the page, so that screen readers announce its text when it changes. -->
-				<p class="error-text refusal" class:idle={!refusal} id="code-refusal" role="status">
-					{refusal}
+				<p class="error-text refusal" class:idle={!codeStatus} id="code-refusal" role="status">
+					{codeStatus}
 				</p>
 			</div>
-			<button class="btn btn-primary btn-block" type="submit" disabled={sending}>Sign in</button>
+			<SubmitButton sending={sendingCode} block>Sign in with code</SubmitButton>
 		</form>
-	{/if}
+	</details>
+
+	<p class="muted">New here? Ask a friend for their invite link.</p>
 </section>
 
 <style>
-	h2 {
-		font-size: var(--text-lg);
+	summary {
+		display: flex;
+		align-items: center;
+		min-height: var(--tap);
+		margin-block: calc(-1 * var(--space-2));
+		color: var(--color-accent);
+		font-weight: 600;
+		cursor: pointer;
+		list-style: none;
+		-webkit-tap-highlight-color: transparent;
+	}
+
+	summary::-webkit-details-marker {
+		display: none;
+	}
+
+	details[open] > summary {
+		margin-bottom: var(--space-2);
 	}
 
 	.code {

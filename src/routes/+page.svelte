@@ -17,8 +17,15 @@
 </script>
 
 <section class="stack">
-	<!-- The name says whose session this is: there are no accounts and no sign-in screen to say it. -->
+	<!-- The name says whose session this is. -->
 	<h1 class="page-title">Hi, {data.user?.displayName}</h1>
+
+	{#if data.needsCredentials}
+		<!-- For somebody who joined before there were passwords. It leads to the form in Settings. -->
+		<a class="card credentials" href={resolve('/settings')}>
+			Choose a username and password to sign in on any device
+		</a>
+	{/if}
 
 	{#if !data.hasFriends}
 		<!-- Shown above my own slots too: with no friends, nobody can see those yet. -->
@@ -54,6 +61,11 @@
 	/* A name may be 40 characters with no space in it: break it, never scroll. */
 	.page-title {
 		overflow-wrap: anywhere;
+	}
+
+	.credentials {
+		font-weight: 600;
+		text-decoration: none;
 	}
 
 	section section {

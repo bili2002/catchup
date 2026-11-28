@@ -46,7 +46,7 @@ test('device link: GET does not sign in, POST does', async ({ page, context }) =
 	expect(usedAt(ana)).toEqual(expect.any(Number));
 });
 
-test('a used link explains how to get a new one, or goes to the feed where signed in', async ({
+test('a used link leads to the sign-in screen, or goes to the feed where signed in', async ({
 	page,
 	browser
 }) => {
@@ -64,19 +64,19 @@ test('a used link explains how to get a new one, or goes to the feed where signe
 	const other = await browser.newContext();
 	const otherPage = await other.newPage();
 	await otherPage.goto(`/device/${token}`);
-	// On a browser that is not signed in: what to do first (an app on the Home Screen lands here
-	// on every launch once its person has signed out, and it cannot open a new link), then what
-	// became of the link. Never "you need an invite".
+	// On a browser that is not signed in: the one thing to do (an app on the Home Screen lands
+	// here on every launch once its person has signed out, and it cannot open a new link), and
+	// nothing about what became of the link. Never "you need an invite".
 	await expect(otherPage.getByRole('heading', { name: DEAD })).toBeVisible();
-	await expect(otherPage.getByText("This sign-in link can't be used any more")).toBeVisible();
-	await expect(otherPage.getByText('open Settings → Add another device')).toBeVisible();
 	await expect(otherPage.getByText(/invite/i)).toHaveCount(0);
 	await expect(otherPage.getByRole('button')).toHaveCount(0);
-	const way = otherPage.getByRole('link', { name: 'Type a sign-in code' });
+	await expect(otherPage.getByRole('main').getByRole('paragraph')).toHaveCount(1);
+	const way = otherPage.getByRole('link', { name: 'Sign in' });
 	expect((await way.boundingBox())?.height).toBeGreaterThanOrEqual(44);
 	await way.click();
 	await expect(otherPage).toHaveURL('/welcome');
-	await expect(otherPage.getByRole('textbox', { name: 'Sign-in code' })).toBeVisible();
+	await expect(otherPage.getByLabel('Username')).toBeVisible();
+	await expect(otherPage.getByLabel('Password', { exact: true })).toBeVisible();
 	await other.close();
 });
 
@@ -86,10 +86,8 @@ test('a link for someone else replaces the session on this browser', async ({ pa
 	await signIn(context, bob);
 
 	await page.goto(`/device/${linkFor(ana)}`);
-	// The same warning as signing out: Bob may not be able to get back in.
-	await expect(
-		page.getByText("To get back in as Bob you'll need a sign-in link from another device")
-	).toBeVisible();
+	// Said before it happens: Bob is signed out of this browser.
+	await expect(page.getByText('Signing in as Ana signs Bob out of this browser.')).toBeVisible();
 	await page.getByRole('button', { name: 'Sign in as Ana' }).click();
 
 	await expect(page).toHaveURL('/');

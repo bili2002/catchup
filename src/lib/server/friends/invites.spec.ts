@@ -136,79 +136,6 @@ describe('lookUpInvite', () => {
 });
 
 describe('joinByInvite', () => {
-	it('creates the person, with their zone, as a friend of the inviter', () => {
-		const db = createTestDb();
-		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
-		const mira = insertUser(db, { displayName: 'Mira' }, NOW);
-
-		const joined = joinByInvite(db, ana.id, { displayName: '  Bob ', tz: 'Europe/Sofia' }, NOW);
-
-		expect(joined.ok).toBe(true);
-		if (!joined.ok) return;
-		expect(joined.value).toMatchObject({ displayName: 'Bob', tz: 'Europe/Sofia' });
-		expect(joined.value.inviteToken).not.toBe(ana.inviteToken);
-		expect(areFriends(db, joined.value.id, ana.id)).toBe(true);
-		expect(areFriends(db, joined.value.id, mira.id)).toBe(false);
-	});
-
-	it('refuses an empty or over-long name and writes nothing', () => {
-		const db = createTestDb();
-		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
-
-		const empty = joinByInvite(db, ana.id, { displayName: '   ' }, NOW);
-		const long = joinByInvite(db, ana.id, { displayName: 'x'.repeat(41) }, NOW);
-
-		expect(empty).toMatchObject({ ok: false, error: { code: 'name_empty' } });
-		expect(long).toMatchObject({ ok: false, error: { code: 'name_too_long' } });
-		expect(db.select().from(users).all()).toHaveLength(1);
-		expect(db.select().from(friendships).all()).toHaveLength(0);
-	});
-
-	it('leaves no person behind when the friendship cannot be made', () => {
-		const db = createTestDb();
-
-		expect(() => joinByInvite(db, 'no-such-inviter', { displayName: 'Bob' }, NOW)).toThrow();
-		expect(db.select().from(users).all()).toHaveLength(0);
-	});
-
-	it('creates the first account with no inviter, and only the first', () => {
-		const db = createTestDb();
-
-		const first = joinByInvite(db, null, { displayName: 'Ana' }, NOW);
-		const second = joinByInvite(db, null, { displayName: 'Bob' }, NOW);
-
-		expect(first).toMatchObject({ ok: true, value: { displayName: 'Ana' } });
-		expect(second).toMatchObject({ ok: false, error: { code: 'invite_invalid' } });
-		expect(db.select().from(users).all()).toHaveLength(1);
-		expect(db.select().from(friendships).all()).toHaveLength(0);
-	});
-
-	it('makes the first account the owner, and nobody who joins after', () => {
-		const db = createTestDb();
-
-		const first = joinByInvite(db, null, { displayName: 'Ana' }, NOW);
-		if (!first.ok) throw new Error(first.error.message);
-		const friend = joinByInvite(db, first.value.id, { displayName: 'Bob' }, NOW + 1);
-
-		expect(first.value).toMatchObject({ isAdmin: true, username: null });
-		expect(friend).toMatchObject({ ok: true, value: { isAdmin: false, username: null } });
-		expect(db.select().from(users).where(eq(users.isAdmin, true)).all()).toHaveLength(1);
-	});
-
-	it('still answers at once, not with a promise, when no username and password are given', () => {
-		const db = createTestDb();
-		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
-
-		const joined = joinByInvite(db, ana.id, { displayName: 'Bob' }, NOW);
-
-		expect(joined).not.toBeInstanceOf(Promise);
-		expect(joined.ok).toBe(true);
-		expect(scryptCalls.count).toBe(0);
-		expect(db.select().from(passwords).all()).toEqual([]);
-	});
-});
-
-describe('joinByInvite with a username and password', () => {
 	const PASSWORD = 'tomato soup 42';
 	const bob = { displayName: ' Bob ', credentials: { username: ' Bob.B ', password: PASSWORD } };
 	const code = async (pending: ReturnType<typeof joinByInvite>) => {
@@ -219,6 +146,7 @@ describe('joinByInvite with a username and password', () => {
 	it('creates the person, their friendship and their way to sign in together', async () => {
 		const db = createTestDb();
 		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const mira = insertUser(db, { displayName: 'Mira' }, NOW);
 
 		const joined = await joinByInvite(db, ana.id, { ...bob, tz: 'Europe/Sofia' }, NOW);
 
@@ -228,7 +156,9 @@ describe('joinByInvite with a username and password', () => {
 		});
 		if (!joined.ok) return;
 		expect(scryptCalls.count).toBe(1);
+		expect(joined.value.inviteToken).not.toBe(ana.inviteToken);
 		expect(areFriends(db, joined.value.id, ana.id)).toBe(true);
+		expect(areFriends(db, joined.value.id, mira.id)).toBe(false);
 		expect(db.select().from(passwords).all()).toEqual([
 			{
 				userId: joined.value.id,
@@ -264,6 +194,23 @@ describe('joinByInvite with a username and password', () => {
 		// The second was refused before anything was hashed for it.
 		expect(scryptCalls.count).toBe(1);
 		expect(db.select().from(users).all()).toHaveLength(1);
+		expect(db.select().from(friendships).all()).toHaveLength(0);
+	});
+
+	it('makes nobody who joins through a friend the owner', async () => {
+		const db = createTestDb();
+		const first = await joinByInvite(db, null, bob, NOW);
+		if (!first.ok) throw new Error(first.error.message);
+
+		const friend = await joinByInvite(
+			db,
+			first.value.id,
+			{ displayName: 'Mira', credentials: { username: 'mira', password: PASSWORD } },
+			NOW + 1
+		);
+
+		expect(friend).toMatchObject({ ok: true, value: { isAdmin: false } });
+		expect(db.select().from(users).where(eq(users.isAdmin, true)).all()).toHaveLength(1);
 	});
 
 	it('lets only one of two people opening the setup link at once become the first account', async () => {

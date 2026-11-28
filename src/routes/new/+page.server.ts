@@ -1,7 +1,7 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { getDb } from '#lib/server/db/index.ts';
 import { notifySlotPosted } from '#lib/server/notify.ts';
-import { customWindow, offeredDay, presetWindow } from '#lib/presets.ts';
+import { customWindow, offeredDay, offeredStart, presetWindow } from '#lib/presets.ts';
 import { FIELD_FOR, postSlot, refusalText, type CustomField } from './post.ts';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -13,14 +13,17 @@ function text(value: FormDataEntryValue | null): string {
 
 /**
  * `now` is the server's clock, from which the page works out its presets and lists (with
- * `#lib/presets.ts`, in `data.tz`). `day` is the day the address asks the custom row to start on
+ * `#lib/presets.ts`, in `data.tz`). `day` is the day the address asks the screen to be about
  * (`/new?day=2026-11-28`, as the week screen links here), or `null` when it asks for none or for
- * one that is not on offer.
+ * one that is not on offer. With a day, the screen is the custom row alone, without the presets.
+ * `start` is the start time the address asks for beside that day (`&start=18:15`, a tapped time
+ * on the week screen), or `null` when there is none or the form does not offer it on that day.
  */
 export const load: PageServerLoad = ({ locals, url }) => {
 	if (!locals.user) redirect(303, '/welcome');
 	const now = Date.now();
-	return { now, day: offeredDay(url.searchParams.get('day'), now, locals.tz) };
+	const day = offeredDay(url.searchParams.get('day'), now, locals.tz);
+	return { now, day, start: offeredStart(url.searchParams.get('start'), day, now, locals.tz) };
 };
 
 export const actions: Actions = {
@@ -52,12 +55,18 @@ export const actions: Actions = {
 	 * The custom row. Fields: `day` (a date), `start` ("18:00") and `length` (minutes), read in
 	 * the viewer's zone, and `note`. A refusal comes back with what was posted and its reason,
 	 * filed under the part of the row it is about.
+	 *
+	 * Also `asked`: the day the screen was opened for, when it was. The answer to a post is a page
+	 * at this action's address, which names no day, so the form carries it and a refusal hands it
+	 * back (checked as the address's is) for the screen to stay as it was: without the presets.
 	 */
 	custom: async ({ locals, request }) => {
 		const me = locals.user;
 		if (!me) redirect(303, '/welcome');
 
+		const now = Date.now();
 		const form = await request.formData();
+		const asked = offeredDay(text(form.get('asked')), now, locals.tz);
 		const values = {
 			day: text(form.get('day')),
 			start: text(form.get('start')),
@@ -66,7 +75,7 @@ export const actions: Actions = {
 		};
 		const refused = (field: CustomField, message: string, clashId: string | null = null) => {
 			const errors: Partial<Record<CustomField, string>> = { [field]: message };
-			return fail(400, { custom: { values, errors, clashId } });
+			return fail(400, { custom: { values, errors, clashId, asked } });
 		};
 
 		const window = customWindow(values, locals.tz);
@@ -75,7 +84,7 @@ export const actions: Actions = {
 			getDb(),
 			me.id,
 			{ ...window, note: values.note },
-			Date.now(),
+			now,
 			notifySlotPosted
 		);
 		if (outcome.kind === 'posted') redirect(303, `/slots/${outcome.slotId}?posted=1`);

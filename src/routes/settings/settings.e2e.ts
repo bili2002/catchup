@@ -1,9 +1,17 @@
 import { expect, test } from '@playwright/test';
 import { eq } from 'drizzle-orm';
 import { ACCENT_COOKIE, findAccent } from '#lib/accent.ts';
-import { deviceLinks, sessions, users, type User } from '#lib/server/db/schema.ts';
+import { deviceLinks, passwords, sessions, users, type User } from '#lib/server/db/schema.ts';
+import {
+	HASH_TIMEOUT,
+	holdPosts,
+	PASSWORD,
+	signInWith,
+	tapAndWait,
+	uniqueUsername
+} from '../../../e2e/accounts.ts';
 import { hydrated } from '../../../e2e/hydration.ts';
-import { seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
+import { FIXTURE_PASSWORD, seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
 
 function stored(user: User) {
 	return seedDb().select().from(users).where(eq(users.id, user.id)).get()!;
@@ -34,7 +42,7 @@ test('a refused phone number shows why and does not stop the name being saved', 
 	await page.goto('/settings');
 	await hydrated(page);
 
-	await expect(page.getByLabel('Name')).toHaveValue('Ana');
+	await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Ana');
 	// The phone number is the one contact detail, and one line says what it is for.
 	await expect(page.getByLabel('Phone number')).toHaveAccessibleDescription(
 		'Your friends can quickly call you on WhatsApp.'
@@ -42,13 +50,13 @@ test('a refused phone number shows why and does not stop the name being saved', 
 	await expect(page.getByLabel('How to reach me')).toHaveCount(0);
 	await expect(page.getByText('Only the friend who claims your slot sees this.')).toHaveCount(0);
 
-	await page.getByLabel('Name').fill('Ana M');
+	await page.getByLabel('Name', { exact: true }).fill('Ana M');
 	await page.getByLabel('Phone number').fill('555 0100');
 	await page.getByRole('button', { name: 'Save' }).click();
 
 	await expect(page.getByText('Add your country code, e.g. +44')).toBeVisible();
 	await expect(page.getByLabel('Phone number')).toHaveValue('555 0100');
-	await expect(page.getByLabel('Name')).toHaveValue('Ana M');
+	await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Ana M');
 	expect(stored(ana)).toMatchObject({ displayName: 'Ana M', phone: null });
 
 	// Making a sign-in link in between leaves the refused number and its reason where they are.
@@ -120,7 +128,7 @@ test('picking a colour changes buttons and links at once and leaves the rest of 
 	await expect(save).toHaveCSS('background-color', rgb(TEAL.light.accent));
 
 	// Typed and not saved yet: still there afterwards.
-	await page.getByLabel('Name').fill('Ana M');
+	await page.getByLabel('Name', { exact: true }).fill('Ana M');
 	await blue.click();
 
 	await expect(save).toHaveCSS('background-color', rgb(BLUE.light.accent));
@@ -130,7 +138,7 @@ test('picking a colour changes buttons and links at once and leaves the rest of 
 	).toHaveCSS('color', rgb(BLUE.light.accent));
 	await expect(blue).toHaveAttribute('aria-pressed', 'true');
 	await expect(teal).toHaveAttribute('aria-pressed', 'false');
-	await expect(page.getByLabel('Name')).toHaveValue('Ana M');
+	await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Ana M');
 	await expect(page).toHaveURL('/settings');
 
 	// In the dark, the preset's dark colours.
@@ -216,7 +224,9 @@ test('"Sign out of this device" warns first, then revokes the session', async ({
 	await page.goto('/settings');
 
 	await page.getByText('Sign out of this device').click();
-	await expect(page.getByText('there is no password to fall back on')).toBeVisible();
+	await expect(
+		page.getByText("Choose a username and password first, or you can't sign back in.")
+	).toBeVisible();
 	expect(
 		seedDb().select().from(sessions).where(eq(sessions.userId, ana.id)).get()?.revokedAt
 	).toBeNull();
@@ -253,6 +263,267 @@ test('a profile post that leaves a field out leaves that field alone, and a reac
 	});
 });
 
+/** The offer made to somebody who joined before there were passwords, on the feed and in Settings. */
+const OFFER = 'Choose a username and password to sign in on any device';
+
+test('somebody who joined before passwords is offered to choose a username and password on the feed and in Settings, does so, and can sign in with them elsewhere', async ({
+	page,
+	context,
+	browser
+}) => {
+	const mira = seedUser({ displayName: 'Mira' });
+	const taken = uniqueUsername('bob');
+	seedUser({ displayName: 'Bob', username: taken });
+	const username = uniqueUsername('mira');
+	await signIn(context, mira);
+
+	// It does not stand in the way: the feed is all there, with the offer on top.
+	await page.goto('/');
+	await hydrated(page);
+	await expect(page.getByRole('heading', { name: 'Hi, Mira' })).toBeVisible();
+	await page.getByRole('link', { name: OFFER }).click();
+
+	await expect(page).toHaveURL('/settings');
+	const form = page.getByRole('form', { name: OFFER });
+	await expect(form.getByLabel('Username')).toHaveAttribute('autocomplete', 'username');
+	await expect(form.getByLabel('Password', { exact: true })).toHaveAttribute(
+		'autocomplete',
+		'new-password'
+	);
+	// No "Password" part yet: there is none to change.
+	await expect(page.getByText('Change password')).toHaveCount(0);
+
+	// A name typed in "About you" further down and not saved yet: this form's answers must not
+	// write that field again.
+	const name = page.getByLabel('Name', { exact: true });
+	await name.fill('Mira typed');
+
+	// A username somebody has: said under the field, and everything typed is kept.
+	const send = form.getByRole('button', { name: 'Set username and password' });
+	await form.getByLabel('Username').fill(taken);
+	await form.getByLabel('Password', { exact: true }).fill(PASSWORD);
+	await send.click();
+	await expect(page.locator('#username-error')).toHaveText('That one is taken. Pick another');
+	await expect(form.getByLabel('Username')).toBeFocused();
+	await expect(form.getByLabel('Password', { exact: true })).toHaveValue(PASSWORD);
+	await expect(name).toHaveValue('Mira typed');
+	expect(stored(mira).username).toBeNull();
+
+	await form.getByLabel('Username').fill(username);
+	const release = await holdPosts(page);
+	await send.click();
+	// While the answer is on its way: the button says it is busy without going `disabled`, so
+	// focus stays on it, and nothing that was typed is touched.
+	await expect(send).toHaveAttribute('aria-disabled', 'true');
+	await expect(send).not.toHaveAttribute('disabled');
+	await expect(send).toBeFocused();
+	await expect(form.getByLabel('Username')).toHaveValue(username);
+	await expect(form.getByLabel('Password', { exact: true })).toHaveValue(PASSWORD);
+	release();
+
+	// Saved: the form is gone at once, and the username is shown where the password is changed.
+	await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible({
+		timeout: HASH_TIMEOUT
+	});
+	await expect(form).toHaveCount(0);
+	await expect(name).toHaveValue('Mira typed');
+	await expect(page.getByText(OFFER)).toHaveCount(0);
+	await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeFocused();
+	const shown = page.getByRole('region', { name: 'Password' }).getByLabel('Username');
+	await expect(shown).toHaveValue(username);
+	await expect(shown).toHaveAttribute('readonly');
+	expect(stored(mira).username).toBe(username);
+	// She is still signed in here, and the feed no longer offers.
+	await page.goto('/');
+	await expect(page.getByRole('heading', { name: 'Hi, Mira' })).toBeVisible();
+	await expect(page.getByText(OFFER)).toHaveCount(0);
+
+	const other = await browser.newContext();
+	const otherPage = await other.newPage();
+	await otherPage.goto('/welcome');
+	await hydrated(otherPage);
+	await signInWith(otherPage, username, PASSWORD);
+	await expect(otherPage.getByRole('heading', { name: 'Hi, Mira' })).toBeVisible();
+	await other.close();
+});
+
+test('somebody who has a username and password is offered nothing, on the feed or in Settings', async ({
+	page,
+	context
+}) => {
+	const username = uniqueUsername('teo');
+	const teo = seedUser({ displayName: 'Teo', username, password: FIXTURE_PASSWORD });
+	await signIn(context, teo);
+
+	await page.goto('/');
+	await expect(page.getByRole('heading', { name: 'Hi, Teo' })).toBeVisible();
+	await expect(page.getByText(OFFER)).toHaveCount(0);
+
+	await page.goto('/settings');
+	await expect(page.getByText(OFFER)).toHaveCount(0);
+	await expect(page.getByRole('region', { name: 'Password' }).getByLabel('Username')).toHaveValue(
+		username
+	);
+	// Nobody but the one person who may open it is told that People exists.
+	await expect(page.getByRole('heading', { name: 'People' })).toHaveCount(0);
+	expect(await page.content()).not.toContain('/settings/people');
+});
+
+test('changing the password keeps this browser signed in, signs the other one out, and the new password gets back in there', async ({
+	page,
+	context,
+	browser
+}) => {
+	const username = uniqueUsername('ana');
+	const ana = seedUser({ displayName: 'Ana', username, password: FIXTURE_PASSWORD });
+	await signIn(context, ana);
+	const other = await browser.newContext();
+	await signIn(other, ana);
+	const otherPage = await other.newPage();
+	await otherPage.goto('/');
+	await expect(otherPage.getByRole('heading', { name: 'Hi, Ana' })).toBeVisible();
+	const before = seedDb().select().from(passwords).where(eq(passwords.userId, ana.id)).get()!;
+
+	await page.goto('/settings');
+	await hydrated(page);
+	const part = page.getByRole('region', { name: 'Password' });
+	// Closed until asked for: the fields are not in the way of the rest of Settings.
+	await expect(part.getByLabel('Current password', { exact: true })).toBeHidden();
+	await part.getByText('Change password').click();
+	await expect(part.getByText('Signs you out on your other devices.')).toBeVisible();
+	const current = part.getByLabel('Current password', { exact: true });
+	const next = part.getByLabel('New password', { exact: true });
+	await expect(current).toHaveAttribute('autocomplete', 'current-password');
+	await expect(next).toHaveAttribute('autocomplete', 'new-password');
+	await current.fill(FIXTURE_PASSWORD);
+
+	// A new password that breaks a rule: said under its field, with the fields still open. And
+	// a name typed in "About you" and not saved is not written over by that answer.
+	const name = page.getByLabel('Name', { exact: true });
+	await name.fill('Ana typed');
+	const send = part.getByRole('button', { name: 'Change my password' });
+	await next.fill('too-shr');
+	await send.click();
+	await expect(page.locator('#new-password-error')).toHaveText('8 characters or more');
+	await expect(next).toBeFocused();
+	await expect(current).toHaveValue(FIXTURE_PASSWORD);
+	await expect(name).toHaveValue('Ana typed');
+
+	await next.fill(PASSWORD);
+	const release = await holdPosts(page);
+	await send.click();
+	// While the answer is on its way (two hashes): the fields stay open with what was typed, and
+	// the button says it is busy without going `disabled`, so focus stays on it.
+	await expect(send).toHaveAttribute('aria-disabled', 'true');
+	await expect(send).not.toHaveAttribute('disabled');
+	await expect(send).toBeFocused();
+	await expect(current).toBeVisible();
+	await expect(current).toHaveValue(FIXTURE_PASSWORD);
+	await expect(next).toHaveValue(PASSWORD);
+	release();
+
+	await expect(part.getByRole('status')).toHaveText('Password changed.', {
+		timeout: HASH_TIMEOUT
+	});
+	// The fields are emptied and put away again, and focus is on what opens them.
+	await expect(current).toBeHidden();
+	await expect(current).toHaveValue('');
+	await expect(part.locator('summary')).toBeFocused();
+	await expect(name).toHaveValue('Ana typed');
+	const after = seedDb().select().from(passwords).where(eq(passwords.userId, ana.id)).get()!;
+	expect(after.hash).not.toBe(before.hash);
+	// This browser is still Ana's; the other one is not.
+	await page.goto('/');
+	await expect(page.getByRole('heading', { name: 'Hi, Ana' })).toBeVisible();
+	await otherPage.goto('/');
+	await expect(otherPage).toHaveURL('/welcome');
+
+	await hydrated(otherPage);
+	await signInWith(otherPage, username, PASSWORD);
+	await expect(otherPage.getByRole('heading', { name: 'Hi, Ana' })).toBeVisible();
+	await other.close();
+});
+
+test('with no signal, a tap on either password form keeps the page: the fields stay open with what was typed, the reason is said and focus is not lost', async ({
+	page,
+	context,
+	browser
+}) => {
+	// Somebody choosing a username and password.
+	const mira = seedUser({ displayName: 'Mira' });
+	await signIn(context, mira);
+	await page.goto('/settings');
+	await hydrated(page);
+	const form = page.getByRole('form', { name: OFFER });
+	const set = form.getByRole('button', { name: 'Set username and password' });
+	// A name typed in "About you" and not saved: on a page that was loaded as this one (not
+	// arrived at from the feed), a refusal of this form must not write that field again.
+	const name = page.getByLabel('Name', { exact: true });
+	await name.fill('Mira typed');
+	await form.getByLabel('Username').fill('mira.typed');
+	await form.getByLabel('Password', { exact: true }).fill('too-shr');
+	await set.click();
+	await expect(page.locator('#password-error')).toHaveText('8 characters or more');
+	await expect(name).toHaveValue('Mira typed');
+	await form.getByLabel('Password', { exact: true }).fill(PASSWORD);
+
+	await context.setOffline(true);
+	await set.click();
+
+	await expect(form.getByRole('status')).toHaveText(
+		"You're offline, so nothing was saved. Tap again in a moment."
+	);
+	await expect(form.getByRole('status')).toBeVisible();
+	await expect(form.getByLabel('Username')).toHaveValue('mira.typed');
+	await expect(form.getByLabel('Password', { exact: true })).toHaveValue(PASSWORD);
+	await expect(set).toBeFocused();
+	expect(stored(mira).username).toBeNull();
+
+	// Somebody changing their password.
+	const teo = seedUser({
+		displayName: 'Teo',
+		username: uniqueUsername('teo'),
+		password: FIXTURE_PASSWORD
+	});
+	const other = await browser.newContext();
+	await signIn(other, teo);
+	const otherPage = await other.newPage();
+	await otherPage.goto('/settings');
+	await hydrated(otherPage);
+	const part = otherPage.getByRole('region', { name: 'Password' });
+	await part.getByText('Change password').click();
+	const current = part.getByLabel('Current password', { exact: true });
+	const next = part.getByLabel('New password', { exact: true });
+	const change = part.getByRole('button', { name: 'Change my password' });
+	await current.fill(FIXTURE_PASSWORD);
+	await next.fill(PASSWORD);
+	const before = seedDb().select().from(passwords).where(eq(passwords.userId, teo.id)).get()!;
+
+	// Saving "About you", which is another form on the page, leaves this one as it is: open,
+	// with what was typed in it.
+	await otherPage.getByRole('button', { name: 'Save' }).click();
+	await expect(otherPage.getByText('Saved.')).toBeVisible();
+	await expect(current).toBeVisible();
+	await expect(current).toHaveValue(FIXTURE_PASSWORD);
+	await expect(next).toHaveValue(PASSWORD);
+
+	await other.setOffline(true);
+	await change.click();
+
+	await expect(part.getByRole('status')).toHaveText(
+		"You're offline, so your password was not changed. Tap again in a moment."
+	);
+	await expect(part.getByRole('status')).toBeVisible();
+	await expect(current).toBeVisible();
+	await expect(current).toHaveValue(FIXTURE_PASSWORD);
+	await expect(next).toHaveValue(PASSWORD);
+	await expect(change).toBeFocused();
+	expect(seedDb().select().from(passwords).where(eq(passwords.userId, teo.id)).get()).toEqual(
+		before
+	);
+	await other.close();
+});
+
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
 	test.use({ javaScriptEnabled: false });
 
@@ -264,12 +535,12 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await signIn(context, ana);
 		await page.goto('/settings');
 
-		await page.getByLabel('Name').fill('Ana M');
+		await page.getByLabel('Name', { exact: true }).fill('Ana M');
 		await page.getByLabel('Phone number').fill('+1 555 0100');
 		await page.getByRole('button', { name: 'Save' }).click();
 
 		await expect(page.getByText('Saved.')).toBeVisible();
-		await expect(page.getByLabel('Name')).toHaveValue('Ana M');
+		await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Ana M');
 		await expect(page.getByLabel('Phone number')).toHaveValue('+15550100');
 
 		// The fields hold the new values, so a second Save cannot put the old ones back.
@@ -317,14 +588,77 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await signIn(context, ana);
 		await page.goto('/settings');
 
-		await page.getByLabel('Name').fill('Ana M');
+		await page.getByLabel('Name', { exact: true }).fill('Ana M');
 		await page.getByLabel('Phone number').fill('555 0100');
 		await page.getByRole('button', { name: 'Save' }).click();
 
 		await expect(page.getByText('Add your country code, e.g. +44')).toBeVisible();
-		await expect(page.getByLabel('Name')).toHaveValue('Ana M');
+		await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Ana M');
 		await expect(page.getByLabel('Phone number')).toHaveValue('555 0100');
 		expect(stored(ana)).toMatchObject({ displayName: 'Ana M', phone: null });
+	});
+
+	test('choosing a username and password: the page that answers already shows them saved, and the offer is gone from the feed too', async ({
+		page,
+		context
+	}) => {
+		const mira = seedUser({ displayName: 'Mira' });
+		const username = uniqueUsername('mira');
+		await signIn(context, mira);
+		await page.goto('/');
+		await page.getByRole('link', { name: OFFER }).click();
+		const form = page.getByRole('form', { name: OFFER });
+
+		// Refused first: the username comes back in its field, the password does not.
+		await form.getByLabel('Username').fill(username);
+		await form.getByLabel('Password', { exact: true }).fill('too-shr');
+		await form.getByRole('button', { name: 'Set username and password' }).click();
+		await expect(page.locator('#password-error')).toHaveText('8 characters or more');
+		await expect(form.getByLabel('Username')).toHaveValue(username);
+		await expect(form.getByLabel('Password', { exact: true })).toHaveValue('');
+		expect(await page.content()).not.toContain('too-shr');
+
+		await form.getByLabel('Password', { exact: true }).fill(PASSWORD);
+		await tapAndWait(page, form.getByRole('button', { name: 'Set username and password' }));
+
+		await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+		await expect(page.getByText(OFFER)).toHaveCount(0);
+		await expect(page.getByRole('region', { name: 'Password' }).getByLabel('Username')).toHaveValue(
+			username
+		);
+		expect(await page.content()).not.toContain(PASSWORD);
+		expect(stored(mira).username).toBe(username);
+		await page.goto('/');
+		await expect(page.getByRole('heading', { name: 'Hi, Mira' })).toBeVisible();
+		await expect(page.getByText(OFFER)).toHaveCount(0);
+	});
+
+	test('the form sent a second time, when a username and password were chosen meanwhile, says so and changes nothing', async ({
+		page,
+		context
+	}) => {
+		const mira = seedUser({ displayName: 'Mira' });
+		const chosen = uniqueUsername('mira');
+		await signIn(context, mira);
+		await page.goto('/settings');
+		const form = page.getByRole('form', { name: OFFER });
+		await form.getByLabel('Username').fill(uniqueUsername('other'));
+		await form.getByLabel('Password', { exact: true }).fill(PASSWORD);
+		// Chosen in another tab while this form was open.
+		seedDb().update(users).set({ username: chosen }).where(eq(users.id, mira.id)).run();
+
+		await form.getByRole('button', { name: 'Set username and password' }).click();
+
+		// The form is gone, so the reason is under the heading; the username is the first one.
+		await expect(form).toHaveCount(0);
+		await expect(
+			page.getByRole('status').filter({ hasText: 'You already have a username and password' })
+		).toBeVisible();
+		await expect(page.getByText('Saved.')).toHaveCount(0);
+		await expect(page.getByRole('region', { name: 'Password' }).getByLabel('Username')).toHaveValue(
+			chosen
+		);
+		expect(stored(mira).username).toBe(chosen);
 	});
 
 	test('signing out warns first, then revokes the session', async ({ page, context }) => {
@@ -333,7 +667,9 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await page.goto('/settings');
 
 		await page.getByText('Sign out of this device').click();
-		await expect(page.getByText('there is no password to fall back on')).toBeVisible();
+		await expect(
+			page.getByText("Choose a username and password first, or you can't sign back in.")
+		).toBeVisible();
 		await page.getByRole('button', { name: 'Sign out', exact: true }).click();
 
 		await expect(page).toHaveURL('/welcome');
