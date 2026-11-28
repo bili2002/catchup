@@ -296,8 +296,9 @@ function inLanes(pieces: readonly (Box & { slot: WeekSlot })[]): WeekItem[] {
  * - A slot that has ended is not drawn, and neither is anything on the eighth day or later; of a
  *   slot that runs from the seventh day into the eighth, only the seventh day's part is.
  *
- * The axis is the same for all seven days, and never less than 08–23 (see `axisHours`). Where slots coincide, the viewer's
- * own and agreed calls take the first lane, and equals keep the order of `slots` (see `inLanes`).
+ * The axis is the same for all seven days, and never less than 08–23 (see `axisHours`). Where
+ * slots coincide, the viewer's own and agreed calls take the first lane, and equals keep the
+ * order of `slots` (see `inLanes`).
  */
 export function weekLayout(slots: readonly WeekSlot[], tz: string, now: number): WeekLayout {
 	const today = datePartsInZone(now, tz);
