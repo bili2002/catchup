@@ -40,6 +40,7 @@
 	/** Where a slot stands, in a word, for the name a screen reader gives its block. */
 	const STATE: Record<BlockStyle, string> = {
 		open: 'open',
+		joinable: 'open to join',
 		mine: 'open',
 		call: 'call agreed',
 		taken: 'taken',
@@ -373,8 +374,9 @@
 		white-space: nowrap;
 	}
 
-	/* A friend's slot the viewer can take. */
-	.open {
+	/* A friend's slot the viewer can take, or a call between two friends they can join. */
+	.open,
+	.joinable {
 		border-color: var(--color-accent);
 		background: var(--color-accent-soft);
 	}

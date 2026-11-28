@@ -4,17 +4,27 @@
 	import { autoRefresh } from '#lib/auto-refresh.ts';
 	import ClaimedByMe from './ClaimedByMe.svelte';
 	import Closed from './Closed.svelte';
+	import Joinable from './Joinable.svelte';
+	import Joined from './Joined.svelte';
 	import MineClaimed from './MineClaimed.svelte';
 	import MineOpen from './MineOpen.svelte';
 	import OpenSlot from './OpenSlot.svelte';
 	import PushNudge from './PushNudge.svelte';
 	import SharedWithYou from './SharedWithYou.svelte';
-	import { detailFor, headingFor, sharedHeading, statusFor } from './slot-page.ts';
+	import {
+		CLOSED_LINE,
+		detailFor,
+		headingFor,
+		joiningLine,
+		OPENED_LINE,
+		sharedHeading,
+		statusFor
+	} from './slot-page.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 
-	/** How often the page asks again, so a claim, a release or a cancel shows up by itself. */
+	/** How often the page asks again, so a claim, a join, a release or a cancel shows up by itself. */
 	const REFRESH_MS = 15_000;
 
 	const slot = $derived(data.slot);
@@ -24,30 +34,47 @@
 	);
 	const acknowledgement = $derived(statusFor(slot, data.notice));
 
-	// When the slot changes under the viewer (a refresh brought "Bob will call you", or "Ana had
-	// to cancel this one"), only the heading changes, and a screen reader says nothing. The new
-	// heading is then put in the status region as well. After a navigation (the viewer's own
-	// action, or opening the page) SvelteKit announces the page's title, which is the heading, so
-	// nothing is added then.
+	/** Whether the call is open to mutual friends; `null` on a view that is not told. */
+	const opened = $derived(slot && 'opened' in slot ? slot.opened : null);
+
+	// When the slot changes under the viewer (a refresh brought "Bob will call you", "Ana had to
+	// cancel this one", or, once a friend joined, "You start the call"), only the heading changes,
+	// and a screen reader says nothing. The new heading is then put in the status region as well.
+	// After a navigation (the viewer's own action, or opening the page) SvelteKit announces the
+	// page's title, which is the heading, so nothing is added then.
+	//
+	// With one exception: opening a call to mutual friends, and closing it again, leave the
+	// heading as it was, so after the viewer's own tap the title says nothing new. What changed
+	// is then put in the status region: the line now on screen, or that it is closed.
 	let arrived = $state('');
 	let navigating = false;
-	let seenView = untrack(() => data.slot?.view ?? null);
+	let seenHeading = untrack(() => heading);
+	let seenSlot = untrack(() => slot?.id);
+	let seenOpened = untrack(() => opened);
 
 	onNavigate(() => {
 		navigating = true;
 	});
 	afterNavigate(() => {
 		navigating = false;
-		seenView = slot?.view ?? null;
-		arrived = '';
+		seenHeading = heading;
+		const flipped =
+			slot?.id === seenSlot && opened !== null && seenOpened !== null && opened !== seenOpened;
+		arrived = flipped ? (opened ? OPENED_LINE : CLOSED_LINE) : '';
+		seenSlot = slot?.id;
+		seenOpened = opened;
 	});
 	$effect(() => {
-		const view = slot?.view ?? null;
 		const said = heading;
+		const open = opened;
 		untrack(() => {
-			if (view === seenView) return;
-			seenView = view;
-			if (!navigating) arrived = said;
+			// Under way to another page or back from an action: `afterNavigate` has the last word.
+			if (navigating) return;
+			// The other of the two opening or closing the call is noted, not announced.
+			seenOpened = open;
+			if (said === seenHeading) return;
+			seenHeading = said;
+			arrived = said;
 		});
 	});
 
@@ -83,7 +110,14 @@
 		{:else if slot.view === 'open'}
 			<OpenSlot {heading} note={slot.note} />
 		{:else if slot.view === 'claimed-by-me'}
-			<ClaimedByMe {heading} ownerName={slot.ownerName} note={slot.note} contact={slot.contact} />
+			<ClaimedByMe
+				{heading}
+				ownerName={slot.ownerName}
+				note={slot.note}
+				contact={slot.contact}
+				opened={slot.opened}
+				others={slot.others}
+			/>
 		{:else if slot.view === 'mine-open'}
 			<MineOpen {heading} note={slot.note} share={data.share} />
 		{:else if slot.view === 'mine-released'}
@@ -94,6 +128,26 @@
 				claimerName={slot.claimerName}
 				note={slot.note}
 				contact={slot.contact}
+				opened={slot.opened}
+				others={slot.others}
+			/>
+		{:else if slot.view === 'joinable'}
+			<Joinable
+				{heading}
+				ownerName={slot.ownerName}
+				note={slot.note}
+				joining={joiningLine(slot.others, slot.moreCount)}
+			/>
+		{:else if slot.view === 'joined'}
+			<!-- The owner first, then the friend who claimed, then the others who joined. -->
+			<Joined
+				{heading}
+				note={slot.note}
+				people={[
+					{ name: slot.ownerName, contact: slot.contact },
+					{ name: slot.claimerName, contact: slot.claimerContact },
+					...slot.others
+				]}
 			/>
 		{:else}
 			<!-- Taken, or cancelled on the viewer. Who holds a taken slot is not sent here at all. -->

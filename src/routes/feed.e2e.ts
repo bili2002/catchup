@@ -394,9 +394,10 @@ test.describe('on a phone-sized screen', () => {
 		}
 	});
 
-	test('a name that is one long word wraps inside its card, wherever the card says it', async ({
+	test('a name that is one long word wraps inside its card, wherever the card says it, and in the greeting', async ({
 		page,
-		context
+		context,
+		browser
 	}) => {
 		const ana = seedUser({ displayName: 'Ana' });
 		// As long as a name may be, in the widest letter there is.
@@ -422,6 +423,19 @@ test.describe('on a phone-sized screen', () => {
 				.getByRole('article')
 				.evaluateAll((cards) => cards.map((card) => card.scrollWidth - card.clientWidth))
 		).toEqual([0, 0, 0, 0, 0]);
+
+		// The same name in the greeting, on that person's own feed: it wraps there too.
+		const theirs = await browser.newContext({ timezoneId: 'UTC', viewport: page.viewportSize()! });
+		await signIn(theirs, wide);
+		const widePage = await theirs.newPage();
+		await widePage.goto('/');
+		await expect(widePage.getByRole('heading', { level: 1 })).toHaveText(`Hi, ${'W'.repeat(40)}`);
+		expect(
+			await widePage.evaluate(
+				() => document.documentElement.scrollWidth - document.documentElement.clientWidth
+			)
+		).toBe(0);
+		await theirs.close();
 	});
 });
 

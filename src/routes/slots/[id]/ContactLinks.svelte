@@ -4,7 +4,8 @@
 	number, and "Message «name» the way you usually do" when they gave none.
 
 	Props:
-	- `name` — the other person's name.
+	- `name` — the other person's name. It is in what a screen reader calls each link ("WhatsApp
+	  Bob"), since a page may list buttons for several people.
 	- `contact` — theirs from the slot rules; the phone number is the only part shown, and it may
 	  be `null`.
 	- `primary` — the viewer is the one who calls: WhatsApp becomes the biggest thing on the page.
@@ -33,10 +34,18 @@
 			class:big={primary}
 			href="https://wa.me/{whatsAppNumber(contact.phone)}"
 			rel="noreferrer"
+			aria-label="WhatsApp {name}"
 		>
 			WhatsApp
 		</a>
-		<a class="btn btn-block" class:big={primary} href="tel:{contact.phone}">Call</a>
+		<a
+			class="btn btn-block"
+			class:big={primary}
+			href="tel:{contact.phone}"
+			aria-label="Call {name}"
+		>
+			Call
+		</a>
 	</div>
 {:else}
 	<p>Message {name} the way you usually do</p>

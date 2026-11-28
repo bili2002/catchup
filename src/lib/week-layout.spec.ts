@@ -595,6 +595,8 @@ describe('blockStyle', () => {
 				'mine-released',
 				'mine-claimed',
 				'claimed-by-me',
+				'joined',
+				'joinable',
 				'taken',
 				'cancelled-on-me'
 			].map((view) => `${view}: ${blockStyle(view)}`)
@@ -604,13 +606,15 @@ describe('blockStyle', () => {
 			'mine-released: mine',
 			'mine-claimed: call',
 			'claimed-by-me: call',
+			'joined: call',
+			'joinable: joinable',
 			'taken: taken',
 			'cancelled-on-me: cancelled'
 		]);
 	});
 
 	it('draws a view it has never heard of as taken', () => {
-		for (const view of ['joinable', 'joined', 'mine-something-new', '', 'constructor']) {
+		for (const view of ['something-new', 'mine-something-new', '', 'constructor']) {
 			expect(blockStyle(view)).toBe('taken');
 		}
 	});
@@ -651,8 +655,38 @@ describe('weekSlot', () => {
 		]);
 	});
 
+	it('names both people of a call the viewer may join, and hands on no joiner', () => {
+		const row = {
+			id: 'slot-1',
+			ownerName: 'Ana',
+			...times,
+			view: 'joinable',
+			note: 'walking the dog, happy to chat',
+			claimerName: 'Bob',
+			others: [{ name: 'Mira' }],
+			moreCount: 2
+		};
+
+		expect(weekSlot(row)).toEqual({ id: 'slot-1', name: 'Ana & Bob', ...times, style: 'joinable' });
+	});
+
+	it('names who claimed on no other view: a call the viewer joined is the owner’s, drawn as agreed', () => {
+		expect(
+			weekSlot({ id: 'slot-1', ownerName: 'Ana', ...times, view: 'joined', claimerName: 'Bob' })
+		).toEqual({ id: 'slot-1', name: 'Ana', ...times, style: 'call' });
+		expect(
+			weekSlot({
+				id: 'slot-1',
+				ownerName: 'Ana',
+				...times,
+				view: 'mine-claimed',
+				claimerName: 'Bob'
+			}).name
+		).toBe('You');
+	});
+
 	it('gives an unknown view the owner’s name and the taken style', () => {
-		expect(weekSlot({ id: 'slot-1', ownerName: 'Ana', ...times, view: 'joinable' })).toEqual({
+		expect(weekSlot({ id: 'slot-1', ownerName: 'Ana', ...times, view: 'something-new' })).toEqual({
 			id: 'slot-1',
 			name: 'Ana',
 			...times,

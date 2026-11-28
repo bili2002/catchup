@@ -2,16 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb } from '#lib/server/db/open.ts';
 import { addFriendship } from '#lib/server/friends/index.ts';
-import { claimSlot } from '#lib/server/slots/index.ts';
+import { claimSlot, closeToMutuals, joinSlot } from '#lib/server/slots/index.ts';
 import {
 	dayPhrase,
 	describeWhen,
 	detailFor,
+	FULL_MESSAGE,
+	HAS_JOINERS_MESSAGE,
 	headingFor,
+	joiningLine,
 	LOST_RACE_MESSAGE,
 	noticeFor,
 	onAnotherClock,
 	sameClockAt,
+	sameName,
 	sharedHeading,
 	shareText,
 	statusFor,
@@ -89,6 +93,13 @@ describe('wantsNudge', () => {
 		for (const view of ['open', 'taken', 'cancelled-on-me', null] as const) {
 			expect(wantsNudge(view, true), String(view)).toBe(false);
 		}
+	});
+
+	// Pinned for the group notifications issue (#27): a joiner is on the call but is sent nothing
+	// yet, so the line would promise what does not come. That issue turns `joined` on.
+	it('is not yet for someone who joined a call, and never for one who only may', () => {
+		expect(wantsNudge('joined', true)).toBe(false);
+		expect(wantsNudge('joinable', true)).toBe(false);
 	});
 
 	it('is for nobody on a server that cannot send notifications', () => {
@@ -206,6 +217,37 @@ describe('noticeFor', () => {
 		expect(noticeFor(query('claimed=1'), 'mine-claimed')).toBe('claimed');
 	});
 
+	it('acknowledges the group actions the same way', () => {
+		// The last seat went a moment before: a full call is plain "taken" to a mutual friend.
+		expect(noticeFor(query('full=1'), 'taken')).toBe('full');
+		// Off the call: it is theirs to join again, or held by someone who is not their friend.
+		expect(noticeFor(query('left=1'), 'joinable')).toBe('left');
+		expect(noticeFor(query('left=1'), 'taken')).toBe('left');
+		// Closing lost to a joiner, for either of the two who may close.
+		expect(noticeFor(query('kept=1'), 'mine-claimed')).toBe('kept');
+		expect(noticeFor(query('kept=1'), 'claimed-by-me')).toBe('kept');
+		// Opening found someone else holding the slot: only the owner can meet that.
+		expect(noticeFor(query('changed=1'), 'mine-claimed')).toBe('changed');
+	});
+
+	it('ignores a group flag the slot’s state does not bear out', () => {
+		// A seat came free again, or the slot is not theirs to see.
+		expect(noticeFor(query('full=1'), 'joinable')).toBeNull();
+		expect(noticeFor(query('full=1'), 'open')).toBeNull();
+		expect(noticeFor(query('full=1'), null)).toBeNull();
+		// Joined again after leaving, or holding it again; or it opened up or went altogether.
+		expect(noticeFor(query('left=1'), 'joined')).toBeNull();
+		expect(noticeFor(query('left=1'), 'claimed-by-me')).toBeNull();
+		expect(noticeFor(query('left=1'), 'open')).toBeNull();
+		expect(noticeFor(query('left=1'), null)).toBeNull();
+		// Not one of the two who may open and close.
+		for (const view of ['joined', 'joinable', 'taken', 'mine-open', null] as const) {
+			expect(noticeFor(query('kept=1'), view), String(view)).toBeNull();
+			expect(noticeFor(query('changed=1'), view), String(view)).toBeNull();
+		}
+		expect(noticeFor(query('changed=1'), 'claimed-by-me')).toBeNull();
+	});
+
 	it('says nothing without a flag', () => {
 		expect(noticeFor(query(''), 'taken')).toBeNull();
 		expect(noticeFor(query(''), 'open')).toBeNull();
@@ -263,6 +305,67 @@ describe('headingFor', () => {
 		);
 	});
 
+	it('says who starts the call once anyone has joined: the owner, and nobody waits for anybody', () => {
+		const others = [{ name: 'Mira', contact: null }];
+
+		expect(
+			headingFor(
+				{ ...core, view: 'mine-claimed', claimerName: 'Bob', contact, opened: true, others },
+				when,
+				null
+			)
+		).toBe('You start the call between 18:00 and 19:00 today');
+		// The friend who claimed reads what a friend who joined reads, so someone moved into the
+		// claimer's place sees no change, and no screen says that they were.
+		const ownerCalls = "You're in — Ana will call you between 18:00 and 19:00 today";
+		expect(
+			headingFor({ ...core, view: 'claimed-by-me', contact, opened: true, others }, when, null)
+		).toBe(ownerCalls);
+		expect(
+			headingFor(
+				{
+					...core,
+					view: 'joined',
+					claimerName: 'Bob',
+					contact,
+					claimerContact: null,
+					others: []
+				},
+				when,
+				null
+			)
+		).toBe(ownerCalls);
+	});
+
+	it('is the same call between two people while it is only open to join, with nobody in yet', () => {
+		const opened = { opened: true, others: [] };
+
+		expect(
+			headingFor(
+				{ ...core, view: 'mine-claimed', claimerName: 'Bob', contact, ...opened },
+				when,
+				null
+			)
+		).toBe('Bob will call you between 18:00 and 19:00 today');
+		expect(headingFor({ ...core, view: 'claimed-by-me', contact, ...opened }, when, null)).toBe(
+			"It's yours — call Ana between 18:00 and 19:00 today"
+		);
+	});
+
+	it('names both people of a call a mutual friend may join', () => {
+		expect(
+			headingFor(
+				{ ...core, view: 'joinable', claimerName: 'Bob', others: [], moreCount: 0 },
+				when,
+				null
+			)
+		).toBe('Ana and Bob are catching up 18:00–19:00 today');
+	});
+
+	it('tells the friend who lost the last seat so, and nothing of who has it', () => {
+		expect(headingFor({ ...core, view: 'taken' }, when, 'full')).toBe(FULL_MESSAGE);
+	});
+
 	it('carries the day when the slot is not today', () => {
 		const friday = { ...when, day: 'on Friday' };
 
@@ -310,7 +413,35 @@ describe('statusFor and detailFor', () => {
 		);
 	});
 
+	it('acknowledges being off a call that goes on, whichever page that leaves', () => {
+		expect(
+			statusFor({ ...core, view: 'joinable', claimerName: 'Bob', others: [], moreCount: 0 }, 'left')
+		).toBe("You're out.");
+		expect(statusFor({ ...core, view: 'taken' }, 'left')).toBe("You're out.");
+	});
+
+	it('says why a call stayed open, only while someone is on the list', () => {
+		const joinedBy = { opened: true, others: [{ name: 'Mira', contact: null }] };
+
+		expect(statusFor({ ...mineClaimed, ...joinedBy }, 'kept')).toBe(HAS_JOINERS_MESSAGE);
+		expect(statusFor({ ...core, view: 'claimed-by-me', contact, ...joinedBy }, 'kept')).toBe(
+			HAS_JOINERS_MESSAGE
+		);
+		// A flag typed by hand, or the joiner left again.
+		expect(statusFor({ ...mineClaimed, opened: true }, 'kept')).toBe('');
+		expect(statusFor(mineClaimed, 'kept')).toBe('');
+	});
+
+	it('tells the owner who holds the slot now, when it was not opened for the one they were shown', () => {
+		expect(statusFor({ ...mineClaimed, claimerName: 'Mira' }, 'changed')).toBe(
+			"Mira has it now, so it wasn't opened."
+		);
+		// Opened since (a flag left in the address): the line would no longer be true.
+		expect(statusFor({ ...mineClaimed, opened: true }, 'changed')).toBe('');
+	});
+
 	it('has no status line otherwise', () => {
+		expect(statusFor({ ...core, view: 'taken' }, 'full')).toBe('');
 		expect(statusFor({ ...core, view: 'open' }, null)).toBe('');
 		expect(statusFor(mineClaimed, null)).toBe('');
 		expect(statusFor({ ...core, view: 'taken' }, 'lost')).toBe('');
@@ -336,6 +467,81 @@ describe('statusFor and detailFor', () => {
 		expect(detailFor({ ...core, view: 'open' }, when, 'released')).toBe('');
 		expect(detailFor(mineClaimed, when, 'claimed')).toBe('');
 		expect(detailFor({ ...core, view: 'mine-open' }, when, null)).toBe('');
+	});
+});
+
+describe('sameName', () => {
+	it('is true for the name as the page showed it', () => {
+		expect(sameName('Bob', 'Bob')).toBe(true);
+		expect(sameName('Bob  the  Second', 'Bob  the  Second')).toBe(true);
+	});
+
+	it('takes a line break as posted by a browser for the one in the name, and leaves out the edges', () => {
+		expect(sameName('Bob\r\nwith a second line', 'Bob\nwith a second line')).toBe(true);
+		expect(sameName('Bob\rwith a second line', 'Bob\r\nwith a second line')).toBe(true);
+		expect(sameName(' Bob\r\n', 'Bob')).toBe(true);
+		expect(sameName('Bob', '\tBob ')).toBe(true);
+	});
+
+	it('is false for another name, for none, and for anything that is not text', () => {
+		expect(sameName('Mira', 'Bob')).toBe(false);
+		expect(sameName('bob', 'Bob')).toBe(false);
+		expect(sameName('Bob with a second line', 'Bob\nwith a second line')).toBe(false);
+		expect(sameName('', 'Bob')).toBe(false);
+		expect(sameName(null, 'Bob')).toBe(false);
+		expect(sameName(undefined, 'Bob')).toBe(false);
+		expect(sameName(new Blob(['Bob']), 'Bob')).toBe(false);
+	});
+});
+
+describe('joiningLine', () => {
+	const named = (...names: string[]) => names.map((name) => ({ name }));
+
+	it('names the joiners the viewer knows', () => {
+		expect(joiningLine(named('Mira'), 0)).toBe('With Mira');
+		expect(joiningLine(named('Mira', 'Teo'), 0)).toBe('With Mira and Teo');
+		expect(joiningLine(named('Mira', 'Teo', 'Niko'), 0)).toBe('With Mira, Teo and Niko');
+	});
+
+	it('gives only a number for the ones they do not', () => {
+		expect(joiningLine(named('Mira'), 1)).toBe('With Mira and 1 more');
+		expect(joiningLine(named('Mira', 'Teo'), 2)).toBe('With Mira, Teo and 2 more');
+		expect(joiningLine([], 1)).toBe('With 1 other');
+		expect(joiningLine([], 3)).toBe('With 3 others');
+	});
+
+	it('says nothing at all while nobody has joined', () => {
+		expect(joiningLine([], 0)).toBe('');
+	});
+});
+
+describe('FULL_MESSAGE and HAS_JOINERS_MESSAGE', () => {
+	it('are what the group rules tell the friend who lost the last seat, and the one who closed too late', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' });
+		const bob = insertUser(db, { displayName: 'Bob' });
+		// Four joiners fill a call of six. Niko is a friend of both and comes a moment too late.
+		const joiners = ['Mira', 'Teo', 'Mira the second', 'Teo the second'].map((displayName) =>
+			insertUser(db, { displayName })
+		);
+		const niko = insertUser(db, { displayName: 'Niko' });
+		for (const friend of [bob, niko, ...joiners]) addFriendship(db, ana.id, friend.id, NOON);
+		for (const friend of [niko, ...joiners]) addFriendship(db, bob.id, friend.id, NOON);
+		const slot = insertSlot(
+			db,
+			ana.id,
+			{ claimedBy: bob.id, joiners: joiners.map((joiner) => joiner.id) },
+			NOON
+		);
+
+		const late = joinSlot(db, slot.id, niko.id, NOON);
+		expect(!late.ok && late.error).toEqual({ code: 'full', message: FULL_MESSAGE });
+
+		const closed = closeToMutuals(db, slot.id, ana.id, NOON);
+		expect(!closed.ok && closed.error).toEqual({
+			code: 'has_joiners',
+			message: HAS_JOINERS_MESSAGE
+		});
 	});
 });
 

@@ -31,17 +31,18 @@ const AXIS_MIN_HOURS = 6;
 /**
  * How a block is drawn:
  * - `open` — a friend's slot the viewer can take;
+ * - `joinable` — a call between two friends the viewer may join, drawn as `open` is;
  * - `mine` — the viewer's own, nobody has it;
- * - `call` — a call is agreed, the viewer's own slot or a friend's they hold;
+ * - `call` — a call is agreed: the viewer's own slot, a friend's they hold, or one they joined;
  * - `taken` — a friend's slot someone else holds, and anything this file does not know;
  * - `cancelled` — a friend's slot the viewer held, which the friend cancelled.
  */
-export type BlockStyle = 'open' | 'mine' | 'call' | 'taken' | 'cancelled';
+export type BlockStyle = 'open' | 'joinable' | 'mine' | 'call' | 'taken' | 'cancelled';
 
 /** All the week screen may know of one slot. Times are UTC epoch milliseconds. */
 export type WeekSlot = {
 	id: string;
-	/** The owner's display name, or "You". */
+	/** The owner's display name, "You", or both names of a call the viewer may join. */
 	name: string;
 	startsAt: number;
 	endsAt: number;
@@ -93,11 +94,14 @@ export function blockStyle(view: string): BlockStyle {
 	switch (view) {
 		case 'open':
 			return 'open';
+		case 'joinable':
+			return 'joinable';
 		case 'mine-open':
 		case 'mine-released':
 			return 'mine';
 		case 'mine-claimed':
 		case 'claimed-by-me':
+		case 'joined':
 			return 'call';
 		case 'cancelled-on-me':
 			return 'cancelled';
@@ -108,9 +112,11 @@ export function blockStyle(view: string): BlockStyle {
 
 /**
  * What the week screen is given of a feed row, built field by field so that nothing else on the
- * row (its note, who claimed it) can leave with it. The viewer's own slots (the `mine-…` views)
- * are named "You". The parameter is the row's shape rather than its type, so that rows keep
- * fitting when the slot rules add views or fields.
+ * row (its note, who joined it) can leave with it. The viewer's own slots (the `mine-…` views)
+ * are named "You". Who claimed a slot is handed on in one case only: a call the viewer may join
+ * (`joinable`) is named after both its people, "Ana & Bob", which is what makes it worth joining.
+ * The parameter is the row's shape rather than its type, so that rows keep fitting when the slot
+ * rules add views or fields.
  */
 export function weekSlot(row: {
 	id: string;
@@ -118,10 +124,17 @@ export function weekSlot(row: {
 	startsAt: number;
 	endsAt: number;
 	view: string;
+	claimerName?: string;
 }): WeekSlot {
+	const name =
+		row.view === 'joinable' && row.claimerName
+			? `${row.ownerName} & ${row.claimerName}`
+			: row.view.startsWith('mine-')
+				? 'You'
+				: row.ownerName;
 	return {
 		id: row.id,
-		name: row.view.startsWith('mine-') ? 'You' : row.ownerName,
+		name,
 		startsAt: row.startsAt,
 		endsAt: row.endsAt,
 		style: blockStyle(row.view)
