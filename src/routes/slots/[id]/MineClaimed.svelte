@@ -8,6 +8,7 @@
 	the claimer's number becomes the biggest thing on it, and the joiners are listed under it.
 -->
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
 	import type { PersonOnCall } from '#lib/server/slots/index.ts';
 	import ContactLinks from './ContactLinks.svelte';
@@ -22,9 +23,11 @@
 		contact: { phone: string | null };
 		opened: boolean;
 		others: PersonOnCall[];
+		/** The call's chat, placed under the card. */
+		chat?: Snippet;
 	};
 
-	let { heading, claimerName, note, contact, opened, others }: Props = $props();
+	let { heading, claimerName, note, contact, opened, others, chat }: Props = $props();
 
 	/** Somebody joined: more than the two of them are on the call. */
 	const group = $derived(others.length > 0);
@@ -38,6 +41,8 @@
 	<People people={others} />
 	<OpenToMutuals {opened} canClose={!group} otherName={claimerName} expected={claimerName} />
 </div>
+
+{@render chat?.()}
 
 <ConfirmDetails
 	label="Cancel"

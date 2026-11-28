@@ -28,6 +28,57 @@ export function whenText(startsAt: number, endsAt: number, tz: RecipientZone, no
 	return day === 'today' ? range : `${day} ${range}`;
 }
 
+/**
+ * Every format character that changes nothing visible (direction overrides and isolates,
+ * zero-width spaces, the soft hyphen, …), but not those that are part of how something is drawn
+ * and can neither start a line nor reorder anything: the zero-width non-joiner and joiner (a
+ * family emoji, a rainbow flag, Persian and Indic words), the tag characters (the flags of
+ * England, Scotland and Wales) and the Arabic, Syriac and Kaithi marks that are drawn.
+ */
+const DROPPED_FORMAT =
+	/(?!\u200C|\u200D|[\u{E0020}-\u{E007F}\u0600-\u0605\u06DD\u070F\u0890\u0891\u08E2\u{110BD}\u{110CD}])\p{Cf}/gu;
+/** Characters that draw as nothing and are not whitespace: Hangul and Braille blanks, U+FFFC. */
+const BLANK = /[\u115F\u1160\u3164\uFFA0\u2800\uFFFC]/gu;
+
+/**
+ * Text a person typed (a chat message, a display name), made fit for one line of a locked screen:
+ * every run of whitespace (line breaks and the characters that draw as blank included) is one
+ * space, and control characters and the format characters that change nothing visible are
+ * dropped (direction overrides and isolates, zero-width spaces). Without this a message could
+ * draw what looks like a second line, or a second notification, under its own. The format
+ * characters that are part of how something is drawn stay (`DROPPED_FORMAT`). Only the
+ * notification is cleaned: the page shows the text as it was written.
+ *
+ * Used by the chat's notification only, so far: every other title carries names as they are
+ * stored. Any of them can be passed through here.
+ */
+export function lockScreenText(typed: string): string {
+	return (
+		typed
+			.replace(DROPPED_FORMAT, '')
+			.replace(BLANK, ' ')
+			// Line and paragraph separators are whitespace too: the words on each side stay apart.
+			.replace(/\s+/gu, ' ')
+			.replace(/\p{Cc}/gu, '')
+			.replace(/ {2,}/g, ' ')
+			.trim()
+	);
+}
+
+/**
+ * The most of a chat message a notification shows, in characters as people see them (an emoji
+ * made of several code points is one), the "…" of a cut one included.
+ */
+export const CHAT_PUSH_MAX_LENGTH = 120;
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/** `text` whole if it has at most `max` characters, else its first `max - 1` and "…". */
+function cut(text: string, max: number): string {
+	const seen = Array.from(graphemes.segment(text), (part) => part.segment);
+	return seen.length <= max ? text : `${seen.slice(0, max - 1).join('')}…`;
+}
+
 /** One notification per slot on a device: a later one about the same slot replaces it. */
 function forSlot(slot: SlotCore, title: string, body: string): PushPayload {
 	return { title, body, tag: `slot-${slot.id}`, url: `/slots/${slot.id}` };
@@ -178,4 +229,31 @@ export function promotedMessage(
 		`You're calling ${slot.ownerName} now`,
 		`${leaverName} can't make it ${whenText(slot.startsAt, slot.endsAt, tz, now)}.`
 	);
+}
+
+/**
+ * To someone on the call who can read it: `authorName` wrote `text` in the call's chat. Whose
+ * call it is is said by its time alone, in the reader's zone; the message is the body, on one
+ * line and cut short. Neither the slot's note nor a phone number is in it.
+ *
+ * The tag is the chat's own (`chat-<slot id>`), not the slot's: on a device a later message takes
+ * the place of an earlier one of the same chat, and never of "Bob will call you" or "Mira is
+ * joining", which say what the call is.
+ */
+export function chatMessage(
+	slot: SlotCore,
+	authorName: string,
+	text: string,
+	tz: RecipientZone,
+	now: number
+): PushPayload {
+	return {
+		// A name with nothing visible in it gives no " · " standing alone before the time.
+		title: [lockScreenText(authorName), whenText(slot.startsAt, slot.endsAt, tz, now)]
+			.filter(Boolean)
+			.join(' · '),
+		body: cut(lockScreenText(text), CHAT_PUSH_MAX_LENGTH),
+		tag: `chat-${slot.id}`,
+		url: `/slots/${slot.id}`
+	};
 }

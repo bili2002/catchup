@@ -1,15 +1,16 @@
 import { expect, test, type Page } from '@playwright/test';
 import { eq } from 'drizzle-orm';
+import { listMessages } from '#lib/server/chat/index.ts';
 import { slots, type Slot, type User } from '#lib/server/db/schema.ts';
 import { areFriends, listFriends, removeFriendship } from '#lib/server/friends/index.ts';
 import { rotateInviteToken } from '#lib/server/friends/invites.ts';
 import { newId } from '#lib/server/ids.ts';
-import { closeToMutuals, releaseSlot } from '#lib/server/slots/index.ts';
+import { closeToMutuals, joinSlot, releaseSlot } from '#lib/server/slots/index.ts';
 import { joinersOf } from '#lib/server/slots/seats.ts';
 import { formatTime, formatTimeRange } from '#lib/time.ts';
 import { fillJoinForm, tapAndWait } from '../../../../e2e/accounts.ts';
 import { hydrated } from '../../../../e2e/hydration.ts';
-import { befriend, seedDb, seedSlot, seedUser, signIn } from '../../../../e2e/seed.ts';
+import { befriend, seedDb, seedMessage, seedSlot, seedUser, signIn } from '../../../../e2e/seed.ts';
 import { dayPhrase } from './slot-page.ts';
 import { postAction, tomorrowAt } from './slot-test-helpers.ts';
 
@@ -434,8 +435,11 @@ test('a link shared before its owner got a new invite link connects nobody', asy
 });
 
 test('to someone who is not its owner’s friend a slot looks the same whatever became of it, with any `via`', async ({
-	browser
+	browser,
+	baseURL
 }) => {
+	// Several hundred requests: every state at every address, twice over.
+	test.slow();
 	const ana = seedUser({ displayName: ANA, phone: '+15550100' });
 	const bob = seedUser({ displayName: 'Bob' });
 	const niko = seedUser({ displayName: NIKO });
@@ -445,6 +449,8 @@ test('to someone who is not its owner’s friend a slot looks the same whatever 
 	befriend(ana, bob);
 	befriend(ana, teo);
 	removeFriendship(seedDb(), ana.id, teo.id, Date.now());
+	const calls = seedGroupCalls(ana, bob, tomorrowAt(13));
+	const chats = seedCallsWithChat(ana, bob, calls.joiners[0], tomorrowAt(13));
 	const ids = {
 		live: seedOpenSlot(ana).id,
 		claimed: seedSlot(ana, { note: NOTE, startsAt: tomorrowAt(9), claimedBy: bob.id }).id,
@@ -452,11 +458,21 @@ test('to someone who is not its owner’s friend a slot looks the same whatever 
 		ended: seedEndedSlot(ana).id,
 		missing: newId(),
 		// Ana's calls with Bob that mutual friends may join, that one joined, and that are full.
-		...idsOf(seedGroupCalls(ana, bob, tomorrowAt(13)))
+		...idsOf(calls),
+		// And two in whose chat the people on them have written.
+		claimedWithChat: chats.claimedWithChat.id,
+		joinedWithChat: chats.joinedWithChat.id
 	};
 	const replaced = ana.inviteToken;
 	const current = rotateInviteToken(seedDb(), ana.id);
-	const never = [NOTE, '15550100', 'og:', formatTime(tomorrowAt(18), 'UTC'), replaced];
+	const never = [
+		NOTE,
+		'15550100',
+		'og:',
+		formatTime(tomorrowAt(18), 'UTC'),
+		replaced,
+		...OF_A_CHAT
+	];
 
 	for (const viewer of [mira, teo]) {
 		const context = await browser.newContext({ timezoneId: 'UTC' });
@@ -533,10 +549,25 @@ test('to someone who is not its owner’s friend a slot looks the same whatever 
 			expect(offer.data.size, sharer).toBe(1);
 		}
 
+		// Writing to a chat from here is answered as on a slot that was never there, and writes
+		// nothing.
+		for (const id of Object.values(ids)) {
+			expect(
+				await postAction(context.request, `/slots/${id}?/say`, baseURL!, { body: SAID_FROM_OFF }),
+				`${viewer.displayName} ${id}`
+			).toBe(`/slots/${id}`);
+		}
+
 		// All those looks connected nobody.
 		expect(listFriends(seedDb(), viewer.id)).toEqual([]);
 		await context.close();
 	}
+	expect(saidIn(chats.claimedWithChat, ana)).toEqual([SAID_BY_OWNER, SAID_BY_CLAIMER]);
+	expect(saidIn(chats.joinedWithChat, ana)).toEqual([
+		SAID_BY_OWNER,
+		SAID_BY_CLAIMER,
+		SAID_BY_JOINER
+	]);
 });
 
 test('a friend who opens the shared link gets the slot as always, and the token goes nowhere', async ({
@@ -730,10 +761,64 @@ function idsOf(calls: ReturnType<typeof seedGroupCalls>) {
 	return { opened: calls.opened.id, joined: calls.joined.id, full: calls.full.id };
 }
 
-test('to a friend of the owner who is not a friend of whoever claimed, a call looks the same whether it was opened, joined or filled', async ({
+/**
+ * What the people on a call wrote in its chat, for the tests that look for the absence of every
+ * word of it (long, for the reason given at `ANA`), and what someone off the call tries to add.
+ */
+const SAID_BY_OWNER = 'Ringing-you-from-the-kitchen-in-five-minutes';
+const SAID_BY_CLAIMER = 'Give-me-ten-I-am-still-walking-home-with-it';
+const SAID_BY_JOINER = 'Add-me-in-once-the-two-of-you-have-started';
+const SAID_FROM_OFF = 'Written-by-somebody-who-is-not-on-this-call';
+
+/**
+ * Nothing of a chat may reach someone who is not on its call: no word of it, and none of the
+ * names its data goes by (`chat` itself as the page's data has it, in the page and when fetched).
+ * A test below checks that these are indeed what the page of someone on the call holds.
+ */
+const OF_A_CHAT = [
+	SAID_BY_OWNER,
+	SAID_BY_CLAIMER,
+	SAID_BY_JOINER,
+	SAID_FROM_OFF,
+	'authorName',
+	'joinedName',
+	'chat:{',
+	'"chat"'
+];
+
+/**
+ * Two more calls of `owner`'s with `claimer`, at `startsAt` and with the note, in whose chats the
+ * people on them have written: one between the two (`claimedWithChat`), and one that `joiner`, a
+ * friend of both, joined after its first line (`joinedWithChat`), so that the chat as its owner
+ * reads it has a "joined" line too.
+ */
+function seedCallsWithChat(owner: User, claimer: User, joiner: User, startsAt: number) {
+	const call = { note: NOTE, startsAt, claimedBy: claimer.id };
+	// Who reads what goes by these times: each one its own, and all after the claims below.
+	const at = Date.now();
+	const claimedWithChat = seedSlot(owner, call);
+	seedMessage(claimedWithChat, owner, { body: SAID_BY_OWNER, at: at + 1000 });
+	seedMessage(claimedWithChat, claimer, { body: SAID_BY_CLAIMER, at: at + 2000 });
+	const joinedWithChat = seedSlot(owner, { ...call, openedAt: at });
+	seedMessage(joinedWithChat, owner, { body: SAID_BY_OWNER, at: at + 1000 });
+	expect(joinSlot(seedDb(), joinedWithChat.id, joiner.id, at + 2000).ok).toBe(true);
+	seedMessage(joinedWithChat, claimer, { body: SAID_BY_CLAIMER, at: at + 3000 });
+	seedMessage(joinedWithChat, joiner, { body: SAID_BY_JOINER, at: at + 4000 });
+	return { claimedWithChat, joinedWithChat };
+}
+
+/** Every message in the chat of `slot`, as its `owner` reads it. */
+function saidIn(slot: Slot, owner: User): string[] {
+	const chat = listMessages(seedDb(), slot.id, owner.id, Date.now());
+	return (chat?.items ?? []).flatMap((item) => (item.kind === 'message' ? [item.body] : []));
+}
+
+test('to a friend of the owner who is not a friend of whoever claimed, a call looks the same whether it was opened, joined, filled or written in', async ({
 	browser,
 	baseURL
 }) => {
+	// Several hundred requests: every state at every address, for three people.
+	test.slow();
 	const ana = seedUser({ displayName: 'Ana', phone: '+15550100' });
 	const bob = seedUser({ displayName: BOB, phone: '+15550101' });
 	befriend(ana, bob);
@@ -751,13 +836,17 @@ test('to a friend of the owner who is not a friend of whoever claimed, a call lo
 		ok: true,
 		value: { promotedId: first.id }
 	});
+	// With words in their chats: between the two, and with a friend of both who joined.
+	const chats = seedCallsWithChat(ana, bob, calls.joiners[2], startsAt);
 	const states = {
 		claimed: seedSlot(ana, call),
 		opened: calls.opened,
 		joined: calls.joined,
 		full: calls.full,
 		closedAgain,
-		promoted
+		promoted,
+		claimedWithChat: chats.claimedWithChat,
+		joinedWithChat: chats.joinedWithChat
 	};
 	// Niko is Ana's friend and knows nobody else here. Teo is Ana's friend and a friend of one
 	// who joined (the one on the `joined` call, still a joiner on the `promoted` one), but not of
@@ -769,7 +858,7 @@ test('to a friend of the owner who is not a friend of whoever claimed, a call lo
 	befriend(teo, later);
 	// Mira is a friend of both Ana and Bob and on none of the calls. The ones she may join look
 	// different to her, as they should. A full one must not: it is the call that was never
-	// opened, or was closed again, to the byte.
+	// opened, or was closed again, to the byte. And so is one with a chat she is not part of.
 	const mira = seedUser({ displayName: 'Mira' });
 	befriend(ana, mira);
 	befriend(bob, mira);
@@ -778,7 +867,11 @@ test('to a friend of the owner who is not a friend of whoever claimed, a call lo
 	const viewers: { viewer: User; compared: State[]; mayJoinSome: boolean }[] = [
 		{ viewer: niko, compared: everyState, mayJoinSome: false },
 		{ viewer: teo, compared: everyState, mayJoinSome: false },
-		{ viewer: mira, compared: ['claimed', 'closedAgain', 'full'], mayJoinSome: true }
+		{
+			viewer: mira,
+			compared: ['claimed', 'closedAgain', 'full', 'claimedWithChat'],
+			mayJoinSome: true
+		}
 	];
 	const never = [
 		BOB,
@@ -786,12 +879,14 @@ test('to a friend of the owner who is not a friend of whoever claimed, a call lo
 		...['15550100', '15550101', '15550102', '15550103', '15550104', '15550105'],
 		...['claimerName', 'claimerContact', 'moreCount', 'pushReady', 'sharedBy'],
 		'catching up',
-		'mutual friends'
+		'mutual friends',
+		...OF_A_CHAT
 	];
 	const rows = () =>
 		Object.values(states).map((slot) => ({
 			slot: stored(slot),
-			joiners: joinersOf(seedDb(), slot.id)
+			joiners: joinersOf(seedDb(), slot.id),
+			said: saidIn(slot, ana)
 		}));
 	const before = rows();
 	const posts: [string, Record<string, string>][] = [
@@ -799,7 +894,8 @@ test('to a friend of the owner who is not a friend of whoever claimed, a call lo
 		['open', { expected: BOB }],
 		['close', {}],
 		['join', {}],
-		['leave', {}]
+		['leave', {}],
+		['say', { body: SAID_FROM_OFF }]
 	];
 
 	for (const { viewer, compared, mayJoinSome } of viewers) {
@@ -873,6 +969,21 @@ test('to a friend of the owner who is not a friend of whoever claimed, a call lo
 		await context.close();
 	}
 
-	// All of that changed nothing: nobody joined, left, opened or closed anything.
+	// All of that changed nothing: nobody joined, left, opened or closed anything, or wrote a word.
 	expect(rows()).toEqual(before);
+
+	// And what was looked for is what a chat does put in a page: its owner's has every bit of it.
+	const anas = await browser.newContext({ timezoneId: 'UTC' });
+	await signIn(anas, ana);
+	const { id } = chats.joinedWithChat;
+	const html = await (await anas.request.get(`/slots/${id}`)).text();
+	const data = await (await anas.request.get(`/slots/${id}/__data.json`)).text();
+	const written = [SAID_BY_OWNER, SAID_BY_CLAIMER, SAID_BY_JOINER, 'authorName', 'joinedName'];
+	for (const present of written) {
+		expect(html, present).toContain(present);
+		expect(data, present).toContain(present);
+	}
+	expect(html).toContain('chat:{');
+	expect(data).toContain('"chat"');
+	await anas.close();
 });

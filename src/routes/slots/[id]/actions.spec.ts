@@ -1,5 +1,6 @@
-import { isRedirect } from '@sveltejs/kit';
+import { isActionFailure, isRedirect } from '@sveltejs/kit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { listMessages, postMessage } from '#lib/server/chat/index.ts';
 import { insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
 import { getDb } from '#lib/server/db/index.ts';
 import type { Slot, User } from '#lib/server/db/schema.ts';
@@ -26,13 +27,47 @@ const hooks = vi.hoisted(() => {
 		notifySlotCancelled: hook(),
 		notifySlotOpened: hook(),
 		notifySlotJoined: hook(),
-		notifySlotLeft: hook()
+		notifySlotLeft: hook(),
+		notifyChatMessage: hook()
 	};
 });
 vi.mock('#lib/server/notify.ts', () => ({ ...hooks, pushSetup: () => null }));
 
+// The chat rules as they are, watched: `?/say` must not even ask them for someone off the call.
+vi.mock('#lib/server/chat/index.ts', async (original) => {
+	const real = await original<typeof import('#lib/server/chat/index.ts')>();
+	return { ...real, postMessage: vi.fn(real.postMessage) };
+});
+
 type Action = Exclude<keyof typeof actions, 'connect'>;
 type ActionEvent = Parameters<(typeof actions)[Action]>[0];
+
+/**
+ * `user` posts `form` to `?/<action>` of the slot: the address the action sends them on to, or
+ * what it answered with instead of a redirect (only `say` does, when it refuses a message).
+ */
+async function answer(
+	action: Action,
+	slot: Slot,
+	user: User | null,
+	form: Record<string, string | Blob> = {}
+): Promise<unknown> {
+	const url = new URL(`http://localhost/slots/${slot.id}?/${action}`);
+	const body = new FormData();
+	for (const [name, value] of Object.entries(form)) body.set(name, value);
+	const event = {
+		locals: { user, sessionId: null, tz: 'UTC' },
+		params: { id: slot.id },
+		url,
+		request: new Request(url, { method: 'POST', body })
+	} as unknown as ActionEvent;
+	try {
+		return await actions[action](event);
+	} catch (thrown) {
+		if (isRedirect(thrown)) return thrown.location.replace(`/slots/${slot.id}`, '');
+		throw thrown;
+	}
+}
 
 /** `user` posts `form` to `?/<action>` of the slot; the address the action sends them on to. */
 async function post(
@@ -41,20 +76,9 @@ async function post(
 	user: User | null,
 	form: Record<string, string> = {}
 ): Promise<string> {
-	const url = new URL(`http://localhost/slots/${slot.id}?/${action}`);
-	const event = {
-		locals: { user, sessionId: null, tz: 'UTC' },
-		params: { id: slot.id },
-		url,
-		request: new Request(url, { method: 'POST', body: new URLSearchParams(form) })
-	} as unknown as ActionEvent;
-	try {
-		await actions[action](event);
-	} catch (thrown) {
-		if (isRedirect(thrown)) return thrown.location.replace(`/slots/${slot.id}`, '');
-		throw thrown;
-	}
-	throw new Error(`?/${action} did not redirect`);
+	const answered = await answer(action, slot, user, form);
+	if (typeof answered !== 'string') throw new Error(`?/${action} did not redirect`);
+	return answered;
 }
 
 /** Every hook call since the last look, as `[hook, ...arguments]`. */
@@ -208,6 +232,92 @@ describe('the slot page tells the notification hooks what only it knows', () => 
 		expect(called()).toEqual([['notifySlotLeft', slot.id, mira.id]]);
 
 		expect(await post('leave', slot, mira)).toBe('');
+		expect(called()).toEqual([]);
+	});
+
+	it('say: who wrote which message, once it is written; not for a refused one, or from off the call', async () => {
+		const slot = slotOf({ claimedBy: bob.id, joiners: [mira.id] });
+		const bodies = () =>
+			listMessages(getDb(), slot.id, ana.id, Date.now())!.items.flatMap((item) =>
+				item.kind === 'message' ? [item.body] : []
+			);
+
+		// Niko is not on the call: the redirect every action gives, whatever he sends, and no word
+		// of why. The same for someone on a slot nobody holds, and for nobody signed in.
+		// The chat rules are not even asked then (so the time a refusal takes says nothing about
+		// the call): not by a friend of the owner off the call, by someone who is nobody's friend
+		// here, on an open slot, on a cancelled one, or on one that was never there.
+		const stranger = insertUser(getDb(), { displayName: 'Teo' });
+		vi.mocked(postMessage).mockClear();
+		expect(await post('say', slot, niko, { body: 'hello' })).toBe('');
+		expect(await post('say', slot, niko, { body: '' })).toBe('');
+		expect(await post('say', slot, niko, { body: 'x'.repeat(3000) })).toBe('');
+		expect(await post('say', slot, stranger, { body: 'hello' })).toBe('');
+		expect(await post('say', slotOf(), ana, { body: 'hello' })).toBe('');
+		expect(await post('say', slotOf({ status: 'cancelled' }), ana, { body: 'hello' })).toBe('');
+		expect(await post('say', { ...slot, id: 'no-such-slot' }, bob, { body: 'hello' })).toBe('');
+		expect(await post('say', slot, null, { body: 'hello' })).toBe('/welcome');
+		expect(postMessage).not.toHaveBeenCalled();
+		expect(called()).toEqual([]);
+		expect(bodies()).toEqual([]);
+
+		expect(await post('say', slot, bob, { body: '  Calling in 5 ' })).toBe('');
+		expect(postMessage).toHaveBeenCalledTimes(1);
+		expect(bodies()).toEqual(['Calling in 5']);
+		// The hook is handed the id of the message that was written, to look it up by.
+		const [[hook, slotId, authorId, messageId]] = called();
+		expect([hook, slotId, authorId]).toEqual(['notifyChatMessage', slot.id, bob.id]);
+		expect(
+			listMessages(getDb(), slot.id, ana.id, Date.now())!.items.find(
+				(item) => item.kind === 'message' && item.id === messageId
+			)
+		).toMatchObject({ authorName: 'Bob', body: 'Calling in 5' });
+
+		// A joiner and the owner write too.
+		expect(await post('say', slot, mira, { body: 'ok' })).toBe('');
+		expect(await post('say', slot, ana, { body: 'ok!' })).toBe('');
+		expect(called().map(([name, , author]) => [name, author])).toEqual([
+			['notifyChatMessage', mira.id],
+			['notifyChatMessage', ana.id]
+		]);
+	});
+
+	it('say: a refused message comes back with its text and the reason, and tells nobody', async () => {
+		const slot = slotOf({ claimedBy: bob.id });
+		const refused = async (form: Record<string, string | Blob>) => {
+			const answered = await answer('say', slot, bob, form);
+			if (!isActionFailure(answered)) throw new Error('?/say did not refuse');
+			return [answered.status, answered.data];
+		};
+
+		expect(await refused({ body: ' \t ' })).toEqual([
+			400,
+			{ say: { body: ' \t ', message: 'Type a message' } }
+		]);
+		// No field at all is an empty message, not a crash.
+		expect(await refused({})).toEqual([400, { say: { body: '', message: 'Type a message' } }]);
+		expect(await refused({ body: 'a'.repeat(501) })).toEqual([
+			400,
+			{ say: { body: 'a'.repeat(501), message: 'Keep it to 500 characters or fewer' } }
+		]);
+		// Far too long: the reason, and the first 2000 characters of it.
+		expect(await refused({ body: 'ab'.repeat(5000) })).toEqual([
+			400,
+			{ say: { body: 'ab'.repeat(1000), message: 'Keep it to 500 characters or fewer' } }
+		]);
+
+		expect(called()).toEqual([]);
+		expect(listMessages(getDb(), slot.id, ana.id, Date.now())!.items).toEqual([]);
+	});
+
+	it('say: a file where the text should be is an empty message, not a crash', async () => {
+		const slot = slotOf({ claimedBy: bob.id });
+
+		const answered = await answer('say', slot, bob, { body: new Blob(['hello']) });
+
+		expect(isActionFailure(answered) && answered.data).toEqual({
+			say: { body: '', message: 'Type a message' }
+		});
 		expect(called()).toEqual([]);
 	});
 });

@@ -135,6 +135,30 @@ export function whatsAppNumber(phone: string): string {
 	return phone.replace(/\D/g, '');
 }
 
+/**
+ * How much of a refused chat message is sent back to the field it was typed in, in characters
+ * (code points). Four times the longest message there can be: enough to mend anything a person
+ * typed, and it keeps a pasted book from coming back in the page.
+ */
+export const KEPT_TEXT_MAX = 2000;
+
+/** What goes back into the chat field after a refused send: `typed`, or its first 2000 characters. */
+export function keptText(typed: string): string {
+	// A character is one or two UTF-16 units, so the first 2000 lie within the first 4000 units.
+	const points = [...typed.slice(0, 2 * KEPT_TEXT_MAX)];
+	const whole = typed.length <= 2 * KEPT_TEXT_MAX && points.length <= KEPT_TEXT_MAX;
+	return whole ? typed : points.slice(0, KEPT_TEXT_MAX).join('');
+}
+
+/**
+ * What the chat field holds once `sent` has been sent: nothing, or what the person went on typing
+ * after it while the post was under way. `field` is what it holds now. A field that no longer
+ * begins with what was sent was rewritten meanwhile, and is left as it is.
+ */
+export function afterSending(field: string, sent: string): string {
+	return field.startsWith(sent) ? field.slice(sent.length).trimStart() : field;
+}
+
 /** What the two people of a call read on it once it is open to the friends they both have. */
 export const OPENED_LINE = 'Open to mutual friends';
 

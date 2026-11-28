@@ -11,10 +11,14 @@
 //
 // Nobody is told about what they did themselves. Nobody is told that a call was closed to mutual
 // friends again, or that two people stopped being friends: there is no hook for either.
+//
+// A message in a call's chat is told here too (`announceChatMessage`), by the same rule and one
+// more: the reader must be able to read that very message. It has a tag and a topic of its own.
 
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { PushPayload } from '#lib/push/payload.ts';
+import { listMessages } from '#lib/server/chat/index.ts';
 import type { Db } from '#lib/server/db/open.ts';
 import {
 	pushSubscriptions,
@@ -27,6 +31,7 @@ import { listFriends } from '#lib/server/friends/index.ts';
 import {
 	cancelledMessage,
 	cantMakeItMessage,
+	chatMessage,
 	claimedMessage,
 	joinableMessage,
 	joinedMessage,
@@ -96,6 +101,14 @@ export const OPENED_BY_OWNER_PUSH_WINDOW_MS = 6 * HOUR_MS;
 export const OPENED_PAIR_PUSH_LIMIT = 3;
 export const SEAT_PUSH_LIMIT = 4;
 
+/**
+ * THE CAP ON CHAT MESSAGES. One person is rung about one call's chat at most once in this long
+ * (`push-chat:<slot>:<person>`, `allow()`'s count like the others: in memory, a fixed window from
+ * the message that rang them, spent only when they would be rung). Three quick lines from a
+ * friend buzz a phone once; the rest are on the page, which asks again every few seconds.
+ */
+export const CHAT_PUSH_WINDOW_MS = 60 * 1000;
+
 /** The shortest time a push service is asked to keep a message: a slot may end any minute. */
 const MIN_TTL_SECONDS = 60;
 
@@ -112,7 +125,8 @@ const SWITCH = {
 	cancelled: 'notifyActivity',
 	opened: 'notifyActivity',
 	joined: 'notifyActivity',
-	left: 'notifyActivity'
+	left: 'notifyActivity',
+	chat: 'notifyActivity'
 } as const satisfies Record<string, 'notifyNewSlots' | 'notifyActivity'>;
 
 type Kind = keyof typeof SWITCH;
@@ -139,6 +153,15 @@ function partiesOf(db: Db, slotId: string) {
  */
 export function topicFor(slotId: string): string {
 	return createHash('sha256').update(slotId).digest('base64url').slice(0, 32);
+}
+
+/**
+ * The push service's `Topic` for a slot's chat: a chat message waiting there is replaced by a
+ * later one of the same chat, and never replaces (or is replaced by) news of the slot itself,
+ * which has `topicFor`. A hash for the reason given there.
+ */
+export function chatTopicFor(slotId: string): string {
+	return createHash('sha256').update(`chat:${slotId}`).digest('base64url').slice(0, 32);
 }
 
 /**
@@ -199,7 +222,8 @@ function gather(
 /**
  * Sends every message and waits for all of them. One browser's failure never stops the others;
  * `deliver` logs and records each. A message waits at the push service until the slot ends, and
- * replaces an earlier one about the same slot that is still waiting there.
+ * replaces an earlier one with the same `topic` that is still waiting there: the slot's, unless
+ * the caller gives another.
  */
 async function sendAll(
 	db: Db,
@@ -207,12 +231,13 @@ async function sendAll(
 	kind: Kind,
 	slot: SlotCore,
 	targets: Target[],
-	now: number
+	now: number,
+	topic: string = topicFor(slot.id)
 ): Promise<void> {
 	const options = {
 		label: kind,
 		ttlSeconds: Math.max(MIN_TTL_SECONDS, Math.ceil((slot.endsAt - now) / 1000)),
-		topic: topicFor(slot.id)
+		topic
 	};
 	const outcomes = await Promise.allSettled(
 		targets.map(({ row, payload }) => deliver(db, sender, row, payload, options, now))
@@ -459,4 +484,51 @@ export async function announceLeft(
 		return;
 	}
 	await sendAll(db, sender, 'left', told.slot, told.targets, now);
+}
+
+/**
+ * `authorId` wrote message `messageId` in the chat of the call on slot `slotId`: tells the other
+ * people on the call who can read it, on devices with "Activity" on.
+ *
+ * Each of them is asked about twice, at the moment of sending: the slot rules must show them the
+ * call (`gather`), and the chat rules must give them this very message (`listMessages`), from
+ * which the author's name and the text are taken. So someone who came on the call after it was
+ * written, who has left, or whom the owner unfriended is told nothing, and neither is anyone once
+ * the slot is cancelled, open again or over. Never the author.
+ *
+ * How often: see `CHAT_PUSH_WINDOW_MS`. One person being over their count stops nobody else's.
+ */
+export async function announceChatMessage(
+	db: Db,
+	sender: Sender,
+	slotId: string,
+	authorId: string,
+	messageId: string,
+	now: number
+): Promise<void> {
+	// Empty when the slot is not a call any more (cancelled, or open again).
+	const others = peopleOnCall(db, slotId)
+		.map((person) => person.userId)
+		.filter((personId) => personId !== authorId);
+	// Everything is decided before anything is sent: a send takes time, and the call can change.
+	let slot: SlotCore | null = null;
+	const targets: Target[] = [];
+	for (const personId of others) {
+		const told = gather(db, slotId, [personId], 'chat', now, (seen) => {
+			// A deliberate second lock: `listMessages` answers `null` for the same people, but the
+			// chat rules are then not even asked about someone the slot rules keep off the call.
+			if (!isOnCall(seen)) return null;
+			const message = listMessages(db, slotId, personId, now)?.items.find(
+				(item) => item.kind === 'message' && item.id === messageId
+			);
+			// `mine`: the author is never told, whoever the caller said wrote it.
+			if (message?.kind !== 'message' || message.mine) return null;
+			return (tz) => chatMessage(seen, message.authorName, message.body, tz, now);
+		});
+		if (!told.slot || told.targets.length === 0) continue;
+		if (!allow(`push-chat:${slotId}:${personId}`, 1, CHAT_PUSH_WINDOW_MS, now)) continue;
+		slot = told.slot;
+		targets.push(...told.targets);
+	}
+	if (slot) await sendAll(db, sender, 'chat', slot, targets, now, chatTopicFor(slotId));
 }
