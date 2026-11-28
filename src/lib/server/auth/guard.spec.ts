@@ -9,6 +9,7 @@ describe('isPublicRoute', () => {
 		'/join',
 		'/join/[token]',
 		'/join/challenge',
+		'/@[username]',
 		'/device/[token]',
 		'/slots/[id]',
 		'/reset/[token]'
