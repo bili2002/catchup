@@ -582,9 +582,7 @@ describe('a call opened to mutual friends', () => {
 				// ... and is Ana's and Bob's: with Teo in Bob's place, it is another call.
 				done(releaseSlot(db, slot.id, bob.id, late(1)));
 				done(claimSlot(db, slot.id, teo.id, late(2)));
-				expect(await open(slot.id, late(3), teo)).toMatchObject({
-					Ana: expect.stringMatching(/^Teo opened your catch-up /)
-				});
+				expect((await open(slot.id, late(3), teo)).Ana).toMatch(/^Teo opened your catch-up /);
 			});
 
 			it('tells the friends of a later claimer of the same slot, once too', async () => {

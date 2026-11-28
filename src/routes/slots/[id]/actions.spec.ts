@@ -17,15 +17,18 @@ vi.mock('#lib/server/db/index.ts', async () => {
 	return { getDb: () => db };
 });
 
-const hooks = vi.hoisted(() => ({
-	notifySlotPosted: vi.fn(),
-	notifySlotClaimed: vi.fn(),
-	notifySlotReleased: vi.fn(),
-	notifySlotCancelled: vi.fn(),
-	notifySlotOpened: vi.fn(),
-	notifySlotJoined: vi.fn(),
-	notifySlotLeft: vi.fn()
-}));
+const hooks = vi.hoisted(() => {
+	const hook = () => vi.fn<(...given: unknown[]) => void>();
+	return {
+		notifySlotPosted: hook(),
+		notifySlotClaimed: hook(),
+		notifySlotReleased: hook(),
+		notifySlotCancelled: hook(),
+		notifySlotOpened: hook(),
+		notifySlotJoined: hook(),
+		notifySlotLeft: hook()
+	};
+});
 vi.mock('#lib/server/notify.ts', () => ({ ...hooks, pushSetup: () => null }));
 
 type Action = Exclude<keyof typeof actions, 'connect'>;
