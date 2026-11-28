@@ -286,6 +286,16 @@ describe('a name stored before names were cleaned (#42)', () => {
 	const INVISIBLE = '\u200D\u202E\u3164';
 	const UNSAFE = /[\p{Cc}\u2028\u2029\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
 
+	/** The call as its owner sees it, with `claimerName` as the claimer's name. */
+	const ownerWith = (claimerName: string): OnCall => ({
+		...slot,
+		view: 'mine-claimed',
+		claimerName,
+		contact,
+		opened: true,
+		others: []
+	});
+
 	/** Every notification that carries a name, with `name` in each of its places. */
 	function everyNotification(name: string): PushPayload[] {
 		return [
@@ -295,7 +305,7 @@ describe('a name stored before names were cleaned (#42)', () => {
 			cancelledMessage({ ...slot, ownerName: name }, 'UTC', NOW),
 			openedMessage(slot, name, 'UTC', NOW),
 			joinableMessage({ ...slot, ownerName: name, claimerName: name }, 'UTC', NOW),
-			joinedMessage({ ...asOwner(), claimerName: name }, name, 'UTC', NOW),
+			joinedMessage(ownerWith(name), name, 'UTC', NOW),
 			joinedMessage({ ...asClaimer(), ownerName: name }, 'Mira', 'UTC', NOW),
 			cantMakeItMessage({ ...asJoiner(), ownerName: name }, name, 'UTC', NOW),
 			promotedMessage({ ...slot, ownerName: name }, name, 'UTC', NOW)
@@ -311,7 +321,7 @@ describe('a name stored before names were cleaned (#42)', () => {
 		expect(promotedMessage(slot, FORGED, 'UTC', NOW).body).toBe(
 			`${ONE_LINE} can't make it 16:00–17:00.`
 		);
-		expect(whoCalls({ ...asOwner(), claimerName: FORGED })).toBe(`${ONE_LINE} will call you`);
+		expect(whoCalls(ownerWith(FORGED))).toBe(`${ONE_LINE} will call you`);
 	});
 
 	it('is "Someone" in a sentence when nothing of it is visible', () => {

@@ -21,7 +21,7 @@ const BLANK = /[\u115F\u1160\u3164\uFFA0\u2800\uFFFC]/gu;
  * the keycap after a digit, # or * (the keycap emoji).
  */
 const DROPPED_INVISIBLE =
-	/(?<![0-9#*]\uFE0F?)\u20E3|(?![\u200C\u200D\u180B-\u180D\u180F\uFE00-\uFE0F\u{E0020}-\u{E007F}\u{E0100}-\u{E01EF}\u20E3])[\p{Default_Ignorable_Code_Point}\p{Me}]/gu;
+	/(?<![0-9#*]\uFE0F?)\u20E3|(?!\u200C|\u200D|\u20E3|[\u180B-\u180D]|\u180F|[\uFE00-\uFE0F]|[\u{E0020}-\u{E007F}]|[\u{E0100}-\u{E01EF}])[\p{Default_Ignorable_Code_Point}\p{Me}]/gu;
 /** A run of combining marks, with the joiners and tags that may stand between them. */
 const MARK_RUN = /[\p{M}\p{Cf}]{5,}/gu;
 /** No script puts more on one letter: Hebrew with a vowel, a dagesh and cantillation has four. */
