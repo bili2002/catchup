@@ -108,6 +108,7 @@ export const actions: Actions = {
 				tz: event.cookies.get(TZ_COOKIE),
 				credentials: { username: typed.username, password: text(form, 'password') }
 			},
+			clientAddress(event),
 			now
 		);
 		if (!joined.ok) {

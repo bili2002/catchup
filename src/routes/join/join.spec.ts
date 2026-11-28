@@ -1,11 +1,13 @@
 import { isActionFailure, isRedirect, type Cookies } from '@sveltejs/kit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { busy } from '#lib/server/accounts/hash-gate.ts';
 import { verifySignIn } from '#lib/server/accounts/index.ts';
 import { getUserBySessionToken, SESSION_COOKIE } from '#lib/server/auth/index.ts';
 import { insertUser } from '#lib/server/db/fixtures.ts';
 import { getDb } from '#lib/server/db/index.ts';
 import { friendships, passwords, sessions, users, type User } from '#lib/server/db/schema.ts';
 import { addFriendship, areFriends } from '#lib/server/friends/index.ts';
+import { INVITE_TAKEN_ADDRESS_LIMIT } from '#lib/server/friends/invites.ts';
 import { resetRateLimits } from '#lib/server/rate-limit.ts';
 import { actions, load } from './[token]/+page.server.ts';
 
@@ -26,7 +28,12 @@ const PASSWORD = 'tomato soup 42';
 type LoadEvent = Parameters<typeof load>[0];
 type ActionEvent = Parameters<typeof actions.join>[0];
 
-function eventFor(token: string, options: { me?: User; next?: string; form?: URLSearchParams }) {
+const ADDRESS = '203.0.113.7';
+
+function eventFor(
+	token: string,
+	options: { me?: User; next?: string; form?: URLSearchParams; address?: string }
+) {
 	const jar = new Map<string, string>();
 	const query = options.next === undefined ? '' : `?next=${encodeURIComponent(options.next)}`;
 	const url = new URL(`http://localhost/join/${token}${query}`);
@@ -40,7 +47,7 @@ function eventFor(token: string, options: { me?: User; next?: string; form?: URL
 			set: (name: string, value: string) => void jar.set(name, value),
 			delete: (name: string) => void jar.delete(name)
 		} as unknown as Cookies,
-		getClientAddress: () => '203.0.113.7'
+		getClientAddress: () => options.address ?? ADDRESS
 	};
 	return { jar, event };
 }
@@ -61,9 +68,10 @@ async function open(token: string, options: { me?: User; next?: string } = {}) {
 async function join(
 	token: string,
 	fields: { name?: string; username?: string; password?: string; next?: string },
-	me?: User
+	me?: User,
+	address?: string
 ) {
-	const { jar, event } = eventFor(token, { me, form: new URLSearchParams(fields) });
+	const { jar, event } = eventFor(token, { me, form: new URLSearchParams(fields), address });
 	try {
 		return { jar, result: await actions.join(event as unknown as ActionEvent) };
 	} catch (thrown) {
@@ -109,7 +117,7 @@ describe('the setup link, on a database nobody has joined', () => {
 		const again = await verifySignIn(
 			getDb(),
 			{ username: 'ana.m', password: PASSWORD },
-			'203.0.113.7',
+			ADDRESS,
 			Date.now()
 		);
 		expect(again).toMatchObject({ ok: true, value: { id: signedIn?.user.id } });
@@ -202,6 +210,46 @@ describe("a friend's invite link", () => {
 		);
 
 		expect(refused.data).toMatchObject({ username: '', field: 'username' });
+	});
+
+	it('answers past the limit on "taken" answers as a busy server, about no field, for that address only', async () => {
+		const ana = insertUser(getDb(), { displayName: 'Ana', username: 'ana.m' });
+		const asking = { name: 'Mira', username: 'ana.m', password: PASSWORD, next: '/friends' };
+		for (let i = 0; i < INVITE_TAKEN_ADDRESS_LIMIT; i++) {
+			expect(refusal(await join(ana.inviteToken, asking))).toMatchObject({
+				status: 400,
+				data: { code: 'username_taken' }
+			});
+		}
+
+		for (const username of ['ana.m', 'free.username']) {
+			const limited = await join(ana.inviteToken, { ...asking, username });
+			expect(refusal(limited), username).toEqual({
+				status: 503,
+				data: {
+					name: 'Mira',
+					username,
+					next: '/friends',
+					field: null,
+					code: 'refused',
+					message: busy().error.message
+				}
+			});
+			expect(limited.jar.has(SESSION_COOKIE)).toBe(false);
+		}
+		expect(everyone()).toHaveLength(1);
+		expect(getDb().select().from(passwords).all()).toEqual([]);
+
+		// The address the action read is the one counted: another one joins.
+		const elsewhere = await join(ana.inviteToken, asking, undefined, '198.51.100.9');
+		expect(refusal(elsewhere)).toMatchObject({ status: 400, data: { code: 'username_taken' } });
+		const joined = await join(
+			ana.inviteToken,
+			{ ...asking, username: 'mira.m' },
+			undefined,
+			'198.51.100.9'
+		);
+		expect(isRedirect(joined.thrown) && joined.thrown.location).toBe('/friends');
 	});
 
 	it('connects a browser that is signed in already, and makes no second person', async () => {
