@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -27,6 +28,10 @@ if (!process.env.CATCHUP_E2E_VAPID_PUBLIC_KEY) {
 	process.env.CATCHUP_E2E_VAPID_PRIVATE_KEY = keys.privateKey;
 }
 
+// The sign-up page's bot check signs its challenges with a key made for this run, kept nowhere.
+// Without one the server keeps sign-up closed.
+process.env.CATCHUP_E2E_ALTCHA_KEY ??= randomBytes(48).toString('base64');
+
 const port = 4173;
 
 export default defineConfig({
@@ -41,7 +46,8 @@ export default defineConfig({
 			DATABASE_URL: process.env.DATABASE_URL,
 			VAPID_PUBLIC_KEY: process.env.CATCHUP_E2E_VAPID_PUBLIC_KEY,
 			VAPID_PRIVATE_KEY: process.env.CATCHUP_E2E_VAPID_PRIVATE_KEY!,
-			VAPID_SUBJECT: 'https://catchup.example'
+			VAPID_SUBJECT: 'https://catchup.example',
+			ALTCHA_HMAC_KEY: process.env.CATCHUP_E2E_ALTCHA_KEY
 		}
 	},
 	testMatch: '**/*.e2e.{ts,js}'

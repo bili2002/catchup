@@ -3,14 +3,22 @@ import { eq } from 'drizzle-orm';
 import { listMessages } from '#lib/server/chat/index.ts';
 import { slots, type Slot, type User } from '#lib/server/db/schema.ts';
 import { areFriends, listFriends, removeFriendship } from '#lib/server/friends/index.ts';
-import { rotateInviteToken } from '#lib/server/friends/invites.ts';
+import { rotateInviteToken, signUp } from '#lib/server/friends/invites.ts';
 import { newId } from '#lib/server/ids.ts';
 import { closeToMutuals, joinSlot, releaseSlot } from '#lib/server/slots/index.ts';
 import { joinersOf } from '#lib/server/slots/seats.ts';
 import { formatTime, formatTimeRange } from '#lib/time.ts';
-import { fillJoinForm, tapAndWait } from '../../../../e2e/accounts.ts';
+import { fillJoinForm, PASSWORD, tapAndWait, uniqueUsername } from '../../../../e2e/accounts.ts';
 import { hydrated } from '../../../../e2e/hydration.ts';
-import { befriend, seedDb, seedMessage, seedSlot, seedUser, signIn } from '../../../../e2e/seed.ts';
+import {
+	befriend,
+	FIXTURE_PASSWORD,
+	seedDb,
+	seedMessage,
+	seedSlot,
+	seedUser,
+	signIn
+} from '../../../../e2e/seed.ts';
 import { dayPhrase } from './slot-page.ts';
 import { postAction, tomorrowAt } from './slot-test-helpers.ts';
 
@@ -434,7 +442,7 @@ test('a link shared before its owner got a new invite link connects nobody', asy
 	await expect(title(page)).toHaveText(GONE);
 });
 
-test('to someone who is not its owner’s friend a slot looks the same whatever became of it, with any `via`', async ({
+test('to someone who is not its owner’s friend a slot looks the same whatever became of it, with any `via`; to somebody who signed up and connected with nobody, exactly as to them', async ({
 	browser,
 	baseURL
 }) => {
@@ -443,7 +451,22 @@ test('to someone who is not its owner’s friend a slot looks the same whatever 
 	const ana = seedUser({ displayName: ANA, phone: '+15550100' });
 	const bob = seedUser({ displayName: 'Bob' });
 	const niko = seedUser({ displayName: NIKO });
-	const mira = seedUser({ displayName: 'Mira' });
+	// An ordinary account that is nobody's friend, and one made on the sign-up page (by the very
+	// function, from this process: no sign-up of the server's is spent) that connected with nobody.
+	const mira = seedUser({
+		displayName: 'Mira',
+		username: uniqueUsername('mira'),
+		password: FIXTURE_PASSWORD
+	});
+	const made = await signUp(
+		seedDb(),
+		{ displayName: 'Mira', credentials: { username: uniqueUsername('mira'), password: PASSWORD } },
+		'192.0.2.200',
+		Date.now()
+	);
+	if (!made.ok) throw new Error(`The sign-up was refused: ${made.error.message}`);
+	const signedUp = made.value;
+	expect(signedUp.isAdmin).toBe(false);
 	// Teo was Ana's friend once.
 	const teo = seedUser({ displayName: 'Teo' });
 	befriend(ana, bob);
@@ -474,9 +497,22 @@ test('to someone who is not its owner’s friend a slot looks the same whatever 
 		...OF_A_CHAT
 	];
 
-	for (const viewer of [mira, teo]) {
+	/**
+	 * Every answer a viewer got, with what is their own (name, username, id, token) written out of
+	 * it, so that two viewers' answers can be compared to the byte.
+	 */
+	const answersOf = new Map<string, string[]>();
+
+	for (const viewer of [mira, teo, signedUp]) {
 		const context = await browser.newContext({ timezoneId: 'UTC' });
 		await signIn(context, viewer);
+		const answers: string[] = [];
+		answersOf.set(viewer.id, answers);
+		const ownWritten = (text: string) =>
+			[viewer.inviteToken, viewer.id, viewer.username ?? 'no username'].reduce(
+				(written, own) => written.replaceAll(own, 'OWN'),
+				text
+			);
 
 		/** The page and the data behind it (what the app fetches when it moves between pages). */
 		const fetched = async (id: string, query: string) => {
@@ -518,6 +554,7 @@ test('to someone who is not its owner’s friend a slot looks the same whatever 
 				}
 				gone.html.add(html);
 				gone.data.add(data);
+				answers.push(ownWritten(html), ownWritten(data));
 			}
 		}
 		expect(gone.html.size).toBe(1);
@@ -544,6 +581,7 @@ test('to someone who is not its owner’s friend a slot looks the same whatever 
 				expect(data, sharer).not.toContain(token);
 				offer.html.add(html);
 				offer.data.add(data);
+				answers.push(ownWritten(html), ownWritten(data));
 			}
 			expect(offer.html.size, sharer).toBe(1);
 			expect(offer.data.size, sharer).toBe(1);
@@ -562,6 +600,8 @@ test('to someone who is not its owner’s friend a slot looks the same whatever 
 		expect(listFriends(seedDb(), viewer.id)).toEqual([]);
 		await context.close();
 	}
+	// Signed up and connected with nobody is a non-friend like any other, to the byte.
+	expect(answersOf.get(signedUp.id)).toEqual(answersOf.get(mira.id));
 	expect(saidIn(chats.claimedWithChat, ana)).toEqual([SAID_BY_OWNER, SAID_BY_CLAIMER]);
 	expect(saidIn(chats.joinedWithChat, ana)).toEqual([
 		SAID_BY_OWNER,

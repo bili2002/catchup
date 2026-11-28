@@ -30,3 +30,26 @@ export function fieldAtFault(code: string): CredentialField | null {
 	}
 	return null;
 }
+
+/**
+ * What a refused join or sign-up gets back: the name and username as typed, the field the reason
+ * is about (`null` when it is about none) and the reason. Never the password.
+ *
+ * And `next`: the page that shows a refusal is at the action's address, which has no `?next=`,
+ * so the form would otherwise forget where it was going.
+ */
+export function joinRefusal(
+	typed: { name: string; username: string; next: string },
+	field: CredentialField | null,
+	code: string,
+	message: string
+) {
+	return {
+		name: typed.name,
+		username: usernameAsTyped(typed.username),
+		next: typed.next,
+		field,
+		code,
+		message
+	};
+}

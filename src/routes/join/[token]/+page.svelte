@@ -1,11 +1,9 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
 	import { enhance, type ActionResult } from '$app/forms';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import PasswordField from '#lib/components/PasswordField.svelte';
+	import JoinFields from '#lib/components/JoinFields.svelte';
 	import SubmitButton from '#lib/components/SubmitButton.svelte';
-	import UsernameField from '#lib/components/UsernameField.svelte';
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 	import type { PageProps } from './$types';
 
@@ -40,14 +38,7 @@
 	// (Once the first has answered, the server treats a signed-in browser's `join` as `connect`.)
 	let sending = $state(false);
 
-	// What is typed in the name field is the field's own from the first drawing on (which, without
-	// scripts, is of a refused post: the name as it was typed). Were it an attribute following
-	// `form`, it would be written again, over what has been typed, as soon as a post starts.
-	let name = $state(untrack(() => form?.name ?? ''));
-
-	let nameField = $state<HTMLInputElement>();
-	let usernameField = $state<HTMLInputElement>();
-	let passwordField = $state<HTMLInputElement>();
+	let fields = $state<{ focus(field: 'name' | 'username' | 'password'): void }>();
 
 	/**
 	 * After a refused post made with scripts: focus goes to the field the reason is under. (The
@@ -55,7 +46,7 @@
 	 */
 	function focusFault(result: ActionResult): void {
 		if (result.type !== 'failure' || !fault) return;
-		({ name: nameField, username: usernameField, password: passwordField })[fault]?.focus();
+		fields?.focus(fault);
 	}
 </script>
 
@@ -109,54 +100,7 @@
 			})}
 		>
 			<input type="hidden" name="next" value={next} />
-			<div class="field">
-				<label for="name">Your name</label>
-				<!-- No maxlength: browsers count an emoji as two, the server (the 40 limit) as one. -->
-				<input
-					bind:this={nameField}
-					id="name"
-					name="name"
-					required
-					autocomplete="name"
-					autocapitalize="words"
-					bind:value={name}
-					aria-invalid={fault === 'name' ? 'true' : undefined}
-					aria-describedby={fault === 'name' ? 'name-error' : undefined}
-				/>
-				{#if fault === 'name'}
-					<p class="error-text" id="name-error">{form?.message}</p>
-				{/if}
-			</div>
-			<!--
-				Somebody who joined before and types the username they already have must not be told
-				only to pick another: that is how one person becomes two.
-			-->
-			<UsernameField
-				bind:field={usernameField}
-				value={form?.username ?? ''}
-				example
-				error={fault !== 'username'
-					? ''
-					: form?.code === 'username_taken'
-						? "That one is taken. Pick another, or if it's yours, "
-						: form?.message}
-			>
-				{#snippet more()}
-					{#if form?.code === 'username_taken'}<a
-							class="roomy"
-							href="{resolve('/welcome')}{signInQuery}"
-						>
-							sign in
-						</a>{/if}
-				{/snippet}
-			</UsernameField>
-			<PasswordField
-				bind:field={passwordField}
-				id="password"
-				label="Password"
-				autocomplete="new-password"
-				error={fault === 'password' ? form?.message : ''}
-			/>
+			<JoinFields bind:this={fields} answer={form} {signInQuery} />
 			<SubmitButton {sending} primary block>Join</SubmitButton>
 			<!-- Always in the page, so that screen readers announce its text when it changes. -->
 			<p class="error-text status" class:idle={!status} role="status">{status}</p>

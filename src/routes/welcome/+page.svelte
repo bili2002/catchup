@@ -2,6 +2,7 @@
 	import { untrack } from 'svelte';
 	import { browser } from '$app/env';
 	import { enhance, type ActionResult } from '$app/forms';
+	import { resolve } from '$app/paths';
 	import PasswordField from '#lib/components/PasswordField.svelte';
 	import SubmitButton from '#lib/components/SubmitButton.svelte';
 	import UsernameField from '#lib/components/UsernameField.svelte';
@@ -142,10 +143,25 @@
 		</form>
 	</details>
 
-	<p class="muted">New here? Ask a friend for their invite link.</p>
+	<p>
+		<a
+			class="roomy"
+			href="{resolve('/join')}{next === '/' ? '' : `?next=${encodeURIComponent(next)}`}"
+		>
+			Create an account
+		</a>
+	</p>
 </section>
 
 <style>
+	/* A link with room around it for a thumb. */
+	.roomy {
+		display: inline-block;
+		margin-block: calc(-1 * var(--space-3));
+		padding-block: var(--space-3);
+		font-weight: 600;
+	}
+
 	summary {
 		display: flex;
 		align-items: center;
