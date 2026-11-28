@@ -515,6 +515,8 @@ export async function announceChatMessage(
 	const targets: Target[] = [];
 	for (const personId of others) {
 		const told = gather(db, slotId, [personId], 'chat', now, (seen) => {
+			// A deliberate second lock: `listMessages` answers `null` for the same people, but the
+			// chat rules are then not even asked about someone the slot rules keep off the call.
 			if (!isOnCall(seen)) return null;
 			const message = listMessages(db, slotId, personId, now)?.items.find(
 				(item) => item.kind === 'message' && item.id === messageId

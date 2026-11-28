@@ -278,16 +278,48 @@ describe('lockScreenText', () => {
 		}
 	});
 
+	it('keeps the joiners and tags that some emoji and some words are made with', () => {
+		const kept = [
+			// A family: four people joined by U+200D.
+			'\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}',
+			// A thumbs-up with a skin tone, and the rainbow flag.
+			'\u{1F44D}\u{1F3FD}',
+			'\u{1F3F3}\uFE0F\u200D\u{1F308}',
+			// The flag of England: a black flag and tag characters.
+			'\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}',
+			// A Persian word with a zero-width non-joiner in it, and a Devanagari conjunct.
+			'\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645',
+			'\u0915\u094D\u200D\u0937',
+			// An Arabic number sign, a format character that is drawn.
+			'\u0600\u0661\u0662'
+		];
+		for (const text of kept) expect(lockScreenText(text)).toBe(text);
+	});
+
 	it('makes one line of it: every run of whitespace, line breaks included, is one space', () => {
-		expect(lockScreenText('  one\n\ntwo\r\nthree\t four\u2028five\u00a0\u00a0six  ')).toBe(
-			'one two three four five six'
-		);
+		expect(
+			lockScreenText('  one\n\ntwo\r\nthree\t four\u2028five\u00a0\u00a0six\u2029seven  ')
+		).toBe('one two three four five six seven');
 	});
 
 	it('drops control and format characters, and leaves no double space where one stood', () => {
 		// A right-to-left override, a zero-width space between two spaces, a bell, a soft hyphen.
 		expect(lockScreenText('Bob\u202e says \u200b hi\u0007 the\u00adre')).toBe('Bob says hi there');
 		expect(lockScreenText('\u202e\u200b')).toBe('');
+		// Every direction control: marks, embeddings, overrides, isolates.
+		const bidi = '\u061C\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069';
+		expect(lockScreenText(`a${bidi}b`)).toBe('ab');
+		expect(lockScreenText('e\uFEFFf\u2060g')).toBe('efg');
+	});
+
+	it('treats a run of characters that draw as blank as one space', () => {
+		// The trick: "ok", then enough filler to wrap, then what looks like another notification.
+		const filler = '\u3164'.repeat(5) + '\u115F\u1160\uFFA0\u2800\uFFFC';
+		expect(lockScreenText(`ok${filler}Bob · 18:00–19:00 That call is off.`)).toBe(
+			'ok Bob · 18:00–19:00 That call is off.'
+		);
+		expect(lockScreenText(`a ${filler} b`)).toBe('a b');
+		expect(lockScreenText(filler)).toBe('');
 	});
 });
 
@@ -328,6 +360,23 @@ describe('the notification of a chat message', () => {
 		const fits = 'a'.repeat(120);
 		expect(chatMessage(slot, 'Bob', fits, 'UTC', NOW).body).toBe(fits);
 		expect(chatMessage(slot, 'Bob', `${fits}b`, 'UTC', NOW).body).toBe(`${'a'.repeat(119)}…`);
+	});
+
+	it('has only the time for a title when the name has nothing visible in it', () => {
+		expect(chatMessage(slot, '\u202e\u200b\u3164', 'ok', 'Europe/Sofia', NOW).title).toBe(
+			'18:00–19:00'
+		);
+	});
+
+	it('cuts between characters as they are seen: an emoji made of several stays whole', () => {
+		const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}';
+		const thumb = '\u{1F44D}\u{1F3FD}';
+		for (const one of [family, thumb, '\u{1F1E7}\u{1F1EC}', 'e\u0301']) {
+			expect(chatMessage(slot, 'Bob', one.repeat(120), 'UTC', NOW).body).toBe(one.repeat(120));
+			expect(chatMessage(slot, 'Bob', one.repeat(121), 'UTC', NOW).body).toBe(
+				`${one.repeat(119)}…`
+			);
+		}
 	});
 
 	it('counts characters, not halves of them: an emoji is never cut in two', () => {

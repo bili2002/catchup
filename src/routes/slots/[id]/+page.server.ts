@@ -20,7 +20,8 @@ import {
 	joinSlot,
 	leaveSlot,
 	openToMutuals,
-	releaseSlot
+	releaseSlot,
+	type SlotDetail
 } from '#lib/server/slots/index.ts';
 import { connectByShare, resolveShare } from '#lib/server/slots/share.ts';
 import {
@@ -97,7 +98,7 @@ export const load: PageServerLoad = ({ locals, params, url }) => {
 	const plain = { slot, when, notice: noticeFor(url.searchParams, slot?.view ?? null) };
 	if (!slot || !when) return plain;
 	const page = wantsNudge(slot.view, pushSetup() !== null) ? { ...plain, pushReady: true } : plain;
-	if (slot.view === 'mine-claimed' || slot.view === 'claimed-by-me' || slot.view === 'joined') {
+	if (onTheCall(slot)) {
 		const chat = listMessages(db, slot.id, me.id, now);
 		// Who else can read it is not sent: the page names the people on the call already.
 		return chat ? { ...page, chat: { items: chat.items } } : page;
@@ -119,6 +120,11 @@ export const load: PageServerLoad = ({ locals, params, url }) => {
 		}
 	};
 };
+
+/** The three views of the people on a call, the only ones the chat rules are asked about. */
+function onTheCall(slot: SlotDetail | null): boolean {
+	return slot?.view === 'mine-claimed' || slot?.view === 'claimed-by-me' || slot?.view === 'joined';
+}
 
 export const actions: Actions = {
 	/** A friend takes the slot. Holding it already (a second tap) is the same as winning it. */
@@ -283,7 +289,12 @@ export const actions: Actions = {
 		const body = typeof typed === 'string' ? typed : '';
 		// The time is taken here, after the last `await`: who reads a message is decided by
 		// comparing its time with the moment each person came on the call.
-		const said = postMessage(getDb(), params.id, me.id, body, Date.now());
+		const now = Date.now();
+		const db = getDb();
+		// Off the call the chat rules are not even asked, as in the load: what a refused post
+		// costs is then what a page view costs, so its timing tells nothing about the call.
+		if (!onTheCall(getSlotForViewer(db, params.id, me.id, now))) redirect(303, url.pathname);
+		const said = postMessage(db, params.id, me.id, body, now);
 		if (said.ok) notifyChatMessage(params.id, me.id, said.value.id);
 		else if (said.error.code !== 'not_on_call') {
 			return fail(400, { say: { body: keptText(body), message: said.error.message } });

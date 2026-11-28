@@ -1,6 +1,6 @@
 import { isActionFailure, isRedirect } from '@sveltejs/kit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { listMessages } from '#lib/server/chat/index.ts';
+import { listMessages, postMessage } from '#lib/server/chat/index.ts';
 import { insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
 import { getDb } from '#lib/server/db/index.ts';
 import type { Slot, User } from '#lib/server/db/schema.ts';
@@ -32,6 +32,12 @@ const hooks = vi.hoisted(() => {
 	};
 });
 vi.mock('#lib/server/notify.ts', () => ({ ...hooks, pushSetup: () => null }));
+
+// The chat rules as they are, watched: `?/say` must not even ask them for someone off the call.
+vi.mock('#lib/server/chat/index.ts', async (original) => {
+	const real = await original<typeof import('#lib/server/chat/index.ts')>();
+	return { ...real, postMessage: vi.fn(real.postMessage) };
+});
 
 type Action = Exclude<keyof typeof actions, 'connect'>;
 type ActionEvent = Parameters<(typeof actions)[Action]>[0];
@@ -238,15 +244,25 @@ describe('the slot page tells the notification hooks what only it knows', () => 
 
 		// Niko is not on the call: the redirect every action gives, whatever he sends, and no word
 		// of why. The same for someone on a slot nobody holds, and for nobody signed in.
+		// The chat rules are not even asked then (so the time a refusal takes says nothing about
+		// the call): not by a friend of the owner off the call, by someone who is nobody's friend
+		// here, on an open slot, on a cancelled one, or on one that was never there.
+		const stranger = insertUser(getDb(), { displayName: 'Teo' });
+		vi.mocked(postMessage).mockClear();
 		expect(await post('say', slot, niko, { body: 'hello' })).toBe('');
 		expect(await post('say', slot, niko, { body: '' })).toBe('');
 		expect(await post('say', slot, niko, { body: 'x'.repeat(3000) })).toBe('');
+		expect(await post('say', slot, stranger, { body: 'hello' })).toBe('');
 		expect(await post('say', slotOf(), ana, { body: 'hello' })).toBe('');
+		expect(await post('say', slotOf({ status: 'cancelled' }), ana, { body: 'hello' })).toBe('');
+		expect(await post('say', { ...slot, id: 'no-such-slot' }, bob, { body: 'hello' })).toBe('');
 		expect(await post('say', slot, null, { body: 'hello' })).toBe('/welcome');
+		expect(postMessage).not.toHaveBeenCalled();
 		expect(called()).toEqual([]);
 		expect(bodies()).toEqual([]);
 
 		expect(await post('say', slot, bob, { body: '  Calling in 5 ' })).toBe('');
+		expect(postMessage).toHaveBeenCalledTimes(1);
 		expect(bodies()).toEqual(['Calling in 5']);
 		// The hook is handed the id of the message that was written, to look it up by.
 		const [[hook, slotId, authorId, messageId]] = called();
