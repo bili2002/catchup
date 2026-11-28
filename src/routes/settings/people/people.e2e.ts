@@ -287,6 +287,58 @@ test('with no signal, a tap on People or on the reset page keeps the page: what 
 	await phone.close();
 });
 
+test('reset links made in one visit each stay in their own row: a link for a second person leaves the first person’s "Copy link", and a new link for the same person takes the place of their earlier one', async ({
+	page,
+	context
+}) => {
+	const owner = seedOwner();
+	const teo = seedUser({ displayName: someone('Teo') });
+	const mira = seedUser({ displayName: someone('Mira') });
+	await signIn(context, owner);
+	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+	// The page itself, loaded.
+	await page.goto('/settings/people');
+	await hydrated(page);
+	const copyOf = (person: User) => row(page, person).getByRole('button', { name: 'Copy link' });
+	const createFor = (person: User) =>
+		row(page, person).getByRole('button', { name: 'Create a reset link' });
+	/** Taps a row's "Copy link" and gives the token of the link that landed on the clipboard. */
+	const copiedTokenOf = async (person: User) => {
+		await copyOf(person).click();
+		await expect(row(page, person).getByRole('button', { name: 'Copied' })).toBeVisible();
+		const copied = await page.evaluate(() => navigator.clipboard.readText());
+		expect(copied).toMatch(/ http:\/\/localhost:4173\/reset\/[\w-]{43}$/);
+		return copied.split('/reset/')[1];
+	};
+
+	await createFor(teo).click();
+	await expect(copyOf(teo)).toBeFocused();
+	const first = await copiedTokenOf(teo);
+
+	// A link for somebody else: Teo's is still there to copy, and is still his.
+	await createFor(mira).click();
+	await expect(copyOf(mira)).toBeFocused();
+	await expect(copyOf(teo)).toBeVisible();
+	const mirasToken = await copiedTokenOf(mira);
+	expect(mirasToken).not.toBe(first);
+	expect(await copiedTokenOf(teo)).toBe(first);
+
+	// A new link for Teo: one button in his row, which copies the new link. Mira's is as it was.
+	await createFor(teo).click();
+	await expect(copyOf(teo)).toBeFocused();
+	await expect(row(page, teo).getByRole('button')).toHaveCount(2);
+	const second = await copiedTokenOf(teo);
+	expect(second).not.toBe(first);
+	expect(await copiedTokenOf(mira)).toBe(mirasToken);
+
+	// Copied, never printed, and gone with the visit.
+	const source = await page.content();
+	for (const token of [first, second, mirasToken]) expect(source).not.toContain(token);
+	await page.reload();
+	await expect(copyOf(teo)).toHaveCount(0);
+	await expect(copyOf(mira)).toHaveCount(0);
+});
+
 test('a reset link opened where somebody else is signed in says who would be signed out', async ({
 	page,
 	context
@@ -401,4 +453,26 @@ test('no page holds a password hash, and the reset page does not hold its own to
 	}
 	await expect(signedOutPage.getByLabel('Username')).toHaveValue(mirasUsername);
 	await signedOut.close();
+});
+
+test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
+	test.use({ javaScriptEnabled: false });
+
+	test('the page that answers "Create a reset link" has the button to copy it in that person’s row, and in no other', async ({
+		page,
+		context
+	}) => {
+		const owner = seedOwner();
+		const teo = seedUser({ displayName: someone('Teo') });
+		const mira = seedUser({ displayName: someone('Mira') });
+		await signIn(context, owner);
+		await page.goto('/settings/people');
+
+		await row(page, teo).getByRole('button', { name: 'Create a reset link' }).click();
+
+		await expect(row(page, teo).getByRole('button', { name: 'Copy link' })).toBeVisible();
+		await expect(row(page, mira).getByRole('button', { name: 'Copy link' })).toHaveCount(0);
+		expect(resetsOf(teo)).toMatchObject([{ usedAt: null }]);
+		expect(resetsOf(mira)).toEqual([]);
+	});
 });

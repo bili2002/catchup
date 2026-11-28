@@ -10,7 +10,7 @@ import {
 	tapAndWait,
 	uniqueUsername
 } from '../../../e2e/accounts.ts';
-import { hydrated } from '../../../e2e/hydration.ts';
+import { holdScripts, hydrated } from '../../../e2e/hydration.ts';
 import { FIXTURE_PASSWORD, seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
 
 function stored(user: User) {
@@ -522,6 +522,167 @@ test('with no signal, a tap on either password form keeps the page: the fields s
 		before
 	);
 	await other.close();
+});
+
+test('a name and a phone number typed in "About you" and not saved stay, and so does a refused number, whichever other form on the page answers: a sign-in link, a colour, a username and password, a changed password, a sign-out with no signal', async ({
+	page,
+	context
+}) => {
+	const mira = seedUser({ displayName: 'Mira' });
+	const username = uniqueUsername('mira');
+	await signIn(context, mira);
+	// The page itself, loaded: what is drawn from the server's HTML is what used to be written over.
+	await page.goto('/settings');
+	await hydrated(page);
+	const name = page.getByLabel('Name', { exact: true });
+	const phone = page.getByLabel('Phone number');
+	const kept = async (typedName: string, typedPhone: string) => {
+		await expect(name).toHaveValue(typedName);
+		await expect(phone).toHaveValue(typedPhone);
+	};
+	await name.fill('Mira typed');
+	await phone.fill('+1 555 0199');
+
+	// A sign-in link.
+	await page.getByRole('button', { name: 'Make a sign-in link' }).click();
+	await expect(page.getByLabel('Your sign-in link')).toHaveValue(/\/device\//);
+	await kept('Mira typed', '+1 555 0199');
+
+	// A colour.
+	const blue = page.getByRole('button', { name: 'Blue', exact: true });
+	await blue.click();
+	await expect(blue).toHaveAttribute('aria-pressed', 'true');
+	await kept('Mira typed', '+1 555 0199');
+
+	// A username and password, refused.
+	const offer = page.getByRole('form', { name: OFFER });
+	const set = offer.getByRole('button', { name: 'Set username and password' });
+	const newPassword = offer.getByLabel('Password', { exact: true });
+	await offer.getByLabel('Username').fill(username);
+	await newPassword.fill('too-shr');
+	await tapAndWait(page, set);
+	await expect(page.locator('#password-error')).toHaveText('8 characters or more');
+	await kept('Mira typed', '+1 555 0199');
+
+	// Saved with a number that is refused: the name is saved, the number stays as typed.
+	await phone.fill('555 0100');
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByText('Add your country code, e.g. +44')).toBeVisible();
+	await kept('Mira typed', '555 0100');
+	expect(stored(mira)).toMatchObject({ displayName: 'Mira typed', phone: null });
+	// A name typed after that, and not saved.
+	await name.fill('Mira typed again');
+
+	// The other form is refused once more: its answer is the page's `form` now, and the refused
+	// number is no longer in it. (The answer has arrived when focus is back on the field at fault.)
+	await tapAndWait(page, set);
+	await expect(newPassword).toBeFocused();
+	await kept('Mira typed again', '555 0100');
+
+	// And accepted: the form goes, "Password" comes.
+	await newPassword.fill(PASSWORD);
+	await tapAndWait(page, set);
+	await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible({
+		timeout: HASH_TIMEOUT
+	});
+	await kept('Mira typed again', '555 0100');
+
+	// A new password, refused.
+	const part = page.getByRole('region', { name: 'Password' });
+	await part.getByText('Change password').click();
+	await part.getByLabel('Current password', { exact: true }).fill(PASSWORD);
+	await part.getByLabel('New password', { exact: true }).fill('too-shr');
+	await tapAndWait(page, part.getByRole('button', { name: 'Change my password' }));
+	await expect(page.locator('#new-password-error')).toHaveText('8 characters or more');
+	await kept('Mira typed again', '555 0100');
+
+	// Signing out where there is no signal: refused, and said so.
+	await context.setOffline(true);
+	await page.getByText('Sign out of this device').click();
+	await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+	await expect(
+		page.getByText("You're offline, so nothing was changed. Tap again in a moment.")
+	).toBeVisible();
+	await kept('Mira typed again', '555 0100');
+	// Nothing but the one Save was saved.
+	expect(stored(mira)).toMatchObject({ displayName: 'Mira typed', phone: null });
+});
+
+test('text typed after Save was tapped is not written over by the answer; the field that was sent as it stands shows what was saved', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	await signIn(context, ana);
+	await page.goto('/settings');
+	await hydrated(page);
+	const name = page.getByLabel('Name', { exact: true });
+	const phone = page.getByLabel('Phone number');
+	await name.fill('Ana M');
+	await phone.fill('+1 555 0100');
+
+	const release = await holdPosts(page);
+	await page.getByRole('button', { name: 'Save' }).click();
+	// The answer is on its way, and she goes on typing her name.
+	await name.fill('Ana Maria');
+	release();
+
+	await expect(page.getByText('Saved.')).toBeVisible();
+	// The number as it was saved; the name as she has typed it since.
+	await expect(phone).toHaveValue('+15550100');
+	await expect(name).toHaveValue('Ana Maria');
+	expect(stored(ana)).toMatchObject({ displayName: 'Ana M', phone: '+15550100' });
+});
+
+test('what was typed and opened before the page’s scripts started is still there once they have: the name and number, "Change password" with its fields, and the sign-out warning', async ({
+	page,
+	context
+}) => {
+	const teo = seedUser({
+		displayName: 'Teo',
+		username: uniqueUsername('teo'),
+		password: FIXTURE_PASSWORD
+	});
+	await signIn(context, teo);
+	const start = await holdScripts(page);
+	await page.goto('/settings', { waitUntil: 'domcontentloaded' });
+	const name = page.getByLabel('Name', { exact: true });
+	const phone = page.getByLabel('Phone number');
+	const part = page.getByRole('region', { name: 'Password' });
+	const current = part.getByLabel('Current password', { exact: true });
+	const next = part.getByLabel('New password', { exact: true });
+	const warning = page.getByText("You'll need your username and password to sign back in.");
+
+	// The page as its HTML arrived: a slow connection, and somebody who does not wait for it.
+	await name.fill('Teo typed');
+	await phone.fill('+1 555 0199');
+	await part.getByText('Change password').click();
+	await current.fill(FIXTURE_PASSWORD);
+	await next.fill(PASSWORD);
+	await page.getByText('Sign out of this device').click();
+	await expect(warning).toBeVisible();
+	// No script has run yet: the Show control beside a password exists only once they have.
+	await expect(part.getByRole('button', { name: 'Show current password' })).toHaveCount(0);
+
+	start();
+	await hydrated(page);
+
+	await expect(name).toHaveValue('Teo typed');
+	await expect(phone).toHaveValue('+1 555 0199');
+	// Open, and the scripts are running: the Show control is there, inside it.
+	await expect(part.getByRole('button', { name: 'Show current password' })).toBeVisible();
+	await expect(current).toBeVisible();
+	await expect(current).toHaveValue(FIXTURE_PASSWORD);
+	await expect(next).toHaveValue(PASSWORD);
+	await expect(warning).toBeVisible();
+
+	// The scripts have what they found: Cancel shuts the warning, and it opens again.
+	await page.getByRole('button', { name: 'Cancel' }).click();
+	await expect(warning).toBeHidden();
+	await page.getByText('Sign out of this device').click();
+	await expect(warning).toBeVisible();
+	// Nothing was sent.
+	expect(stored(teo)).toMatchObject({ displayName: 'Teo', phone: null });
 });
 
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
