@@ -36,7 +36,7 @@ export function whenText(startsAt: number, endsAt: number, tz: RecipientZone, no
  * England, Scotland and Wales) and the Arabic, Syriac and Kaithi marks that are drawn.
  */
 const DROPPED_FORMAT =
-	/(?![\u200C\u200D\u{E0020}-\u{E007F}\u0600-\u0605\u06DD\u070F\u0890\u0891\u08E2\u{110BD}\u{110CD}])\p{Cf}/gu;
+	/(?!\u200C|\u200D|[\u{E0020}-\u{E007F}\u0600-\u0605\u06DD\u070F\u0890\u0891\u08E2\u{110BD}\u{110CD}])\p{Cf}/gu;
 /** Characters that draw as nothing and are not whitespace: Hangul and Braille blanks, U+FFFC. */
 const BLANK = /[\u115F\u1160\u3164\uFFA0\u2800\uFFFC]/gu;
 
