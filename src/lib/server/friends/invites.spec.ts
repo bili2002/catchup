@@ -556,8 +556,8 @@ describe('joinByInvite: the limits on "taken" answers', () => {
 		);
 
 		expect(results.map((result) => (result.ok ? 'ok' : result.error.code))).toEqual([
-			...Array(INVITE_TAKEN_ADDRESS_LIMIT).fill('username_taken'),
-			...Array(3).fill('refused')
+			...Array<string>(INVITE_TAKEN_ADDRESS_LIMIT).fill('username_taken'),
+			...Array<string>(3).fill('refused')
 		]);
 		expect(results.slice(INVITE_TAKEN_ADDRESS_LIMIT)).toEqual(Array(3).fill(limited));
 		expect(lookups.count).toBe(INVITE_TAKEN_ADDRESS_LIMIT);
