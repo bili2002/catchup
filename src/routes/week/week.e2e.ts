@@ -336,6 +336,17 @@ test('every hour the post screen offers is a link in its day, in a list of its o
 		await expect(hour).toHaveAttribute('tabindex', '-1');
 	}
 
+	// Each list keeps inside its day's column, down to the end of the grid and no further.
+	for (const day of await page.getByRole('region').all()) {
+		const list = day.getByRole('list', { name: /^Add a time, .*, by hour$/ });
+		if ((await list.count()) === 0) continue;
+		const [inner, outer] = await Promise.all([boxOf(list), boxOf(day)]);
+		expect(inner.x).toBeGreaterThanOrEqual(outer.x);
+		expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width + 0.5);
+		expect(inner.y + inner.height).toBeCloseTo(outer.y + outer.height, 0);
+		expect(inner.height).toBe(60 * (await list.getByRole('link').count()));
+	}
+
 	// The same on the five days after. Today has only the hours that have not passed.
 	const all = page.getByRole('link', { name: /^Add a time, .*\d\d:\d\d$/ });
 	const today = page.getByRole('link', { name: /^Add a time, Today \d\d:\d\d$/ });
@@ -739,21 +750,27 @@ async function swipe(touch: CDPSession, from: Point, to: Point): Promise<void> {
 	await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 }
 
-/** Waits until something that scrolls has come to rest (two readings alike), and says where. */
-async function atRest(read: () => Promise<number>): Promise<number> {
-	let last = NaN;
-	await expect
-		.poll(
-			async () => {
-				const now = await read();
-				const still = now === last;
-				last = now;
-				return still;
-			},
-			{ intervals: [200] }
-		)
-		.toBe(true);
-	return last;
+/**
+ * Does `gesture` and waits for the scrolling it sets off to end, snapping and coasting included:
+ * of the element `selector` names, or of the page. False if nothing had scrolled after 3 seconds.
+ * (A finger put down while something is still coasting can be taken for more of the same.)
+ */
+async function scrolled(
+	page: Page,
+	selector: string | null,
+	gesture: () => Promise<void>
+): Promise<boolean> {
+	const ended = page.evaluate(
+		(selector) =>
+			new Promise<boolean>((done) => {
+				const target = selector ? document.querySelector(selector)! : document;
+				target.addEventListener('scrollend', () => done(true), { once: true });
+				setTimeout(() => done(false), 3000);
+			}),
+		selector
+	);
+	await gesture();
+	return ended;
 }
 
 test.describe('on a 375 px phone with a touch screen', () => {
@@ -791,63 +808,74 @@ test.describe('on a 375 px phone with a touch screen', () => {
 		]);
 	});
 
-	test('a finger that scrolls the grid sideways, or the page up and down, from an empty time opens nothing; a tap on the same time does', async ({
-		page,
-		context
-	}) => {
-		const ana = seedUser({ displayName: 'Ana' });
-		befriend(ana, seedUser({ displayName: 'Bob' }));
-		await signIn(context, ana);
-		await page.goto('/week');
-		await started(page);
-		// Every click the page gets, whatever it lands on, and every page it goes to.
-		await page.evaluate(() => {
-			document.documentElement.dataset.clicks = '0';
-			addEventListener(
-				'click',
-				() => {
-					const seen = document.documentElement.dataset;
-					seen.clicks = String(Number(seen.clicks) + 1);
-				},
-				true
-			);
+	// One page each: a finger put down just after another scroll has ended is not always taken
+	// for a new one.
+	for (const way of ['sideways, sliding the days along', 'down, moving the page'] as const) {
+		test(`a finger dragged ${way}, from an empty time opens nothing; a tap on the same time does`, async ({
+			page,
+			context
+		}) => {
+			const ana = seedUser({ displayName: 'Ana' });
+			befriend(ana, seedUser({ displayName: 'Bob' }));
+			await signIn(context, ana);
+			await page.goto('/week');
+			await started(page);
+			// Every click the page gets, whatever it lands on, and every page it goes to.
+			await page.evaluate(() => {
+				document.documentElement.dataset.clicks = '0';
+				addEventListener(
+					'click',
+					() => {
+						const seen = document.documentElement.dataset;
+						seen.clicks = String(Number(seen.clicks) + 1);
+					},
+					true
+				);
+			});
+			const clicks = () => page.evaluate(() => Number(document.documentElement.dataset.clicks));
+			let navigations = 0;
+			page.on('framenavigated', () => navigations++);
+			const touch = await context.newCDPSession(page);
+			const link = hourOf(page, 'Tomorrow', '16:00');
+			const { day } = await leadsTo(link);
+			const days = () => page.locator('.scroller').evaluate((grid) => grid.scrollLeft);
+			const down = () => page.evaluate(() => window.scrollY);
+
+			const from = await pointOn(link);
+			const before = { days: await days(), down: await down() };
+			expect(before.days).toBe(0);
+			expect(before.down).toBeGreaterThan(150);
+			// The finger really was on the grid, and the browser took it for a scroll: the days
+			// slide along (and snap), or the page moves under the finger.
+			if (way.startsWith('sideways')) {
+				const slid = await scrolled(page, '.scroller', () =>
+					swipe(touch, from, { x: from.x - 180, y: from.y })
+				);
+				expect(slid).toBe(true);
+				expect(await days()).toBeGreaterThan(0);
+				expect(await down()).toBe(before.down);
+			} else {
+				const moved = await scrolled(page, null, () =>
+					swipe(touch, from, { x: from.x, y: from.y + 150 })
+				);
+				expect(moved).toBe(true);
+				expect(await down()).toBeLessThan(before.down);
+				expect(await days()).toBe(0);
+			}
+			expect(await clicks()).toBe(0);
+			expect(navigations).toBe(0);
+			await expect(page).toHaveURL('/week');
+
+			// A finger on the same hour without moving is a tap. (A little past the middle of the
+			// hour, clear of the line between two quarters.)
+			await page.locator('.scroller').evaluate((grid) => (grid.scrollLeft = 0));
+			await expect.poll(days).toBe(0);
+			const at = await pointOn(link, 0.6);
+			await page.touchscreen.tap(at.x, at.y);
+
+			await expect(page).toHaveURL(`/new?day=${day}&start=16:30`);
 		});
-		const clicks = () => page.evaluate(() => Number(document.documentElement.dataset.clicks));
-		let navigations = 0;
-		page.on('framenavigated', () => navigations++);
-		const touch = await context.newCDPSession(page);
-		const link = hourOf(page, 'Tomorrow', '16:00');
-		const { day } = await leadsTo(link);
-		const sideways = () => page.locator('.scroller').evaluate((grid) => grid.scrollLeft);
-		const down = () => page.evaluate(() => window.scrollY);
-
-		// Sideways: the days slide along, so the finger really was on the grid.
-		let from = await pointOn(link);
-		expect(await sideways()).toBe(0);
-		await swipe(touch, from, { x: from.x - 180, y: from.y });
-		// Once the days have snapped into place.
-		expect(await atRest(sideways)).toBeGreaterThan(0);
-		expect(await clicks()).toBe(0);
-
-		// Up and down, from the same empty time, with the days back where they were.
-		await page.locator('.scroller').evaluate((grid) => (grid.scrollLeft = 0));
-		await expect.poll(sideways).toBe(0);
-		from = await pointOn(link);
-		const before = await down();
-		expect(before).toBeGreaterThan(150);
-		await swipe(touch, from, { x: from.x, y: from.y + 150 });
-		expect(await atRest(down)).toBeLessThan(before);
-		expect(await clicks()).toBe(0);
-		expect(navigations).toBe(0);
-		await expect(page).toHaveURL('/week');
-
-		// The same finger on the same hour, without moving: that is a tap. (A little past the
-		// middle of the hour, clear of the line between two quarters.)
-		const at = await pointOn(link, 0.6);
-		await page.touchscreen.tap(at.x, at.y);
-
-		await expect(page).toHaveURL(`/new?day=${day}&start=16:30`);
-	});
+	}
 
 	test('a block and "+N more" lie over the hours and keep their taps', async ({
 		page,

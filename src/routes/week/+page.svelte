@@ -245,7 +245,7 @@
 											The post screen is not loaded ahead for every hour a pointer passes over.
 										-->
 										<ul
-											class="hours"
+											class="tappable"
 											role="list"
 											aria-label="Add a time, {day.label}, by hour"
 											style:--top={(Math.floor(day.hours[0] / 60) - week.firstHour) * HOUR_PX}
@@ -528,7 +528,7 @@
 	 * The hours that can be tapped: one link each, an hour tall, from the first of them down to
 	 * the end of the axis. Nothing shows of them but the press.
 	 */
-	.hours {
+	.tappable {
 		position: absolute;
 		top: calc(var(--top) * var(--px));
 		right: 0;
@@ -537,7 +537,7 @@
 		overflow: hidden;
 	}
 
-	.hours a {
+	.tappable a {
 		position: relative;
 		display: block;
 		height: calc(60 * var(--px));
@@ -550,8 +550,8 @@
 	 * Where the press landed: the hour from the start it stands for, as faint as an open slot.
 	 * From the top of the hour until the scripts say which quarter (`--quarter`).
 	 */
-	.hours a:active::after,
-	.hours a.going::after {
+	.tappable a:active::after,
+	.tappable a.going::after {
 		position: absolute;
 		top: calc(var(--quarter) * 25%);
 		right: 1px;
