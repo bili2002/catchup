@@ -35,12 +35,13 @@
 	let usernameField = $state<HTMLInputElement>();
 	let passwordField = $state<HTMLInputElement>();
 
-	/** After a refused post made with scripts: focus goes to the field the reason is under. */
+	/**
+	 * After a refused post made with scripts: focus goes to the field the reason is under. (The
+	 * refusal has been applied by now, so `fault` is the new one.)
+	 */
 	function focusFault(result: ActionResult): void {
-		if (result.type !== 'failure') return;
-		const fields = { name: nameField, username: usernameField, password: passwordField };
-		const at = result.data?.field;
-		if (typeof at === 'string' && at in fields) fields[at as keyof typeof fields]?.focus();
+		if (result.type !== 'failure' || !fault) return;
+		({ name: nameField, username: usernameField, password: passwordField })[fault]?.focus();
 	}
 </script>
 
@@ -63,7 +64,9 @@
 </svelte:head>
 
 {#snippet alreadyJoined()}
-	<p class="card muted already">Already joined? <a href={signInHref}>Sign in</a></p>
+	<p class="card muted already">
+		Already joined? <a href={resolve('/welcome') + signInQuery}>Sign in</a>
+	</p>
 {/snippet}
 
 <section class="stack">
@@ -125,7 +128,9 @@
 						: form?.message}
 			>
 				{#snippet more()}
-					{#if form?.code === 'username_taken'}<a href={signInHref}>sign in</a>{/if}
+					{#if form?.code === 'username_taken'}<a href={resolve('/welcome') + signInQuery}>
+							sign in
+						</a>{/if}
 				{/snippet}
 			</UsernameField>
 			<PasswordField

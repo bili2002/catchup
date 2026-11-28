@@ -3,7 +3,7 @@ import { SETUP_TOKEN } from '$app/env/private';
 import { createSession, setSessionCookie } from '#lib/server/auth/index.ts';
 import { clientAddress } from '#lib/server/client-address.ts';
 import { getDb } from '#lib/server/db/index.ts';
-import { USERNAME_MAX_TYPED } from '#lib/server/accounts/index.ts';
+import { text, usernameAsTyped } from '#lib/server/form-fields.ts';
 import { addFriendship, areFriends } from '#lib/server/friends/index.ts';
 import {
 	INVITE_INVALID_MESSAGE,
@@ -82,11 +82,6 @@ export const load: PageServerLoad = (event) => {
 	return { ...page, state: own ? ('own' as const) : ('friends' as const) };
 };
 
-function text(form: FormData, name: string): string {
-	const value = form.get(name);
-	return typeof value === 'string' ? value : '';
-}
-
 /**
  * What a refused post gets back: the name and username as typed, the field the reason is about
  * (`null` when it is about none) and the reason. Never the password.
@@ -99,8 +94,7 @@ function refusal(
 ) {
 	return {
 		name: typed.name,
-		// Text too long to be looked at as a username is not sent back either.
-		username: typed.username.length > USERNAME_MAX_TYPED ? '' : typed.username,
+		username: usernameAsTyped(typed.username),
 		field,
 		code,
 		message

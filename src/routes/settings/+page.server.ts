@@ -1,18 +1,30 @@
 import { fail, redirect } from '@sveltejs/kit';
+import { changePassword, setCredentials } from '#lib/server/accounts/index.ts';
 import { clearSessionCookie, createDeviceLink, revokeSession } from '#lib/server/auth/index.ts';
 import { getDb } from '#lib/server/db/index.ts';
+import { text, usernameAsTyped } from '#lib/server/form-fields.ts';
 import { updateProfile } from '#lib/server/users/index.ts';
 import { ACCENT_COOKIE, ACCENT_COOKIE_MAX_AGE_S, findAccent } from '#lib/accent.ts';
+import { fieldAtFault } from '#lib/field-at-fault.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 const DEVICE_LINK_TTL_MS = 15 * 60 * 1000;
 const PROFILE_FIELDS = ['displayName', 'phone'] as const;
 type ProfileField = (typeof PROFILE_FIELDS)[number];
 
+/**
+ * `username` is what the person signs in with, or null for somebody who joined before there were
+ * passwords and has not chosen one yet: the page then asks for it first. `people` is in the data
+ * for the one person who may open the People page, and for nobody else.
+ */
 export const load: PageServerLoad = ({ locals }) => {
 	const me = locals.user;
 	if (!me) redirect(303, '/welcome');
-	return { profile: { displayName: me.displayName, phone: me.phone ?? '' } };
+	return {
+		profile: { displayName: me.displayName, phone: me.phone ?? '' },
+		username: me.username,
+		...(me.isAdmin ? { people: true } : {})
+	};
 };
 
 export const actions: Actions = {
@@ -43,6 +55,59 @@ export const actions: Actions = {
 		}
 		if (Object.keys(errors).length > 0) return fail(400, { typed, errors });
 		return { saved: true };
+	},
+
+	/**
+	 * Gives a username and password to somebody who has none. Fields: `username`, `password`.
+	 * A refusal comes back as `credentials: { username, field, message }`: the username as typed,
+	 * the field the reason is about (`null` for none) and the reason. Never the password.
+	 */
+	credentials: async ({ locals, request }) => {
+		if (!locals.user) redirect(303, '/welcome');
+		const form = await request.formData();
+		const username = text(form, 'username');
+		const set = await setCredentials(
+			getDb(),
+			locals.user.id,
+			{ username, password: text(form, 'password') },
+			Date.now()
+		);
+		if (!set.ok) {
+			const { code, message } = set.error;
+			return fail(code === 'refused' ? 503 : 400, {
+				credentials: { username: usernameAsTyped(username), field: fieldAtFault(code), message }
+			});
+		}
+		// The loads that follow a plain form post read `locals.user`: with the row as the hook
+		// read it, this page and the feed would go on asking for a username.
+		locals.user = set.value;
+		return { credentialsSaved: true };
+	},
+
+	/**
+	 * Changes the password. Fields: `current`, `password` (the new one). Every other device of
+	 * this person is signed out; this one stays. A refusal comes back as
+	 * `password: { field, message }`, `field` being `current`, `password` or `null`.
+	 */
+	password: async ({ locals, request }) => {
+		if (!locals.user) redirect(303, '/welcome');
+		const form = await request.formData();
+		const changed = await changePassword(
+			getDb(),
+			locals.user.id,
+			{
+				current: text(form, 'current'),
+				next: text(form, 'password'),
+				keepSessionId: locals.sessionId
+			},
+			Date.now()
+		);
+		if (!changed.ok) {
+			const { code, message } = changed.error;
+			const field = code === 'wrong_current' ? ('current' as const) : fieldAtFault(code);
+			return fail(code === 'refused' ? 429 : 400, { password: { field, message } });
+		}
+		return { passwordChanged: true };
 	},
 
 	/**

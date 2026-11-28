@@ -19,6 +19,8 @@ export const load: PageServerLoad = ({ locals }) => {
 	return {
 		sections: feedSections(listFeed(db, me.id, now), locals.tz, now),
 		/** With no friends the feed can only ever hold my own slots: the page says how to start. */
-		hasFriends: listFriends(db, me.id).length > 0
+		hasFriends: listFriends(db, me.id).length > 0,
+		/** Joined before there were passwords and has not chosen one: the page offers to. */
+		needsCredentials: me.username === null
 	};
 };

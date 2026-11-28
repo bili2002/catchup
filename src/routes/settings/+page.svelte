@@ -4,8 +4,10 @@
 	import { resolve } from '$app/paths';
 	import { ACCENTS } from '#lib/accent.ts';
 	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
+	import PasswordField from '#lib/components/PasswordField.svelte';
 	import ShareButton from '#lib/components/ShareButton.svelte';
-	import { undeliveredMessage } from '#lib/enhance-in-place.ts';
+	import UsernameField from '#lib/components/UsernameField.svelte';
+	import { enhanceInPlace, undeliveredMessage } from '#lib/enhance-in-place.ts';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -22,6 +24,36 @@
 			: form?.errors
 				? 'Not everything was saved: check the marked field. The rest is saved.'
 				: ''
+	);
+
+	// Choosing a username and password (for somebody who has none): a refusal is about one field,
+	// and shown under it, or about none, and shown in the form's status line.
+	let heading = $state<HTMLHeadingElement>();
+	let newUsernameField = $state<HTMLInputElement>();
+	let newPasswordField = $state<HTMLInputElement>();
+	let savingCredentials = $state(false);
+	let credentialsUndelivered = $state('');
+	const credentialsFault = $derived(form?.credentials?.field ?? null);
+	const credentialsStatus = $derived(
+		credentialsUndelivered ||
+			(form?.credentials && !form.credentials.field ? form.credentials.message : '')
+	);
+
+	// Changing the password. The warning is open after a refusal, so that without scripts the
+	// reason is seen; with scripts it closes again once the password has been changed.
+	let passwordDetails = $state<HTMLDetailsElement>();
+	let currentField = $state<HTMLInputElement>();
+	let nextField = $state<HTMLInputElement>();
+	let changingPassword = $state(false);
+	let passwordUndelivered = $state('');
+	const passwordFault = $derived(form?.password?.field ?? null);
+	const passwordStatus = $derived(
+		passwordUndelivered ||
+			(form?.passwordChanged
+				? 'Password changed.'
+				: form?.password && !form.password.field
+					? form.password.message
+					: '')
 	);
 
 	// With scripts running, a new sign-in link is kept here and not in `form`: making one then
@@ -58,7 +90,57 @@
 </svelte:head>
 
 <section class="stack">
-	<h1 class="page-title">Settings</h1>
+	<h1 class="page-title" tabindex="-1" bind:this={heading}>Settings</h1>
+	<!-- Always in the page, so that screen readers announce its text when it changes. -->
+	<p class="status" class:idle={!form?.credentialsSaved} role="status">
+		{form?.credentialsSaved ? 'Saved.' : ''}
+	</p>
+
+	{#if data.username === null}
+		<!--
+			For somebody who joined before there were passwords. Once saved, the form is gone (it
+			had focus: the heading takes it) and "Password" further down shows the username.
+		-->
+		<form
+			class="card stack"
+			method="POST"
+			action="?/credentials"
+			aria-labelledby="credentials-heading"
+			use:enhance={enhanceInPlace({
+				onfailure: (message) => (credentialsUndelivered = message),
+				onsending: (now) => (savingCredentials = now),
+				unchanged: 'nothing was saved',
+				ondone: (result) => {
+					if (result.type === 'success') heading?.focus();
+					else if (result.type === 'failure') {
+						// The refusal has been applied by now: `credentialsFault` is the new one.
+						(credentialsFault === 'password' ? newPasswordField : newUsernameField)?.focus();
+					}
+				}
+			})}
+		>
+			<h2 id="credentials-heading">Choose a username and password to sign in on any device</h2>
+			<UsernameField
+				bind:field={newUsernameField}
+				value={form?.credentials?.username ?? ''}
+				example
+				error={credentialsFault === 'username' ? form?.credentials?.message : ''}
+			/>
+			<PasswordField
+				bind:field={newPasswordField}
+				id="password"
+				label="Password"
+				autocomplete="new-password"
+				error={credentialsFault === 'password' ? form?.credentials?.message : ''}
+			/>
+			<button class="btn btn-primary btn-block" type="submit" disabled={savingCredentials}>
+				Set username and password
+			</button>
+			<p class="error-text status" class:idle={!credentialsStatus} role="status">
+				{credentialsStatus}
+			</p>
+		</form>
+	{/if}
 
 	<!--
 		`reset: false` keeps what was typed in the fields; `refreshAll` reloads the page's data even
@@ -151,6 +233,74 @@
 		<p><a class="btn" href={resolve('/settings/notifications')}>Set up notifications</a></p>
 	</section>
 
+	{#if data.username !== null}
+		<section class="card stack" aria-labelledby="password-heading">
+			<h2 id="password-heading">Password</h2>
+			<!--
+				The username is in the form, read-only, so that the phone saves the new password
+				with the right username.
+			-->
+			<form
+				class="stack"
+				method="POST"
+				action="?/password"
+				use:enhance={enhanceInPlace({
+					onfailure: (message) => (passwordUndelivered = message),
+					onsending: (now) => (changingPassword = now),
+					unchanged: 'your password was not changed',
+					ondone: (result) => {
+						if (result.type === 'success' && passwordDetails) passwordDetails.open = false;
+						else if (result.type === 'failure') {
+							// The refusal has been applied by now: `passwordFault` is the new one.
+							(passwordFault === 'current' ? currentField : nextField)?.focus();
+						}
+					}
+				})}
+			>
+				<UsernameField value={data.username} readonly />
+				<details bind:this={passwordDetails} open={!!form?.password}>
+					<summary><span class="btn">Change password</span></summary>
+					<div class="stack change">
+						<PasswordField
+							bind:field={currentField}
+							id="current-password"
+							name="current"
+							label="Current password"
+							autocomplete="current-password"
+							error={passwordFault === 'current' ? form?.password?.message : ''}
+						/>
+						<PasswordField
+							bind:field={nextField}
+							id="new-password"
+							label="New password"
+							autocomplete="new-password"
+							error={passwordFault === 'password' ? form?.password?.message : ''}
+						/>
+						<p class="muted">Signs you out on your other devices.</p>
+						<button class="btn btn-primary btn-block" type="submit" disabled={changingPassword}>
+							Change my password
+						</button>
+					</div>
+				</details>
+				<p
+					class="status"
+					class:idle={!passwordStatus}
+					class:error-text={!form?.passwordChanged}
+					role="status"
+				>
+					{passwordStatus}
+				</p>
+			</form>
+		</section>
+	{/if}
+
+	{#if data.people}
+		<section class="card stack" aria-labelledby="people-heading">
+			<h2 id="people-heading">People</h2>
+			<p><a class="btn" href={resolve('/settings/people')}>Reset a password</a></p>
+		</section>
+	{/if}
+
 	<section class="card stack" aria-labelledby="device-heading">
 		<h2 id="device-heading">Add another device</h2>
 		<p class="muted">
@@ -198,8 +348,11 @@
 			confirmLabel="Sign out"
 			button
 		>
-			To get back in you'll need a sign-in link from another device where you're signed in. If this
-			is your only one, add another device first: there is no password to fall back on.
+			{#if data.username === null}
+				Choose a username and password first, or you can't sign back in.
+			{:else}
+				You'll need your username and password to sign back in.
+			{/if}
 		</ConfirmDetails>
 	</section>
 </section>
@@ -211,6 +364,28 @@
 
 	.hint {
 		font-size: var(--text-sm);
+	}
+
+	/* Focused from a script once the form under it is gone: no ring around the page's own title. */
+	h1:focus {
+		outline: none;
+	}
+
+	/* The opener of "Change password": a button to look at, the row to tap. */
+	summary {
+		display: flex;
+		min-height: var(--tap);
+		cursor: pointer;
+		list-style: none;
+		-webkit-tap-highlight-color: transparent;
+	}
+
+	summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.change {
+		padding-top: var(--space-4);
 	}
 
 	/* An empty status line stays in the page for screen readers but out of the column's spacing. */
