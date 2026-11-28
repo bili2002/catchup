@@ -28,10 +28,23 @@ that a friend who joined a call is now offered the "Turn on notifications" line.
 - **Who starts the call** is said as the reader's page says it: "«Claimer» will call you" /
   "You're calling «Owner»" between two people, "You start the call" / "«Owner» will call you"
   once anyone has joined. A test holds `whoCalls` (`push/messages.ts`) to `headingFor`.
-- **How often an opening is announced:** the friends of both hear once per slot and claimer
-  (`push-opened:<slotId>:<claimerId>`), the other of the two at most three times
-  (`push-opened-pair:<slotId>:<claimerId>`); both counts last 7 days and 6 hours, are kept in
-  memory, are spent only when somebody would be told, and are apart from the poster's cap.
+- **How often a phone is rung** (counts in `slot-events.ts`, beside the poster's cap of 2 posts
+  in 6 hours, which they never touch):
+  - the friends of both hear of an opened call once per slot and claimer
+    (`push-opened:<slotId>:<claimerId>`), and of at most 3 of one owner's calls in 6 hours
+    (`push-opened-by:<ownerId>`);
+  - the other of the two hears that it was opened at most 3 times per slot and claimer
+    (`push-opened-pair:<slotId>:<claimerId>`);
+  - one person's joining and leaving a call is told at most 4 times per slot
+    (`push-seat:<slotId>:<personId>`); a claimer giving their place to a joiner is not counted.
+- **The counts are kept in memory**, like the poster's cap: a restart forgets them, which allows
+  one more round of each. The per-slot counts last 7 days and 6 hours, the longest a slot can
+  exist. Every count is spent only when somebody would be told. What is over a count still
+  happens and is on everybody's page; it rings nobody.
+- **Display names are not sanitised.** `checkName` keeps line breaks, control characters and
+  direction overrides, and a notification's title begins with a name. New here: a joiner's name
+  now reaches the lock screen of people on the call who are not their friends. Tightening the
+  name rule belongs to the users module and is left to an issue of its own.
 - **The nudge:** `wantsNudge` is true for `joined` too, so `pushReady` is in the page's data for
   a friend on the call. A friend who only may join gets neither.
 - Each kind of notification names its switch in one table (`SWITCH` in `slot-events.ts`); a new
@@ -69,3 +82,13 @@ Why: A slot given back and claimed by someone else is another pair with other mu
 who should hear they are welcome; closing and opening again by the same two still rings nobody
 twice. Three is enough for real changes of mind and stops an open-and-close loop from ringing a
 phone without end.
+
+**[2026-11-28] Two more counts after review: per owner for invitations, per person for seats**
+What: The friends of both are invited to at most 3 of one owner's calls in 6 hours, and one
+person's joining and leaving is told at most 4 times per call.
+Why: Review measured both loops. Two people posting, claiming and opening 30 short slots rang
+each mutual friend 30 times, since each slot was its own "once"; one joiner tapping Join and
+"Can't make it" 30 times sent 60 notifications to every phone on the call, strangers' included.
+Being rung too often is what makes people turn notifications off for good, which is why the
+poster's cap exists. A give-back with promotion stays uncounted: nobody can repeat it alone, and
+it changes who makes the call.
