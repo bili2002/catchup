@@ -12,6 +12,9 @@
 	let { data, children }: LayoutProps = $props();
 
 	const path = $derived(page.url.pathname);
+	// A catch-up's own page has no floating "I'm free" button (nor room kept for it): it would lie
+	// over that page's chat field, Send, and the reason under them.
+	const onCatchUp = $derived(page.route.id === '/slots/[id]');
 	const tabs = [
 		{
 			route: '/',
@@ -73,13 +76,13 @@
 		<a class="app-name" href={resolve('/')}>Catchup</a>
 	</header>
 
-	<main class="app-main" class:with-nav={data.user !== null}>
+	<main class="app-main" class:with-nav={data.user !== null && !onCatchUp}>
 		{@render children()}
 	</main>
 
 	{#if data.user}
 		<div class="app-footer">
-			{#if path !== '/new'}
+			{#if path !== '/new' && !onCatchUp}
 				<a
 					class="btn btn-primary free-button"
 					class:beside-grid={path === '/week'}

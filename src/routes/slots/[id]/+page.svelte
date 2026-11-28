@@ -60,6 +60,11 @@
 	// place), the view and the chat inside it are made anew, and the half-typed line must stay.
 	// It starts as the text of a message the server refused, for a page posted without scripts.
 	let draft = $state(untrack(() => form?.say?.body ?? ''));
+	// Nor outlives the chat it was typed for: the call was given back or cancelled, and a line meant
+	// for Bob must not wait in the field for whoever claims next.
+	$effect(() => {
+		if (!data.chat) draft = '';
+	});
 
 	onNavigate(() => {
 		navigating = true;

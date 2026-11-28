@@ -8,10 +8,11 @@
 
 	The form posts `?/say`, also before the page's scripts have loaded. A message the rules refuse
 	comes back with its reason under the field and the text still in it. With scripts the page
-	stays put while a message is sent: the field keeps the focus (and a phone its keyboard), and is
-	emptied once the server has the message.
+	stays put while a message is sent: the field keeps the focus (and a phone its keyboard), Send
+	looks switched off, and the field is emptied once the server has the message.
 
-	Messages are text and nothing else: no markup is read from them and no links are made.
+	Messages are text and nothing else: no markup is read from them and no links are made, and
+	line breaks and runs of spaces in them are drawn as one space (the field cannot type them).
 
 	Props:
 	- `items` — the chat as the rules give it to this viewer (`listMessages`): messages and
@@ -26,6 +27,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import SubmitButton from '#lib/components/SubmitButton.svelte';
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 	import type { ChatItem } from '#lib/server/chat/index.ts';
 	import { formatTime } from '#lib/time.ts';
@@ -40,13 +42,24 @@
 
 	let list: HTMLElement;
 	let field: HTMLInputElement;
-	let form: HTMLFormElement;
+	/** The form and the line under it that says why a message was not sent. */
+	let compose: HTMLElement;
 	/** Why the last message did not reach the server at all (no signal, no answer). */
 	let failure = $state('');
-	/** A post is under way. Not shown anywhere: it only keeps a second tap from sending twice. */
-	let sending = false;
+	/** A post is under way: Send looks switched off (and a second tap is dropped). */
+	let sending = $state(false);
 	/** The list shows its newest line, so it goes on showing the newest as lines arrive. */
 	let following = true;
+
+	/**
+	 * What each line is, not its place: from the 51st message on the oldest drops out at the top,
+	 * and a "joined" line goes from the middle when that person leaves. Keyed by place, every line
+	 * would take the text of the next one, and a screen reader would read them all out again. A
+	 * "joined" line has no id: who and when stand in for one.
+	 */
+	function keyOf(item: ChatItem): string {
+		return item.kind === 'joined' ? `joined-${item.at}-${item.joinedName}` : item.id;
+	}
 
 	function noteScroll(): void {
 		following = list.scrollHeight - list.scrollTop - list.clientHeight <= AT_END_PX;
@@ -59,16 +72,23 @@
 	});
 
 	/**
-	 * Brings the field and Send clear of the bar at the bottom of the screen and the button
-	 * floating over it, by as little as it takes. A tap into a field that is already on screen
-	 * scrolls nothing by itself, and Send may be lying under that button.
+	 * Brings the field, Send and the line under them clear of the bar at the bottom of the screen,
+	 * by as little as it takes. A tap into a field that is partly on screen scrolls nothing by
+	 * itself, and Send may be lying under the bar.
 	 */
 	function reveal(): void {
-		form.scrollIntoView({ block: 'nearest' });
+		compose.scrollIntoView({ block: 'nearest' });
 	}
+
+	// The reason a message was not sent is read where it is shown: under the field, which may be
+	// just above the bar, so it would land under the bar.
+	$effect(() => {
+		if (failure || refusal) reveal();
+	});
 
 	const inPlace = enhanceInPlace({
 		onfailure: (message) => (failure = message),
+		onsending: (now) => (sending = now),
 		unchanged: "it wasn't sent"
 	});
 
@@ -83,43 +103,36 @@
 	// It lives here rather than in `enhanceInPlace` because that file was not this change's to
 	// edit; an option there ("stay where you are") could take its place.
 	const submit: SubmitFunction = async (input) => {
-		if (sending) {
-			input.cancel();
-			return;
-		}
-		sending = true;
-		const sent = draft;
 		// Tapping Send moved the focus to the button on some phones, which closes the keyboard.
+		// Also for a tap while a message is on its way, which `enhanceInPlace` drops.
 		field.focus({ preventScroll: true });
+		const sent = draft;
 		const answered = await inPlace(input);
+		if (!answered) return;
 		return async (event) => {
 			const { result } = event;
 			const here =
 				result.type === 'redirect' &&
 				new URL(result.location, location.href).pathname === location.pathname;
-			try {
-				await answered?.({
-					...event,
-					update: async () => {
-						if (result.type !== 'redirect') return event.update({ navigate: false });
-						// Anywhere else (signed out meanwhile): go there as any redirect goes.
-						if (!here) return event.update();
-						// The server has the message: the field is free for the next one, and the
-						// list goes to it when it arrives.
-						draft = afterSending(draft, sent);
-						following = true;
-						// This page again, as the redirect says, with its data read afresh; `reset: false`
-						// leaves the focus and the scroll position where they are.
-						await goto(resolve('/slots/[id]', { id: page.params.id ?? '' }), {
-							reset: false,
-							refreshAll: true,
-							replace: true
-						});
-					}
-				});
-			} finally {
-				sending = false;
-			}
+			await answered({
+				...event,
+				update: async () => {
+					if (result.type !== 'redirect') return event.update({ navigate: false });
+					// Anywhere else (signed out meanwhile): go there as any redirect goes.
+					if (!here) return event.update();
+					// The server has the message: the field is free for the next one, and the
+					// list goes to it when it arrives.
+					draft = afterSending(draft, sent);
+					following = true;
+					// This page again, as the redirect says, with its data read afresh; `reset: false`
+					// leaves the focus and the scroll position where they are.
+					await goto(resolve('/slots/[id]', { id: page.params.id ?? '' }), {
+						reset: false,
+						refreshAll: true,
+						replace: true
+					});
+				}
+			});
 		};
 	};
 </script>
@@ -143,18 +156,18 @@
 		{#if items.length > 0}
 			<!-- The role is not redundant: Safari stops calling it a list once its bullets are gone. -->
 			<ol role="list">
-				<!-- Keyed by place: a "joined" line has no id, and lines are only ever added at the end. -->
-				{#each items as item, at (at)}
+				{#each items as item (keyOf(item))}
 					{#if item.kind === 'joined'}
-						<li class="joined muted">{item.joinedName} joined</li>
+						<!-- Isolated: a name ending in a direction override cannot turn the words after it. -->
+						<li class="joined muted"><bdi>{item.joinedName}</bdi> joined</li>
 					{:else}
 						<li class="message" class:mine={item.mine}>
 							{#if item.mine}
 								<span class="heard-only">You</span>
 							{:else}
-								<span class="who">{item.authorName}</span>
+								<bdi class="who">{item.authorName}</bdi>
 							{/if}
-							<!-- Its own direction: one message cannot reorder the name or time beside it. -->
+							<!-- Its own direction, as the name has: neither can reorder the time beside it. -->
 							<span class="body" dir="auto">{item.body}</span>
 							<time class="muted" datetime={new Date(item.at).toISOString()}>
 								{formatTime(item.at, tz)}
@@ -166,28 +179,31 @@
 		{/if}
 	</div>
 
-	<form method="POST" action="?/say" bind:this={form} use:enhance={submit}>
-		<label>
-			<span class="heard-only">Message</span>
-			<!-- Bound, never set from the page's data: nothing but the person's typing changes it. -->
-			<input
-				type="text"
-				name="body"
-				placeholder="Message"
-				autocomplete="off"
-				enterkeyhint="send"
-				bind:value={draft}
-				bind:this={field}
-				onfocus={reveal}
-			/>
-		</label>
-		<!-- Never disabled: it may have the focus. A second tap while sending is dropped instead. -->
-		<button class="btn btn-primary" type="submit">Send</button>
-	</form>
-	<!-- Always in the page, so that screen readers announce its text when it changes. -->
-	<p class="error-text said" class:idle={!failure && !refusal} role="status">
-		{failure || refusal}
-	</p>
+	<!-- Brought clear of the bottom bar as one: the field, Send, and why a message was not sent. -->
+	<div class="compose" bind:this={compose}>
+		<form method="POST" action="?/say" use:enhance={submit}>
+			<label>
+				<span class="heard-only">Message</span>
+				<!-- Bound, never set from the page's data: nothing but the person's typing changes it. -->
+				<input
+					type="text"
+					name="body"
+					placeholder="Message"
+					autocomplete="off"
+					enterkeyhint="send"
+					bind:value={draft}
+					bind:this={field}
+					onfocus={reveal}
+				/>
+			</label>
+			<!-- Never disabled: it may have the focus. A second tap while sending is dropped instead. -->
+			<SubmitButton {sending} primary>Send</SubmitButton>
+		</form>
+		<!-- Always in the page, so that screen readers announce its text when it changes. -->
+		<p class="error-text said" class:idle={!failure && !refusal} role="status">
+			{failure || refusal}
+		</p>
+	</div>
 </div>
 
 <style>
@@ -200,7 +216,6 @@
 	.log {
 		max-height: 11rem;
 		overflow-y: auto;
-		overscroll-behavior: contain;
 	}
 
 	/* The gap to the field is outside the part that scrolls: a line cut off never touches it. */
@@ -239,12 +254,9 @@
 		font-weight: 600;
 	}
 
-	/* As written: the line breaks in a message are its own. */
-	.body {
-		white-space: pre-wrap;
-	}
-
 	time {
+		/* Its digits keep their order whatever direction the text before it runs in. */
+		unicode-bidi: isolate;
 		margin-inline-start: var(--space-1);
 		font-size: 0.75rem;
 		white-space: nowrap;
@@ -257,16 +269,14 @@
 	}
 
 	/*
-	 * How far above the bottom of the screen the field stops when it is scrolled to (by `reveal`,
-	 * or by the browser when the field is given the focus): clear of the bar there and of the
-	 * "I'm free" button floating over it. The same sizes as in `ConfirmDetails`, which are the
-	 * layout's (`.app-nav a`, `.free-button` in `src/routes/+layout.svelte`).
+	 * How far above the bottom of the screen the field, Send and the line under them stop when
+	 * they are scrolled to (by `reveal`, or by the browser when the field is given the focus):
+	 * clear of the bar there. Its height is the layout's (`.app-nav a` and the bar's top border
+	 * in `src/routes/+layout.svelte`), which keeps no floating button on this page.
 	 */
-	form,
+	.compose,
 	input {
-		scroll-margin-bottom: calc(
-			3.5rem + 3.25rem + var(--space-4) + var(--space-2) + env(safe-area-inset-bottom)
-		);
+		scroll-margin-bottom: calc(3.5rem + 1px + var(--space-2) + env(safe-area-inset-bottom));
 	}
 
 	form {
