@@ -6,11 +6,7 @@ import {
 	peekPasswordReset,
 	verifySignIn
 } from '#lib/server/accounts/index.ts';
-import {
-	createSession,
-	getUserBySessionToken,
-	SESSION_COOKIE
-} from '#lib/server/auth/index.ts';
+import { createSession, getUserBySessionToken, SESSION_COOKIE } from '#lib/server/auth/index.ts';
 import { insertUser } from '#lib/server/db/fixtures.ts';
 import { getDb } from '#lib/server/db/index.ts';
 import { passwords, users, type User } from '#lib/server/db/schema.ts';
@@ -191,7 +187,11 @@ describe('/reset/[token], opened', () => {
 describe('/reset/[token] ?/set', () => {
 	it('sets the password, signs the person out everywhere else and signs this browser in', async () => {
 		const username = fresh('teo');
-		const teo = insertUser(getDb(), { displayName: 'Teo', username, password: 'correct horse battery' });
+		const teo = insertUser(getDb(), {
+			displayName: 'Teo',
+			username,
+			password: 'correct horse battery'
+		});
 		const phone = signedIn(teo);
 		const token = linkFor(teo);
 
@@ -238,7 +238,10 @@ describe('/reset/[token] ?/set', () => {
 		const teoName = fresh('teo');
 		const teo = insertUser(getDb(), { displayName: 'Teo', username: teoName });
 
-		const first = await post(linkFor(mira), { username: ` ${chosen.toUpperCase()} `, password: PASSWORD });
+		const first = await post(linkFor(mira), {
+			username: ` ${chosen.toUpperCase()} `,
+			password: PASSWORD
+		});
 		await post(linkFor(teo), { username: fresh('other'), password: PASSWORD });
 
 		expect(whoIs(first.jar)).toMatchObject({ id: mira.id, username: chosen });
@@ -255,7 +258,7 @@ describe('/reset/[token] ?/set', () => {
 		const cases = [
 			[{ password: PASSWORD }, 'username', 'Pick a username'],
 			[{ username: taken, password: PASSWORD }, 'username', 'That one is taken. Pick another'],
-			[{ username: fresh('mira'), password: 'too-shrt' .slice(0, 7) }, 'password', '8 characters or more']
+			[{ username: fresh('mira'), password: 'too-shr' }, 'password', '8 characters or more']
 		] as const;
 		for (const [fields, field, message] of cases) {
 			const outcome = await post(token, fields);

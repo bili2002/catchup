@@ -16,9 +16,10 @@
 	// they become a second person. It goes by the address alone, never by what became of the slot.
 	const alreadyJoinedFirst = $derived(data.state === 'join' && data.next.startsWith('/slots/'));
 
-	// The sign-in screen, set to come back to this link (and through it to its `next`).
-	const signInHref = $derived(
-		resolve('/welcome') + (data.signInNext ? `?next=${encodeURIComponent(data.signInNext)}` : '')
+	// For the address of the sign-in screen: set to come back to this link, and through it to its
+	// `next`.
+	const signInQuery = $derived(
+		data.signInNext ? `?next=${encodeURIComponent(data.signInNext)}` : ''
 	);
 
 	// A refusal is about one field, and shown under it, or about none (a dead link, a busy
@@ -65,7 +66,7 @@
 
 {#snippet alreadyJoined()}
 	<p class="card muted already">
-		Already joined? <a href={resolve('/welcome') + signInQuery}>Sign in</a>
+		Already joined? <a href="{resolve('/welcome')}{signInQuery}">Sign in</a>
 	</p>
 {/snippet}
 
@@ -128,7 +129,7 @@
 						: form?.message}
 			>
 				{#snippet more()}
-					{#if form?.code === 'username_taken'}<a href={resolve('/welcome') + signInQuery}>
+					{#if form?.code === 'username_taken'}<a href="{resolve('/welcome')}{signInQuery}">
 							sign in
 						</a>{/if}
 				{/snippet}

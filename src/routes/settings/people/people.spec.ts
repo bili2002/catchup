@@ -74,7 +74,13 @@ describe('/settings/people, opened', () => {
 			]
 		});
 		const sent = JSON.stringify(await data);
-		for (const absent of ['1555010', 'evenings only', 'scrypt', 'walking the dog', bob.inviteToken]) {
+		for (const absent of [
+			'1555010',
+			'evenings only',
+			'scrypt',
+			'walking the dog',
+			bob.inviteToken
+		]) {
 			expect(sent, absent).not.toContain(absent);
 		}
 		expect(headers).toEqual({ 'cache-control': 'no-store' });
@@ -89,9 +95,11 @@ describe('/settings/people, opened', () => {
 
 describe('/settings/people ?/reset', () => {
 	it('makes the owner a reset link for anybody, a friend or not, and returns it once', async () => {
-		const made = await post(ana, teo.id);
+		const answer = await post(ana, teo.id);
 
-		if (!made || isActionFailure(made)) throw new Error('No link was made');
+		if (!answer || isActionFailure(answer)) throw new Error('No link was made');
+		// `isActionFailure` does not leave the type of what the action returned.
+		const made = answer as unknown as { userId: string; resetUrl: string; expiresAt: number };
 		expect(made).toEqual({
 			userId: teo.id,
 			resetUrl: expect.stringMatching(/^http:\/\/localhost\/reset\/[\w-]{43}$/) as string,
