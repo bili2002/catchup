@@ -153,7 +153,7 @@ test('a friend who only looks, a friend too late, and a stranger get no line and
 	await nikos.close();
 });
 
-test('a friend who may join a call, and one who joined it, get no line and no key for it', async ({
+test('a friend who joined a call is offered notifications; one who only may join gets no line and no key for it', async ({
 	browser
 }) => {
 	const ana = connected('Ana');
@@ -180,14 +180,14 @@ test('a friend who may join a call, and one who joined it, get no line and no ke
 	await openAndLook(page, `/slots/${toJoin.id}`);
 	await expect(page.getByRole('button', { name: 'Join', exact: true })).toBeVisible();
 	await expect(nudge(page)).toHaveCount(0);
-	// On the call, but sent nothing yet: the group notifications issue turns the line on.
-	await openAndLook(page, `/slots/${joined.id}`);
-	await expect(page.getByRole('heading', { level: 1 })).toContainText("You're in");
-	await expect(nudge(page)).toHaveCount(0);
 	// What the group screens show is all inside `slot`: the page's data has no key of theirs.
-	for (const slot of [toJoin, joined]) {
-		expect(await dataKeys(miras, slot.id)).toEqual(['notice', 'slot', 'when']);
-	}
+	expect(await dataKeys(miras, toJoin.id)).toEqual(['notice', 'slot', 'when']);
+	// On the call, she is told when someone else comes or goes, and so is offered the line.
+	await page.goto(`/slots/${joined.id}`);
+	await expect(page.getByRole('heading', { level: 1 })).toContainText("You're in");
+	await expect(nudge(page)).toBeVisible();
+	expect(await dataKeys(miras, joined.id)).toEqual(['notice', 'pushReady', 'slot', 'when']);
+	expect(await asked(page)).toBe(0);
 	await miras.close();
 
 	// Its two people keep the line, and get no new key either, opened or joined.

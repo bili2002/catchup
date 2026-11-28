@@ -1,7 +1,7 @@
 // Notification hooks, called by routes straight after a slot changes, and the one place that
 // reads the server's push settings.
 //
-// THE CONTRACT of the four `notify*` functions: each returns `void` at once and never throws or
+// THE CONTRACT of the `notify*` functions: each returns `void` at once and never throws or
 // rejects, so callers do not `await` them and a failed notification never fails, or slows, the
 // action that caused it. All the work (reading the slot, choosing who is told, talking to the
 // push services) starts after the caller has gone on to answer its request; whatever goes wrong
@@ -13,6 +13,9 @@ import type { Db } from '#lib/server/db/open.ts';
 import {
 	announceCancelled,
 	announceClaimed,
+	announceJoined,
+	announceLeft,
+	announceOpened,
 	announcePosted,
 	announceReleased,
 	createSender,
@@ -81,14 +84,56 @@ export function notifySlotClaimed(slotId: string): void {
 	later('claimed', (db, sender, now) => announceClaimed(db, sender, slotId, now));
 }
 
-/** `byUserId`, who had claimed the slot, gave it back. */
-export function notifySlotReleased(slotId: string, byUserId: string): void {
-	later('released', (db, sender, now) => announceReleased(db, sender, slotId, byUserId, now));
+/**
+ * `byUserId`, who had claimed the slot, gave it back. `promotedId` is the joiner who has their
+ * place now (the call goes on, and the people on it are told so), or `null` when nobody had
+ * joined (the slot is open again, and its owner is told that).
+ */
+export function notifySlotReleased(
+	slotId: string,
+	byUserId: string,
+	promotedId: string | null
+): void {
+	if (promotedId === null) {
+		later('released', (db, sender, now) => announceReleased(db, sender, slotId, byUserId, now));
+		return;
+	}
+	// When it happened: only the people on the call before this are told who went.
+	const at = Date.now();
+	later('left', (db, sender, now) =>
+		announceLeft(db, sender, slotId, { leftId: byUserId, promotedId, at }, now)
+	);
 }
 
-/** The owner cancelled; `previousClaimerId` is who had claimed it, if anyone. */
-export function notifySlotCancelled(slotId: string, previousClaimerId: string | null): void {
+/**
+ * The owner cancelled; `previousClaimerId` is who had claimed it, if anyone, and `joinerIds` who
+ * had joined.
+ */
+export function notifySlotCancelled(
+	slotId: string,
+	previousClaimerId: string | null,
+	joinerIds: string[]
+): void {
 	later('cancelled', (db, sender, now) =>
-		announceCancelled(db, sender, slotId, previousClaimerId, now)
+		announceCancelled(db, sender, slotId, previousClaimerId, joinerIds, now)
+	);
+}
+
+/** `byUserId`, the owner or the claimer, opened the call to the friends the two have in common. */
+export function notifySlotOpened(slotId: string, byUserId: string): void {
+	later('opened', (db, sender, now) => announceOpened(db, sender, slotId, byUserId, now));
+}
+
+/** `joinerId` joined the call. */
+export function notifySlotJoined(slotId: string, joinerId: string): void {
+	later('joined', (db, sender, now) => announceJoined(db, sender, slotId, joinerId, now));
+}
+
+/** `leftId`, who had joined the call, left it. */
+export function notifySlotLeft(slotId: string, leftId: string): void {
+	// When it happened: only the people on the call before this are told who left.
+	const at = Date.now();
+	later('left', (db, sender, now) =>
+		announceLeft(db, sender, slotId, { leftId, promotedId: null, at }, now)
 	);
 }
