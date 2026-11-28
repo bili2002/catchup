@@ -526,6 +526,8 @@ test('the list starts at the newest line and follows new ones only while the per
 	await expect(line('my own line')).toBeInViewport();
 
 	// The list can be reached and scrolled with the keyboard: it is the stop before the field.
+	// Chromium lets the keyboard into any box that scrolls; Safari only with a `tabindex`.
+	await expect(log(page)).toHaveAttribute('tabindex', '0');
 	await page.keyboard.press('Shift+Tab');
 	await expect(log(page)).toBeFocused();
 	await page.keyboard.press('Home');
