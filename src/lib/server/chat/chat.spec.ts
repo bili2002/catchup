@@ -1036,11 +1036,17 @@ describe('a chat never outlives its call', () => {
 			const audience = new Map<string, Set<string>>();
 			const row = (slotId: string) => db.select().from(slots).where(eq(slots.id, slotId)).get();
 			const stored = () => db.get<{ n: number }>(sql`select count(*) as n from slot_messages`).n;
-			const counts = { posted: 0, read: 0, erased: 0, step: 0 };
+			const counts = { posted: 0, read: 0, erased: 0, checked: 0, step: 0 };
+			/**
+			 * How many rows this database has had written, changed or deleted so far (SQLite keeps
+			 * count). Most tries are refused and change nothing: a step that leaves this as it
+			 * was has nothing new to check.
+			 */
+			const written = () => db.get<{ n: number }>(sql`select total_changes() as n`).n;
 
 			/** Each rule with how often it is tried, by a person and on a slot picked at random. */
 			type Rule = (slot: Slot, who: User, other: User) => void;
-			/** A rule that can change other slots than the one it was tried on. */
+			/** A rule that can take people off, or erase the chat of, slots it was not tried on. */
 			const ANY_SLOT = true;
 			const weighted: [times: number, rule: Rule, anySlot?: boolean][] = [
 				[10, (slot, who) => void claimSlot(db, slot.id, who.id, now)],
@@ -1051,7 +1057,7 @@ describe('a chat never outlives its call', () => {
 				[1, (slot, who) => void releaseSlot(db, slot.id, who.id, now)],
 				[1, (slot, who) => void (cancelSlot(db, slot.id, who.id, now).ok && replace(slot))],
 				[1, (_, who, other) => void removeFriendship(db, who.id, other.id, now), ANY_SLOT],
-				[5, (_, who, other) => void addFriendship(db, who.id, other.id, now), ANY_SLOT],
+				[5, (_, who, other) => void addFriendship(db, who.id, other.id, now)],
 				// The three that end a call, by the people they work for, so that calls end often:
 				// the claimer gives back, the owner cancels, the owner drops someone on the call.
 				[1, (slot) => void releaseSlot(db, slot.id, row(slot.id)?.claimedBy ?? '', now)],
@@ -1097,6 +1103,7 @@ describe('a chat never outlives its call', () => {
 				}
 			};
 			const check = (slot: Slot) => {
+				counts.checked += 1;
 				const state = row(slot.id);
 				// Cleanup deletes slots that ended unclaimed or cancelled, and their chats with them.
 				if (!state) return expect(storedCount(db, slot.id)).toBe(0);
@@ -1139,13 +1146,16 @@ describe('a chat never outlives its call', () => {
 			for (counts.step = 0; counts.step < 400; counts.step++) {
 				now += 1 + Math.floor(random() * 8 * SECOND);
 				for (const slot of [...live]) {
-					if (slot.endsAt <= now) replace(slot);
+					if (slot.endsAt > now) continue;
+					replace(slot);
+					check(slot);
 				}
 				const index = Math.floor(random() * live.length);
 				const slot = live[index];
 				const who = pick(people);
 				const other = pick(people.filter((person) => person !== who));
 				const before = stored();
+				const was = written();
 				// Writing is about every third step, mostly by someone on the call, so that there
 				// are chats to lose.
 				const seated = peopleOnCall(db, slot.id).map((seat) => seat.userId);
@@ -1161,19 +1171,23 @@ describe('a chat never outlives its call', () => {
 				}
 				if (stored() < before) counts.erased += 1;
 
-				// The slot the step was tried on, every step (and its replacement, if it was
-				// cancelled); every live slot after a rule that can reach any of them, and every
-				// tenth step besides. What is cancelled or over cannot change: now and then.
-				if (anySlot || counts.step % 10 === 0) live.forEach(check);
+				// Every live slot after a rule that can reach any of them, and every 25th step
+				// whatever happened; otherwise the slot the step was tried on (and its replacement,
+				// if that cancelled it), unless the try changed nothing at all. A slot that is
+				// cancelled or over cannot change any more: it is looked at when that happens and
+				// once more at the end.
+				if (counts.step % 25 === 0) live.forEach(check);
+				else if (written() === was) continue;
+				else if (anySlot) live.forEach(check);
 				else new Set([slot, live[index]]).forEach(check);
-				if (counts.step % 50 === 0) retired.forEach(check);
 			}
 			[...live, ...retired].forEach(check);
 
 			// The run did what it is here for: chats were written, read and lost many times over.
 			expect(counts).toMatchObject({ step: 400 });
 			expect(counts.posted).toBeGreaterThan(30);
-			expect(counts.read).toBeGreaterThan(500);
+			expect(counts.read).toBeGreaterThan(150);
+			expect(counts.checked).toBeGreaterThan(150);
 			expect(counts.erased).toBeGreaterThan(8);
 			expect(retired.length).toBeGreaterThan(3);
 		}
