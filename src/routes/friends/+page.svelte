@@ -46,7 +46,10 @@
 						fields={{ friendId: friend.id }}
 						ondone={() => afterRemoving(friend.displayName)}
 					>
-						{#snippet lead()}{friend.displayName}{/snippet}
+						{#snippet lead()}
+							{friend.displayName}
+							{#if friend.username}<span class="muted username">{friend.username}</span>{/if}
+						{/snippet}
 						Remove {friend.displayName}? You'll stop seeing each other's free slots. They can
 						connect again with your invite link unless you get a new one.
 					</ConfirmDetails>
@@ -100,6 +103,13 @@
 
 	.friends .card {
 		padding-block: var(--space-1);
+	}
+
+	/* What the friend signs in with, under their name. */
+	.username {
+		display: block;
+		font-size: var(--text-sm);
+		font-weight: 400;
 	}
 
 	.new-link {

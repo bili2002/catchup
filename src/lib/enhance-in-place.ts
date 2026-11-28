@@ -60,6 +60,9 @@ export function undeliveredMessage(
  *
  * An error the action itself raised still goes to the error page, with its real cause.
  *
+ * One post at a time: a form sent again while its post is on its way is not sent twice. So a
+ * button need not be `disabled` meanwhile (see `SubmitButton.svelte`).
+ *
  * ```svelte
  * <form method="POST" action="?/claim"
  *   use:enhance={enhanceInPlace({
@@ -72,7 +75,16 @@ export function undeliveredMessage(
  * ```
  */
 export function enhanceInPlace(options: InPlaceOptions): SubmitFunction {
-	return () => {
+	// A form whose button stays tappable while its post is on its way (`aria-disabled`, which
+	// leaves focus where it is, where `disabled` throws it off the button) can be sent a second
+	// time: that post is dropped here.
+	let underWay = false;
+	return ({ cancel }) => {
+		if (underWay) {
+			cancel();
+			return;
+		}
+		underWay = true;
 		options.onsending?.(true);
 		options.onfailure('');
 		return async ({ result, update }) => {
@@ -85,6 +97,7 @@ export function enhanceInPlace(options: InPlaceOptions): SubmitFunction {
 				await update();
 				options.ondone?.(result);
 			} finally {
+				underWay = false;
 				options.onsending?.(false);
 			}
 		};

@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { eq } from 'drizzle-orm';
 import { users } from '#lib/server/db/schema.ts';
 import { areFriends } from '#lib/server/friends/index.ts';
+import { uniqueUsername } from '../../../e2e/accounts.ts';
 import { hydrated } from '../../../e2e/hydration.ts';
 import { befriend, seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
 
@@ -27,14 +28,17 @@ test('with no friends yet, the page explains and offers the invite link', async 
 	await expect(page.getByText('Anyone who opens this link')).toHaveCount(0);
 });
 
-test('friends are listed by name and one can be removed after a confirm', async ({
+test('friends are listed by name, with what they sign in with under it, and one can be removed after a confirm', async ({
 	page,
 	context
 }) => {
+	const mirasUsername = uniqueUsername('mira');
+	const nikosUsername = uniqueUsername('niko.absent');
 	const ana = seedUser({ displayName: 'Ana' });
-	const mira = seedUser({ displayName: 'Mira' });
+	const mira = seedUser({ displayName: 'Mira', username: mirasUsername });
+	// Bob joined before there were passwords: he has no username to show.
 	const bob = seedUser({ displayName: 'Bob' });
-	seedUser({ displayName: 'Niko' });
+	seedUser({ displayName: 'Niko', username: nikosUsername });
 	befriend(ana, mira);
 	befriend(ana, bob);
 	await signIn(context, ana);
@@ -44,6 +48,10 @@ test('friends are listed by name and one can be removed after a confirm', async 
 	const rows = page.getByRole('list').getByRole('listitem');
 	// Only friends, by name: Niko joined but is not connected with Ana.
 	await expect(rows).toContainText(['Bob', 'Mira']);
+	// A friend's username, so that Ana can tell Mira hers when she forgets it. Nobody else's.
+	await expect(rows.filter({ hasText: 'Mira' }).getByText(mirasUsername)).toBeVisible();
+	await expect(rows.filter({ hasText: 'Bob' }).locator('.username')).toHaveCount(0);
+	expect(await page.content()).not.toContain(nikosUsername);
 
 	const bobRow = rows.filter({ hasText: 'Bob' });
 	await expect(bobRow.getByRole('button', { name: 'Remove Bob' })).toBeHidden();

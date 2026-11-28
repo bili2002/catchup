@@ -101,15 +101,15 @@ function inviteInvalid() {
 }
 
 /**
- * The one transaction of joining: the person, their username and password hash when they chose
- * them (`account`), and the friendship, together or not at all. The first account (no inviter) is
- * the owner. A username somebody took in the meantime makes this throw, with nothing kept.
+ * The one transaction of joining: the person, their username and password hash (`account`) and
+ * the friendship, together or not at all. The first account (no inviter) is the owner. A username
+ * somebody took in the meantime makes this throw, with nothing kept.
  */
 function join(
 	db: Db,
 	inviterId: string | null,
 	input: JoinInput,
-	account: { username: string; hash: string } | null,
+	account: { username: string; hash: string },
 	now: number
 ): Result<User, JoinErrorCode> {
 	return db.transaction(
@@ -119,16 +119,13 @@ function join(
 			if (inviterId === null && hasAnyUser(db)) return inviteInvalid();
 			const created = createUser(db, input, now);
 			if (!created.ok) return created;
-			let user = created.value;
-			if (account || inviterId === null) {
-				user = db
-					.update(users)
-					.set({ username: account?.username ?? null, isAdmin: inviterId === null })
-					.where(eq(users.id, user.id))
-					.returning()
-					.get();
-			}
-			if (account) writePassword(db, user.id, account.hash, now);
+			const user = db
+				.update(users)
+				.set({ username: account.username, isAdmin: inviterId === null })
+				.where(eq(users.id, created.value.id))
+				.returning()
+				.get();
+			writePassword(db, user.id, account.hash, now);
 			if (inviterId !== null) addFriendship(db, user.id, inviterId, now);
 			return ok(user);
 		},
@@ -136,28 +133,37 @@ function join(
 	);
 }
 
-/** Joining with a username and password: cheap checks, then the hash, then `join`. */
-async function joinWithCredentials(
+/**
+ * Creates the person who opened an invite link, with the username and password they chose. With
+ * an `inviterId` the two become friends; with `null` (the setup link) this is the first account,
+ * which is the owner, refused as `invite_invalid` if somebody exists by now. One transaction: a
+ * failure leaves no person without the friendship or without their way to sign in.
+ *
+ * Cheap checks first, then the hash, then that transaction: a refused name, username or
+ * password, a username somebody else has, or `refused` (the server is hashing too much at once)
+ * creates nobody.
+ */
+export async function joinByInvite(
 	db: Db,
 	inviterId: string | null,
-	input: JoinInput,
-	credentials: Credentials,
+	input: JoinInput & { credentials: Credentials },
 	now: number
 ): Promise<Result<User, JoinErrorCode | CredentialsErrorCode | 'refused'>> {
 	const name = checkName(input.displayName);
 	if (!name.ok) return name;
 	if (inviterId === null && hasAnyUser(db)) return inviteInvalid();
-	const checked = checkCredentials(db, credentials, name.value);
+	const checked = checkCredentials(db, input.credentials, name.value);
 	if (!checked.ok) return checked;
 
 	const hashed = await hashPassword(checked.value.password);
 	if (!hashed.ok) return hashed;
 
 	try {
+		// Only the name and zone go on to where the person is created: the password stops here.
 		return join(
 			db,
 			inviterId,
-			input,
+			{ displayName: input.displayName, tz: input.tz },
 			{ username: checked.value.username, hash: hashed.value },
 			now
 		);
@@ -165,42 +171,4 @@ async function joinWithCredentials(
 		if (isUsernameTaken(error)) return usernameTaken();
 		throw error;
 	}
-}
-
-/**
- * Creates the person who opened an invite link. With an `inviterId` the two become friends; with
- * `null` (the setup link) this is the first account, which is the owner, refused as
- * `invite_invalid` if somebody exists by now. One transaction: a failure leaves no person without
- * the friendship.
- *
- * With `credentials` the person gets their username and password in that same transaction, and
- * the answer is a Promise (a password is hashed first): a refused username or password, a
- * username somebody else has, or `refused` (the server is hashing too much at once) creates
- * nobody. Without them the call is synchronous, as it was; that form goes when the join screen
- * asks for credentials.
- */
-export function joinByInvite(
-	db: Db,
-	inviterId: string | null,
-	input: JoinInput & { credentials?: undefined },
-	now: number
-): Result<User, JoinErrorCode>;
-export function joinByInvite(
-	db: Db,
-	inviterId: string | null,
-	input: JoinInput & { credentials: Credentials },
-	now: number
-): Promise<Result<User, JoinErrorCode | CredentialsErrorCode | 'refused'>>;
-export function joinByInvite(
-	db: Db,
-	inviterId: string | null,
-	input: JoinInput & { credentials?: Credentials },
-	now: number
-):
-	| Result<User, JoinErrorCode>
-	| Promise<Result<User, JoinErrorCode | CredentialsErrorCode | 'refused'>> {
-	// Only the name and zone go on to where the person is created: the password stops here.
-	const person = { displayName: input.displayName, tz: input.tz };
-	if (input.credentials === undefined) return join(db, inviterId, person, null, now);
-	return joinWithCredentials(db, inviterId, person, input.credentials, now);
 }

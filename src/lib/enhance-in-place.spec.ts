@@ -130,6 +130,37 @@ describe('enhanceInPlace', () => {
 		]);
 	});
 
+	it('drops a second post while the first is on its way, and takes the next one after it', async () => {
+		vi.stubGlobal('navigator', { onLine: true });
+		const sending: boolean[] = [];
+		const submit = enhanceInPlace({ onfailure: () => {}, onsending: (now) => sending.push(now) });
+		const input = () => {
+			const cancel = vi.fn();
+			return { cancel, input: { cancel } as unknown as Parameters<typeof submit>[0] };
+		};
+
+		const first = input();
+		const answered = await submit(first.input);
+		const second = input();
+		const dropped = await submit(second.input);
+
+		expect(first.cancel).not.toHaveBeenCalled();
+		expect(second.cancel).toHaveBeenCalledOnce();
+		expect(dropped).toBeUndefined();
+		// The dropped tap changed nothing about what the page shows.
+		expect(sending).toEqual([true]);
+
+		if (!answered) throw new Error('enhanceInPlace must answer the post itself');
+		await answered({
+			result: { type: 'failure', status: 400 },
+			update: () => Promise.resolve()
+		} as unknown as Parameters<typeof answered>[0]);
+		const third = input();
+		expect(await submit(third.input)).toBeTypeOf('function');
+		expect(third.cancel).not.toHaveBeenCalled();
+		expect(sending).toEqual([true, false, true]);
+	});
+
 	it('lets the button go again even when applying the result throws', async () => {
 		vi.stubGlobal('navigator', { onLine: true });
 		const sending: boolean[] = [];
