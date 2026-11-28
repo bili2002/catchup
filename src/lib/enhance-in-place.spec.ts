@@ -161,6 +161,60 @@ describe('enhanceInPlace', () => {
 		expect(sending).toEqual([true, false, true]);
 	});
 
+	it('takes the next post when telling the page that one had started threw: nothing was sent, so nothing is on its way', async () => {
+		vi.stubGlobal('navigator', { onLine: true });
+		const cause = new Error('the page could not be told');
+		const sending: boolean[] = [];
+		let broken = true;
+		const submit = enhanceInPlace({
+			onfailure: () => {},
+			onsending: (now) => {
+				if (broken && now) throw cause;
+				sending.push(now);
+			}
+		});
+		const input = () => {
+			const cancel = vi.fn();
+			return { cancel, input: { cancel } as unknown as Parameters<typeof submit>[0] };
+		};
+
+		const first = input();
+		expect(() => submit(first.input)).toThrow(cause);
+
+		broken = false;
+		const second = input();
+		expect(await submit(second.input)).toBeTypeOf('function');
+		expect(second.cancel).not.toHaveBeenCalled();
+		expect(sending).toEqual([false, true]);
+	});
+
+	it('takes the next post, and tells the page that none is on its way, when clearing the last failure threw', async () => {
+		vi.stubGlobal('navigator', { onLine: true });
+		const cause = new Error('the page could not be told');
+		const sending: boolean[] = [];
+		let broken = true;
+		const submit = enhanceInPlace({
+			onfailure: () => {
+				if (broken) throw cause;
+			},
+			onsending: (now) => sending.push(now)
+		});
+		const input = () => {
+			const cancel = vi.fn();
+			return { cancel, input: { cancel } as unknown as Parameters<typeof submit>[0] };
+		};
+
+		expect(() => submit(input().input)).toThrow(cause);
+		// A button that is `disabled` while its post is on its way is not left that way.
+		expect(sending).toEqual([true, false]);
+
+		broken = false;
+		const second = input();
+		expect(await submit(second.input)).toBeTypeOf('function');
+		expect(second.cancel).not.toHaveBeenCalled();
+		expect(sending).toEqual([true, false, true]);
+	});
+
 	it('lets the button go again even when applying the result throws', async () => {
 		vi.stubGlobal('navigator', { onLine: true });
 		const sending: boolean[] = [];
@@ -180,5 +234,34 @@ describe('enhanceInPlace', () => {
 		).rejects.toBe(cause);
 
 		expect(sending).toEqual([true, false]);
+	});
+
+	it('applies the result as asked, and hands `ondone` what the post carried', async () => {
+		vi.stubGlobal('navigator', { onLine: true });
+		const done: [string, FormDataEntryValue | null][] = [];
+		const submit = enhanceInPlace({
+			onfailure: () => {},
+			update: { reset: false, refreshAll: true },
+			ondone: (result, sent) => done.push([result.type, sent.get('displayName')])
+		});
+		const formData = new FormData();
+		formData.set('displayName', 'Ana M');
+		const answered = await submit({ formData } as unknown as Parameters<typeof submit>[0]);
+		if (!answered) throw new Error('enhanceInPlace must answer the post itself');
+		const update = vi.fn(() => Promise.resolve());
+
+		await answered({
+			result: { type: 'failure', status: 400 },
+			update
+		} as unknown as Parameters<typeof answered>[0]);
+
+		expect(update).toHaveBeenCalledWith({ reset: false, refreshAll: true });
+		expect(done).toEqual([['failure', 'Ana M']]);
+	});
+
+	it('applies the result as `enhance` does by itself when not asked otherwise', async () => {
+		const { update } = await post({ type: 'success', status: 200, location: '/settings' });
+
+		expect(update).toHaveBeenCalledWith(undefined);
 	});
 });

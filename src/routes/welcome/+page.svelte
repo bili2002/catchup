@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { enhance } from '$app/forms';
+	import { browser } from '$app/env';
+	import { enhance, type ActionResult } from '$app/forms';
 	import PasswordField from '#lib/components/PasswordField.svelte';
 	import SubmitButton from '#lib/components/SubmitButton.svelte';
 	import UsernameField from '#lib/components/UsernameField.svelte';
@@ -13,26 +14,41 @@
 	// `?next=` for the load to read: the refusal brings it back.
 	const next = $derived(form?.next ?? data.next);
 
-	// The page has two forms, and `form` holds the answer to whichever was posted last: a refused
-	// code comes back with `typed`, a refused username and password with `username`.
-	const codeRefused = $derived(form?.typed !== undefined);
+	// The page has two forms and one `form`, which holds the answer to whichever was answered
+	// last: a refused code comes back with `typed`, a refused username and password with
+	// `username`. So each form's reason is the page's own, taken from that form's own answer (and,
+	// on a page drawn without scripts, from `form`): with both forms on their way, the second
+	// answer must not take the first one's reason from under its form.
+	let signInRefusal = $state(untrack(() => (form && form.typed === undefined ? form.message : '')));
+	let codeRefusal = $state(untrack(() => (form?.typed !== undefined ? form.message : '')));
+
+	/** Why a form was refused, from the answer to its own post. */
+	function reasonIn(result: ActionResult): string {
+		const reason: unknown = result.type === 'failure' ? result.data?.message : undefined;
+		return typeof reason === 'string' ? reason : '';
+	}
 
 	let passwordField = $state<HTMLInputElement>();
 	let signingIn = $state(false);
-	/** Why a post never reached the server (no signal). A refusal's reason is in `form`. */
+	/** Why a post never reached the server (no signal). */
 	let signInUndelivered = $state('');
-	const signInStatus = $derived(signInUndelivered || (codeRefused ? '' : (form?.message ?? '')));
+	const signInStatus = $derived(signInUndelivered || signInRefusal);
 
 	// Whether the code's part is open, and the code typed in it, are the page's own from the first
 	// drawing on (which, without scripts, is of a refused code: open, with the code as typed).
 	// Were they attributes following `form`, they would be written again as soon as either form
-	// is sent: the part would shut on its own reason, and the code would be gone.
-	let codeOpen = $state(untrack(() => form?.typed !== undefined));
+	// is sent: the part would shut on its own reason, and the code would be gone. A part opened
+	// before the scripts started is found open, and starts that way: what is bound to it is
+	// written over it when they start, and would shut it over the code being typed.
+	let codeOpen = $state(
+		untrack(() => form?.typed !== undefined) ||
+			(browser && document.querySelector<HTMLDetailsElement>('#code-part')?.open === true)
+	);
 	let code = $state(untrack(() => form?.typed ?? ''));
 	let codeField = $state<HTMLInputElement>();
 	let sendingCode = $state(false);
 	let codeUndelivered = $state('');
-	const codeStatus = $derived(codeUndelivered || (codeRefused ? (form?.message ?? '') : ''));
+	const codeStatus = $derived(codeUndelivered || codeRefusal);
 </script>
 
 <svelte:head>
@@ -51,7 +67,9 @@
 			onsending: (now) => (signingIn = now),
 			unchanged: "you aren't signed in yet",
 			ondone: (result) => {
-				if (result.type === 'failure') passwordField?.focus();
+				if (result.type !== 'failure') return;
+				signInRefusal = reasonIn(result);
+				passwordField?.focus();
 			}
 		})}
 	>
@@ -77,7 +95,7 @@
 		Screen that has no address bar to open a sign-in link in. Drawn open after a refused code, so
 		that the reason is seen without scripts too.
 	-->
-	<details class="card" bind:open={codeOpen}>
+	<details class="card" id="code-part" bind:open={codeOpen}>
 		<summary>Have a sign-in code?</summary>
 		<form
 			class="stack"
@@ -89,6 +107,7 @@
 				unchanged: "you aren't signed in yet",
 				ondone: (result) => {
 					if (result.type !== 'failure') return;
+					codeRefusal = reasonIn(result);
 					codeOpen = true;
 					codeField?.focus();
 				}
@@ -111,7 +130,7 @@
 					spellcheck="false"
 					placeholder="ABCD EFGH"
 					bind:value={code}
-					aria-invalid={codeRefused ? 'true' : undefined}
+					aria-invalid={codeRefusal ? 'true' : undefined}
 					aria-describedby="code-refusal"
 				/>
 				<!-- Always in the page, so that screen readers announce its text when it changes. -->

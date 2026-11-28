@@ -70,13 +70,15 @@ export async function tapAndWait(page: Page, button: Locator): Promise<void> {
  * Holds back every form post the page makes from now on, until the function this returns is
  * called: for looking at a page while its post is on its way. (A route handler, not a sleep: the
  * post is not sent on until the test has looked.) Wait for what follows the release with
- * `HASH_TIMEOUT` when the post makes the server hash.
+ * `HASH_TIMEOUT` when the post makes the server hash. With `action` (`'?/code'`), only the
+ * posts to that action are held: call it once per action to let two forms' answers through in
+ * an order of the test's choosing.
  */
-export async function holdPosts(page: Page): Promise<() => void> {
+export async function holdPosts(page: Page, action = '?/'): Promise<() => void> {
 	let release!: () => void;
 	const held = new Promise<void>((resolve) => (release = resolve));
 	await page.route(
-		(url) => url.search.startsWith('?/'),
+		(url) => url.search.startsWith(action),
 		async (route) => {
 			await held;
 			await route.continue();

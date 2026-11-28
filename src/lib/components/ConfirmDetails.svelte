@@ -4,11 +4,12 @@
 	button that posts a form action and a way to back out.
 
 	It is a `<details>`, so it opens and posts before the page's scripts have loaded and without
-	them. With scripts, the post goes through `enhance`: the page's data is refreshed in place and
-	the warning closes again when the action succeeded. The button is off while a post is under
-	way, and a post that never reached the server (no signal) leaves the page as it is and says so
-	under the buttons. With scripts it is also scrolled into view when it opens: at the end of a
-	long page its buttons would otherwise open under the bar at the bottom of the screen.
+	them, and one opened before they start stays open when they do. With scripts, the post goes
+	through `enhance`: the page's data is refreshed in place and the warning closes again when the
+	action succeeded. The button is off while a post is under way, and a post that never reached
+	the server (no signal) leaves the page as it is and says so under the buttons. With scripts it
+	is also scrolled into view when it opens: at the end of a long page its buttons would
+	otherwise open under the bar at the bottom of the screen.
 
 	Props:
 	- `label` — the opener's text, e.g. "Remove".
@@ -64,8 +65,10 @@
 		ondone
 	}: Props = $props();
 
-	let open = $state(false);
-	let details: HTMLDetailsElement;
+	// Whether the warning is open is the element's own: nothing here is bound to it. A bound value
+	// is written over the element when the page's scripts start, which shut a warning opened
+	// before they had. The two things that close it tell the element (see `close`).
+	let details: HTMLDetailsElement | null = null;
 	let sending = $state(false);
 	/** Why the last tap on the confirm button changed nothing. */
 	let failure = $state('');
@@ -75,14 +78,19 @@
 	 * they are in view already). Glides there unless the person asked for less motion.
 	 */
 	function reveal(): void {
-		// Asked of the element: `open` is set by a listener of its own, which may run after this.
-		if (!details.open) return;
+		// Closing is a toggle too.
+		if (!details?.open) return;
 		const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 		details.scrollIntoView({ block: 'nearest', behavior: still ? 'instant' : 'smooth' });
 	}
+
+	/** Shuts the warning, if it is still in the page: a post that removed its own row took it away. */
+	function close(): void {
+		if (details) details.open = false;
+	}
 </script>
 
-<details bind:open bind:this={details} ontoggle={reveal}>
+<details bind:this={details} ontoggle={reveal}>
 	<summary>
 		{#if lead}<span class="lead">{@render lead()}</span>{/if}
 		<span class={button ? 'btn' : 'opener'}>{label}</span>
@@ -97,7 +105,7 @@
 				onsending: (now) => (sending = now),
 				ondone: (result) => {
 					if (result.type !== 'success') return;
-					open = false;
+					close();
 					ondone?.();
 				}
 			})}
@@ -106,7 +114,7 @@
 				<input type="hidden" {name} {value} />
 			{/each}
 			<button class="btn btn-{tone}" type="submit" disabled={sending}>{confirmLabel}</button>
-			<button class="btn btn-quiet" type="button" onclick={() => (open = false)}>
+			<button class="btn btn-quiet" type="button" onclick={close}>
 				{cancelLabel}
 			</button>
 		</form>

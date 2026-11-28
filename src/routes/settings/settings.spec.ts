@@ -40,7 +40,7 @@ function browserOf(user: User): Locals & { token: string } {
 
 /** Posts `fields` to `?/«action»`; `locals` is the request's, and the action may change it. */
 async function post(
-	action: 'credentials' | 'password',
+	action: 'credentials' | 'password' | 'profile',
 	locals: Locals,
 	fields: Record<string, string>
 ) {
@@ -74,6 +74,42 @@ async function canSignIn(username: string, password: string): Promise<boolean> {
 }
 
 beforeEach(() => resetRateLimits());
+
+describe('/settings ?/profile', () => {
+	it('answers a save with the row as stored: the number as it was saved', async () => {
+		const here = browserOf(insertUser(getDb(), { displayName: 'Ana', phone: '+15550100' }));
+
+		const saved = await post('profile', here, { displayName: 'Ana M', phone: '+1 555 0177' });
+
+		expect(saved).toEqual({
+			status: 200,
+			data: { saved: true, profile: { displayName: 'Ana M', phone: '+15550177' } }
+		});
+	});
+
+	it('answers a refusal with the refused field as typed and the row as stored, the other field saved', async () => {
+		const here = browserOf(insertUser(getDb(), { displayName: 'Bob', phone: '+15550100' }));
+
+		const refused = await post('profile', here, { displayName: 'Bob K', phone: '555 0123' });
+
+		expect(refused).toEqual({
+			status: 400,
+			data: {
+				typed: { phone: '555 0123' },
+				errors: { phone: 'Add your country code, e.g. +44' },
+				profile: { displayName: 'Bob K', phone: '+15550100' }
+			}
+		});
+	});
+
+	it('answers with no number as an empty one', async () => {
+		const here = browserOf(insertUser(getDb(), { displayName: 'Mira' }));
+
+		const saved = await post('profile', here, { displayName: 'Mira' });
+
+		expect(saved.data).toEqual({ saved: true, profile: { displayName: 'Mira', phone: '' } });
+	});
+});
 
 describe('/settings ?/credentials', () => {
 	it('gives somebody who has none a username and password, and the same request already draws both pages without the offer', async () => {

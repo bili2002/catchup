@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
-	import { enhance, type SubmitFunction } from '$app/forms';
+	import { browser } from '$app/env';
+	import { enhance } from '$app/forms';
 	import { refreshAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { ACCENTS } from '#lib/accent.ts';
@@ -10,29 +11,69 @@
 	import SubmitButton from '#lib/components/SubmitButton.svelte';
 	import UsernameField from '#lib/components/UsernameField.svelte';
 	import { enhanceInPlace, undeliveredMessage } from '#lib/enhance-in-place.ts';
-	import type { PageProps } from './$types';
+	import { fieldsAnswer, ServerField } from '#lib/server-field.svelte.ts';
+	import type { PageProps, SubmitFunction } from './$types';
 
 	let { data, form }: PageProps = $props();
 
-	// A refused field shows what was typed, with its reason; the others show what is stored. Each
-	// is a text of its own: when the page's data is reloaded and the text is the same (a colour was
-	// picked), the field is not written again, and something typed in it and not yet saved stays.
-	const shownName = $derived(form?.typed?.displayName ?? data.profile.displayName);
-	const shownPhone = $derived(form?.typed?.phone ?? data.profile.phone);
-	// Everything the fields of "About you" are drawn from is worked out here, never read from
-	// `form` in the markup, and stays the very same value while it has not changed (one object
-	// for "no errors", not a new one each time): the page has five forms and one `form`, and the
-	// answer to another of them must not make the page write these fields again, over a name
-	// typed and not yet saved.
-	const NO_ERRORS: Partial<Record<'displayName' | 'phone', string>> = {};
-	const errors = $derived(form?.errors ?? NO_ERRORS);
-	const saveRefused = $derived(!!form?.errors);
+	// "About you". What its two fields hold is the page's own from the first drawing on: what was
+	// typed and refused (a page drawn without scripts), or what is stored. Were they attributes
+	// following `form` and `data`, they would be written again whenever anything drawn beside them
+	// changed: by the page's scripts starting, by the words on "Make a sign-in link" changing, by
+	// the answer to another of the page's forms taking a refused number out of `form`. Each time
+	// over a name or a number typed and not yet saved. Two things write them (see `ServerField`):
+	// the answer to this form, from the row it carries, and a change of the stored value in the
+	// page's data (a refresh, a rename on another device), only into a field left untouched since
+	// it last took a stored value.
+	const name = new ServerField(
+		untrack(() => data.profile.displayName),
+		untrack(() => form?.typed?.displayName)
+	);
+	const phone = new ServerField(
+		untrack(() => data.profile.phone),
+		untrack(() => form?.typed?.phone)
+	);
+	$effect.pre(() => {
+		const { displayName, phone: storedPhone } = data.profile;
+		untrack(() => {
+			name.follow(displayName);
+			phone.follow(storedPhone);
+		});
+	});
+
+	let savingProfile = $state(false);
+	let profileUndelivered = $state('');
+	// `reset: false` keeps what was typed in the fields; `refreshAll` reloads the page's data even
+	// when a field was refused, because the other field was still saved (the name in the layout).
+	// The fields take the saved row from the answer itself, never from `data` read after that
+	// refresh: batched with another one (a colour tapped meanwhile) or overtaken by it, it returns
+	// without having applied anything. A field changed while the post was on its way is left as
+	// it is; one sent as it stands shows what is stored (a number as it was saved).
+	const saveProfile = enhanceInPlace({
+		onfailure: (message) => (profileUndelivered = message),
+		onsending: (now) => (savingProfile = now),
+		unchanged: 'nothing was saved',
+		update: { reset: false, refreshAll: true },
+		ondone: (result, sent) => {
+			const { stored, refused } = fieldsAnswer(result, ['displayName', 'phone']);
+			if (stored.displayName !== undefined) {
+				name.answered(sent.get('displayName'), stored.displayName, refused.displayName);
+			}
+			if (stored.phone !== undefined) {
+				phone.answered(sent.get('phone'), stored.phone, refused.phone);
+			}
+		}
+	});
+
+	const errors: Partial<Record<'displayName' | 'phone', string>> = $derived(form?.errors ?? {});
+	const saveRefused = $derived(!!profileUndelivered || !!form?.errors);
 	const saveStatus = $derived(
-		form?.saved
-			? 'Saved.'
-			: form?.errors
-				? 'Not everything was saved: check the marked field. The rest is saved.'
-				: ''
+		profileUndelivered ||
+			(form?.saved
+				? 'Saved.'
+				: form?.errors
+					? 'Not everything was saved: check the marked field. The rest is saved.'
+					: '')
 	);
 
 	// Choosing a username and password (for somebody who has none): a refusal is about one field,
@@ -63,8 +104,13 @@
 	// on (which, without scripts, is of a refusal: open, so that the reason is seen). Were it an
 	// attribute following `form`, it would be written again whenever any form here is sent, and
 	// shut the fields while their own post is on its way. With scripts it closes once the
-	// password has been changed, and focus goes to what opens it again.
-	let passwordOpen = $state(untrack(() => !!form?.password));
+	// password has been changed, and focus goes to what opens it again. Fields opened before the
+	// scripts started are found open, and start that way: what is bound to them is written over
+	// them when the scripts start, and would shut them over a password being typed.
+	let passwordOpen = $state(
+		untrack(() => !!form?.password) ||
+			(browser && document.querySelector<HTMLDetailsElement>('#change-password')?.open === true)
+	);
 	let passwordOpener = $state<HTMLElement>();
 	let currentField = $state<HTMLInputElement>();
 	let nextField = $state<HTMLInputElement>();
@@ -178,18 +224,7 @@
 		</form>
 	{/if}
 
-	<!--
-		`reset: false` keeps what was typed in the fields; `refreshAll` reloads the page's data even
-		when a field was refused, because the other fields were still saved.
-	-->
-	<form
-		class="card stack"
-		method="POST"
-		action="?/profile"
-		use:enhance={() =>
-			({ update }) =>
-				update({ reset: false, refreshAll: true })}
-	>
+	<form class="card stack" method="POST" action="?/profile" use:enhance={saveProfile}>
 		<h2>About you</h2>
 
 		<div class="field">
@@ -200,7 +235,7 @@
 				required
 				autocomplete="name"
 				autocapitalize="words"
-				value={shownName}
+				bind:value={name.value}
 				aria-invalid={errors.displayName ? 'true' : undefined}
 				aria-describedby={errors.displayName ? 'displayName-error' : undefined}
 			/>
@@ -217,7 +252,7 @@
 				type="tel"
 				autocomplete="tel"
 				placeholder="+15550100"
-				value={shownPhone}
+				bind:value={phone.value}
 				aria-invalid={errors.phone ? 'true' : undefined}
 				aria-describedby={errors.phone ? 'phone-error phone-hint' : 'phone-hint'}
 			/>
@@ -227,7 +262,7 @@
 			<p class="muted hint" id="phone-hint">Your friends can quickly call you on WhatsApp.</p>
 		</div>
 
-		<button class="btn btn-primary btn-block" type="submit">Save</button>
+		<SubmitButton sending={savingProfile} primary block>Save</SubmitButton>
 		<!-- Always in the page, so that screen readers announce its text when it changes. -->
 		<p class="status" class:idle={!saveStatus} class:error-text={saveRefused} role="status">
 			{saveStatus}
@@ -298,7 +333,7 @@
 				})}
 			>
 				<UsernameField value={data.username} readonly />
-				<details bind:open={passwordOpen}>
+				<details id="change-password" bind:open={passwordOpen}>
 					<summary bind:this={passwordOpener}><span class="btn">Change password</span></summary>
 					<div class="stack change">
 						<PasswordField
