@@ -34,7 +34,7 @@ test('a refused phone number shows why and does not stop the name being saved', 
 	await page.goto('/settings');
 	await hydrated(page);
 
-	await expect(page.getByLabel('Name')).toHaveValue('Ana');
+	await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Ana');
 	// The phone number is the one contact detail, and one line says what it is for.
 	await expect(page.getByLabel('Phone number')).toHaveAccessibleDescription(
 		'Your friends can quickly call you on WhatsApp.'
@@ -42,13 +42,13 @@ test('a refused phone number shows why and does not stop the name being saved', 
 	await expect(page.getByLabel('How to reach me')).toHaveCount(0);
 	await expect(page.getByText('Only the friend who claims your slot sees this.')).toHaveCount(0);
 
-	await page.getByLabel('Name').fill('Ana M');
+	await page.getByLabel('Name', { exact: true }).fill('Ana M');
 	await page.getByLabel('Phone number').fill('555 0100');
 	await page.getByRole('button', { name: 'Save' }).click();
 
 	await expect(page.getByText('Add your country code, e.g. +44')).toBeVisible();
 	await expect(page.getByLabel('Phone number')).toHaveValue('555 0100');
-	await expect(page.getByLabel('Name')).toHaveValue('Ana M');
+	await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Ana M');
 	expect(stored(ana)).toMatchObject({ displayName: 'Ana M', phone: null });
 
 	// Making a sign-in link in between leaves the refused number and its reason where they are.
@@ -120,7 +120,7 @@ test('picking a colour changes buttons and links at once and leaves the rest of 
 	await expect(save).toHaveCSS('background-color', rgb(TEAL.light.accent));
 
 	// Typed and not saved yet: still there afterwards.
-	await page.getByLabel('Name').fill('Ana M');
+	await page.getByLabel('Name', { exact: true }).fill('Ana M');
 	await blue.click();
 
 	await expect(save).toHaveCSS('background-color', rgb(BLUE.light.accent));
@@ -130,7 +130,7 @@ test('picking a colour changes buttons and links at once and leaves the rest of 
 	).toHaveCSS('color', rgb(BLUE.light.accent));
 	await expect(blue).toHaveAttribute('aria-pressed', 'true');
 	await expect(teal).toHaveAttribute('aria-pressed', 'false');
-	await expect(page.getByLabel('Name')).toHaveValue('Ana M');
+	await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Ana M');
 	await expect(page).toHaveURL('/settings');
 
 	// In the dark, the preset's dark colours.
@@ -216,7 +216,9 @@ test('"Sign out of this device" warns first, then revokes the session', async ({
 	await page.goto('/settings');
 
 	await page.getByText('Sign out of this device').click();
-	await expect(page.getByText('there is no password to fall back on')).toBeVisible();
+	await expect(
+		page.getByText("Choose a username and password first, or you can't sign back in.")
+	).toBeVisible();
 	expect(
 		seedDb().select().from(sessions).where(eq(sessions.userId, ana.id)).get()?.revokedAt
 	).toBeNull();
@@ -264,12 +266,12 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await signIn(context, ana);
 		await page.goto('/settings');
 
-		await page.getByLabel('Name').fill('Ana M');
+		await page.getByLabel('Name', { exact: true }).fill('Ana M');
 		await page.getByLabel('Phone number').fill('+1 555 0100');
 		await page.getByRole('button', { name: 'Save' }).click();
 
 		await expect(page.getByText('Saved.')).toBeVisible();
-		await expect(page.getByLabel('Name')).toHaveValue('Ana M');
+		await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Ana M');
 		await expect(page.getByLabel('Phone number')).toHaveValue('+15550100');
 
 		// The fields hold the new values, so a second Save cannot put the old ones back.
@@ -317,12 +319,12 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await signIn(context, ana);
 		await page.goto('/settings');
 
-		await page.getByLabel('Name').fill('Ana M');
+		await page.getByLabel('Name', { exact: true }).fill('Ana M');
 		await page.getByLabel('Phone number').fill('555 0100');
 		await page.getByRole('button', { name: 'Save' }).click();
 
 		await expect(page.getByText('Add your country code, e.g. +44')).toBeVisible();
-		await expect(page.getByLabel('Name')).toHaveValue('Ana M');
+		await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Ana M');
 		await expect(page.getByLabel('Phone number')).toHaveValue('555 0100');
 		expect(stored(ana)).toMatchObject({ displayName: 'Ana M', phone: null });
 	});
@@ -333,7 +335,9 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await page.goto('/settings');
 
 		await page.getByText('Sign out of this device').click();
-		await expect(page.getByText('there is no password to fall back on')).toBeVisible();
+		await expect(
+			page.getByText("Choose a username and password first, or you can't sign back in.")
+		).toBeVisible();
 		await page.getByRole('button', { name: 'Sign out', exact: true }).click();
 
 		await expect(page).toHaveURL('/welcome');

@@ -4,17 +4,13 @@ import { revokeSession } from '#lib/server/auth/index.ts';
 import { sessions, users } from '#lib/server/db/schema.ts';
 import { seedDb, seedUser, signIn } from '../../e2e/seed.ts';
 
-test('a signed-out visitor lands on the welcome page', async ({ page }) => {
+test('a signed-out visitor lands on the sign-in screen', async ({ page }) => {
 	await page.goto('/');
 
 	await expect(page).toHaveURL('/welcome');
-	await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-	await expect(page.getByText("join through a friend's invite link")).toBeVisible();
-	await expect(
-		page.getByText(
-			'Already joined? On the phone or browser you used before, open Settings → Add another device.'
-		)
-	).toBeVisible();
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sign in');
+	await expect(page.getByLabel('Username')).toBeVisible();
+	await expect(page.getByText('New here? Ask a friend for their invite link.')).toBeVisible();
 	await expect(page.getByRole('navigation')).toHaveCount(0);
 	await expect(page.getByRole('link', { name: "I'm free" })).toHaveCount(0);
 });

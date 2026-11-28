@@ -71,10 +71,12 @@ test('show a sign-in code in the browser, type it where Catchup is signed out, a
 	await appPage.goto('/');
 	await expect(appPage).toHaveURL('/welcome');
 	await hydrated(appPage);
-	await expect(appPage.getByRole('heading', { name: 'Have a sign-in code?' })).toBeVisible();
+	// The code is the second way in: behind "Have a sign-in code?", under the sign-in form.
+	await expect(appPage.getByRole('textbox', { name: 'Sign-in code' })).toBeHidden();
+	await appPage.getByText('Have a sign-in code?').click();
 	// Typed as people type: lower case, with the gap it was shown with.
 	await appPage.getByRole('textbox', { name: 'Sign-in code' }).fill(code.toLowerCase());
-	await appPage.getByRole('button', { name: 'Sign in' }).click();
+	await appPage.getByRole('button', { name: 'Sign in with code' }).click();
 
 	await expect(appPage).toHaveURL('/');
 	await expect(appPage.getByRole('heading', { name: 'Hi, Ana' })).toBeVisible();
@@ -87,13 +89,14 @@ test('a wrong code and a mistyped one each say why, keep what was typed, and sig
 }) => {
 	await page.goto('/welcome');
 	await hydrated(page);
+	await page.getByText('Have a sign-in code?').click();
 	const field = page.getByRole('textbox', { name: 'Sign-in code' });
 	const refusal = page.locator('#code-refusal');
 	await expect(refusal).toHaveText('');
 
 	// Not a code at all: said at once, and not counted as a try.
 	await field.fill('abc');
-	await page.getByRole('button', { name: 'Sign in' }).click();
+	await page.getByRole('button', { name: 'Sign in with code' }).click();
 	await expect(refusal).toHaveText(
 		'A sign-in code is 8 letters and digits. Check it and type it again.'
 	);
@@ -103,7 +106,7 @@ test('a wrong code and a mistyped one each say why, keep what was typed, and sig
 
 	// THE one wrong code of the run (see the top of this file).
 	await field.fill('zzzz 9999');
-	await page.getByRole('button', { name: 'Sign in' }).click();
+	await page.getByRole('button', { name: 'Sign in with code' }).click();
 	await expect(refusal).toHaveText(/^That code didn't work\. .* Get a new one and try again\.$/);
 	await expect(field).toHaveValue('zzzz 9999');
 	await expect(page).toHaveURL('/welcome');
@@ -323,8 +326,9 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		const app = await browser.newContext({ javaScriptEnabled: false });
 		const appPage = await app.newPage();
 		await appPage.goto('/welcome');
+		await appPage.getByText('Have a sign-in code?').click();
 		await appPage.getByRole('textbox', { name: 'Sign-in code' }).fill(code);
-		await appPage.getByRole('button', { name: 'Sign in' }).click();
+		await appPage.getByRole('button', { name: 'Sign in with code' }).click();
 		await expect(appPage).toHaveURL('/');
 		await expect(appPage.getByRole('heading', { name: 'Hi, Ana' })).toBeVisible();
 		await app.close();
@@ -336,9 +340,12 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		const { code } = createSignInCode(seedDb(), ana.id, Date.now());
 		await page.goto('/welcome');
 
+		await page.getByText('Have a sign-in code?').click();
 		await page.getByRole('textbox', { name: 'Sign-in code' }).fill(code.slice(0, 7));
-		await page.getByRole('button', { name: 'Sign in' }).click();
+		await page.getByRole('button', { name: 'Sign in with code' }).click();
 
+		// The page comes back with the code's part open, or the reason would be out of sight.
+		await expect(page.locator('#code-refusal')).toBeVisible();
 		await expect(page.locator('#code-refusal')).toHaveText(
 			'A sign-in code is 8 letters and digits. Check it and type it again.'
 		);

@@ -2,14 +2,16 @@ import { expect, test } from '@playwright/test';
 import { eq } from 'drizzle-orm';
 import { users } from '#lib/server/db/schema.ts';
 import { areFriends, listFriends } from '#lib/server/friends/index.ts';
+import { fillJoinForm, PASSWORD, uniqueUsername } from '../../../e2e/accounts.ts';
 import { hydrated } from '../../../e2e/hydration.ts';
 import { befriend, seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
 
-const ALREADY_JOINED =
-	'Already joined? On the phone or browser you used before, open Settings → Add another device.';
+const ALREADY_JOINED = 'Already joined? Sign in';
 const INVALID = 'This invite link is no longer valid — ask your friend for a new one.';
 
-test('open an invite link, type a name, land on the feed shell', async ({ browser }) => {
+test('open an invite link, type a name, username and password, land on the feed shell', async ({
+	browser
+}) => {
 	const context = await browser.newContext({ timezoneId: 'Europe/Sofia' });
 	const page = await context.newPage();
 	const ana = seedUser({ displayName: 'Ana' });
@@ -18,12 +20,31 @@ test('open an invite link, type a name, land on the feed shell', async ({ browse
 	await hydrated(page);
 
 	await expect(page.getByRole('heading', { name: 'Ana invited you' })).toBeVisible();
-	await expect(page.getByText('no password and nothing to install')).toBeVisible();
 	await expect(page.getByText(ALREADY_JOINED)).toBeVisible();
-	// A name, and nothing else to fill in.
-	await expect(page.getByRole('textbox')).toHaveCount(1);
+	await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute(
+		'href',
+		`/welcome?next=${encodeURIComponent(`/join/${ana.inviteToken}`)}`
+	);
+	// A name, a username and a password, set up so that a phone offers to make and save one, and
+	// nothing else to fill in.
+	await expect(page.getByRole('textbox')).toHaveCount(2);
+	await expect(page.getByLabel('Username')).toHaveAttribute('autocomplete', 'username');
+	await expect(page.getByLabel('Username')).toHaveAttribute('autocapitalize', 'none');
+	await expect(page.getByLabel('Username')).toHaveAttribute('autocorrect', 'off');
+	await expect(page.getByLabel('Username')).toHaveAttribute('spellcheck', 'false');
+	const password = page.getByLabel('Password', { exact: true });
+	await expect(password).toHaveAttribute('autocomplete', 'new-password');
+	// No line about what a username or a password must be like: a rule is shown when it is broken.
+	await expect(page.getByText(/characters|For signing in/)).toHaveCount(0);
 
-	await page.getByLabel('Your name').fill('Bob');
+	const username = await fillJoinForm(page, 'Bob', uniqueUsername('Bob'));
+	// What was typed can be looked at, and hidden again.
+	await expect(password).toHaveAttribute('type', 'password');
+	await page.getByRole('button', { name: 'Show password' }).click();
+	await expect(password).toHaveAttribute('type', 'text');
+	await expect(password).toHaveValue(PASSWORD);
+	await page.getByRole('button', { name: 'Hide password' }).click();
+	await expect(password).toHaveAttribute('type', 'password');
 	await page.getByRole('button', { name: 'Join' }).click();
 
 	await expect(page).toHaveURL('/');
@@ -34,20 +55,86 @@ test('open an invite link, type a name, land on the feed shell', async ({ browse
 	expect(friends.map((friend) => friend.displayName)).toEqual(['Bob']);
 	const bob = seedDb().select().from(users).where(eq(users.id, friends[0].id)).get();
 	expect(bob?.tz).toBe('Europe/Sofia');
+	// Stored as the app compares usernames: lower case. Never the one who can make reset links.
+	expect(bob).toMatchObject({ username: username.toLowerCase(), isAdmin: false });
 	await context.close();
 });
 
-test('a refused name is explained and kept in the field', async ({ page }) => {
+test('a refused name is explained under its field, and everything typed is kept', async ({
+	page
+}) => {
 	const ana = seedUser({ displayName: 'Ana' });
 	const tooLong = 'B'.repeat(41);
 	await page.goto(`/join/${ana.inviteToken}`);
 	await hydrated(page);
 
-	await page.getByLabel('Your name').fill(tooLong);
+	const username = await fillJoinForm(page, tooLong, uniqueUsername('bob'));
 	await page.getByRole('button', { name: 'Join' }).click();
 
-	await expect(page.getByText('Keep your name to 40 characters or fewer')).toBeVisible();
-	await expect(page.getByLabel('Your name')).toHaveValue(tooLong);
+	const name = page.getByLabel('Your name');
+	await expect(page.locator('#name-error')).toHaveText('Keep your name to 40 characters or fewer');
+	await expect(name).toHaveValue(tooLong);
+	await expect(name).toHaveAttribute('aria-invalid', 'true');
+	await expect(name).toBeFocused();
+	await expect(page.getByLabel('Username')).toHaveValue(username);
+	// With scripts the page is not drawn again, so the password is still there to send again.
+	await expect(page.getByLabel('Password', { exact: true })).toHaveValue(PASSWORD);
+	expect(listFriends(seedDb(), ana.id)).toEqual([]);
+});
+
+test('a username somebody has says so under its field, with the way to sign in instead, and creates nobody', async ({
+	page
+}) => {
+	const taken = uniqueUsername('mira');
+	const ana = seedUser({ displayName: 'Ana' });
+	seedUser({ displayName: 'Mira', username: taken });
+	const next = '/friends';
+	await page.goto(`/join/${ana.inviteToken}?next=${encodeURIComponent(next)}`);
+	await hydrated(page);
+
+	// Typed with capitals: it is the same username.
+	await fillJoinForm(page, 'Mira', taken.toUpperCase());
+	await page.getByRole('button', { name: 'Join' }).click();
+
+	await expect(page.locator('#username-error')).toHaveText(
+		"That one is taken. Pick another, or if it's yours, sign in"
+	);
+	await expect(page.getByLabel('Username')).toBeFocused();
+	await expect(page.getByLabel('Username')).toHaveValue(taken.toUpperCase());
+	await expect(page.getByLabel('Your name')).toHaveValue('Mira');
+	await expect(page.getByLabel('Password', { exact: true })).toHaveValue(PASSWORD);
+	expect(listFriends(seedDb(), ana.id)).toEqual([]);
+
+	// The way to sign in comes back to this link, and through it to where the link was going.
+	await page.locator('#username-error').getByRole('link', { name: 'sign in' }).click();
+	await expect(page).toHaveURL(
+		(url) =>
+			url.pathname === '/welcome' &&
+			url.searchParams.get('next') === `/join/${ana.inviteToken}?next=${encodeURIComponent(next)}`
+	);
+	await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+});
+
+test('a broken rule for the username or the password is said under that field, only then', async ({
+	page
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	await page.goto(`/join/${ana.inviteToken}`);
+	await hydrated(page);
+
+	await fillJoinForm(page, 'Bob', 'bob b');
+	await page.getByRole('button', { name: 'Join' }).click();
+	await expect(page.locator('#username-error')).toHaveText(
+		'No spaces or @: letters, numbers, dot, dash'
+	);
+	await expect(page.locator('#password-error')).toHaveCount(0);
+
+	await page.getByLabel('Username').fill(uniqueUsername('bob'));
+	await page.getByLabel('Password', { exact: true }).fill('too-shr');
+	await page.getByRole('button', { name: 'Join' }).click();
+	await expect(page.locator('#password-error')).toHaveText('8 characters or more');
+	await expect(page.getByLabel('Password', { exact: true })).toBeFocused();
+	await expect(page.locator('#username-error')).toHaveCount(0);
 	expect(listFriends(seedDb(), ana.id)).toEqual([]);
 });
 
@@ -56,7 +143,7 @@ test('tapping Join twice creates one person', async ({ page }) => {
 	await page.goto(`/join/${ana.inviteToken}`);
 	await hydrated(page);
 
-	await page.getByLabel('Your name').fill('Bob');
+	await fillJoinForm(page, 'Bob');
 	await page.getByRole('button', { name: 'Join' }).dblclick();
 
 	await expect(page).toHaveURL('/');
@@ -80,7 +167,7 @@ test('after joining, `next` is followed only when it is a path on this site', as
 		const page = await context.newPage();
 		await page.goto(`/join/${ana.inviteToken}?next=${encodeURIComponent(next)}`);
 		await hydrated(page);
-		await page.getByLabel('Your name').fill('Niko');
+		await fillJoinForm(page, 'Niko');
 		await page.getByRole('button', { name: 'Join' }).click();
 
 		await expect(page).toHaveURL(landsOn);
@@ -154,4 +241,38 @@ test('an unknown link says so, and posting to it is never answered with 403', as
 	});
 	expect(response.status()).toBe(404);
 	expect(await response.text()).toContain(INVALID);
+});
+
+test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
+	test.use({ javaScriptEnabled: false });
+
+	test('a refused post comes back with the name and username still in their fields and the password field empty; sent again, it joins', async ({
+		page
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		const username = uniqueUsername('teo');
+		await page.goto(`/join/${ana.inviteToken}`);
+		// The Show control needs scripts: without them there is no button that does nothing.
+		await expect(page.getByRole('button', { name: 'Show password' })).toHaveCount(0);
+
+		await fillJoinForm(page, 'Teo', username);
+		await page.getByLabel('Password', { exact: true }).fill('too-shr');
+		await page.getByRole('button', { name: 'Join' }).click();
+
+		await expect(page.locator('#password-error')).toHaveText('8 characters or more');
+		await expect(page.getByLabel('Your name')).toHaveValue('Teo');
+		await expect(page.getByLabel('Username')).toHaveValue(username);
+		// Nothing writes a posted password back into a page.
+		await expect(page.getByLabel('Password', { exact: true })).toHaveValue('');
+		expect(await page.content()).not.toContain('too-shr');
+		expect(listFriends(seedDb(), ana.id)).toEqual([]);
+
+		await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
+		await page.getByRole('button', { name: 'Join' }).click();
+
+		await expect(page).toHaveURL('/');
+		await expect(page.getByRole('heading', { name: 'Hi, Teo' })).toBeVisible();
+		expect(await page.content()).not.toContain(PASSWORD);
+		expect(listFriends(seedDb(), ana.id)).toMatchObject([{ displayName: 'Teo', username }]);
+	});
 });
