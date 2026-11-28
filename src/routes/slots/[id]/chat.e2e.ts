@@ -576,18 +576,21 @@ test('an owner’s open slot becomes a chat page through the refresh, and asks e
 	await page.clock.fastForward(5_000);
 	await expect(field(page)).toHaveCount(0);
 	await expect(log(page)).toHaveCount(0);
+
+	// Another friend claims it, and the page next asks 15 seconds on: a new chat, and what she
+	// typed to Bob went with the old one. The claim comes before that turn, not after it: the
+	// clock is never moved on while a turn's requests are out. A 15-second jump then would fire
+	// the 5-second limit on `/health` (the page clock drives `AbortSignal.timeout`) on a request
+	// a few milliseconds old, and the turn due meanwhile is skipped as one is still running.
+	const niko = seedUser({ displayName: 'Niko', phone: '+15550103' });
+	befriend(ana, niko);
+	expect(claimSlot(seedDb(), slot.id, niko.id, Date.now()).ok).toBe(true);
 	asked = [];
 	await page.clock.fastForward(14_999);
 	expect(asked).toEqual([]);
 	await page.clock.fastForward(1);
-	await expect.poll(health).toBe(1);
-
-	// Another friend claims it: a new chat, and what she typed to Bob went with the old one.
-	const niko = seedUser({ displayName: 'Niko', phone: '+15550103' });
-	befriend(ana, niko);
-	expect(claimSlot(seedDb(), slot.id, niko.id, Date.now()).ok).toBe(true);
-	await page.clock.fastForward(15_000);
 	await expect(title(page)).toHaveText(`Niko will call you ${betweenAndDay(slot)}`);
+	expect(health()).toBe(1);
 	await expect(field(page)).toHaveValue('');
 	expect(loads).toBe(0);
 });
