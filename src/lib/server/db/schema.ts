@@ -118,6 +118,34 @@ export const friendships = sqliteTable(
 	]
 );
 
+/**
+ * A request to become friends, from the person who typed the other's username to them. One row
+ * per direction; the module never leaves both directions stored (`friends/requests.ts`). Read and
+ * written only by that module, and by `removeFriendship`, which clears both directions.
+ */
+export const friendRequests = sqliteTable(
+	'friend_requests',
+	{
+		fromId: text('from_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		toId: text('to_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		createdAt: integer('created_at').notNull(),
+		/**
+		 * When the recipient declined. The row stays so that the sender, who is never told, still
+		 * sees "Requested"; it is gone from the recipient's list.
+		 */
+		declinedAt: integer('declined_at')
+	},
+	(t) => [
+		primaryKey({ columns: [t.fromId, t.toId] }),
+		index('friend_requests_to_id_idx').on(t.toId),
+		check('friend_requests_not_self', sql`${t.fromId} <> ${t.toId}`)
+	]
+);
+
 export const SLOT_STATUSES = ['open', 'claimed', 'cancelled'] as const;
 export type SlotStatus = (typeof SLOT_STATUSES)[number];
 
@@ -219,6 +247,7 @@ export type User = typeof users.$inferSelect;
 export type Session = typeof sessions.$inferSelect;
 export type DeviceLink = typeof deviceLinks.$inferSelect;
 export type Friendship = typeof friendships.$inferSelect;
+export type FriendRequest = typeof friendRequests.$inferSelect;
 export type Slot = typeof slots.$inferSelect;
 export type SlotParticipant = typeof slotParticipants.$inferSelect;
 export type SlotMessage = typeof slotMessages.$inferSelect;

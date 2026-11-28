@@ -1,6 +1,6 @@
 import { and, eq, gt, or, sql } from 'drizzle-orm';
 import type { Db } from '#lib/server/db/open.ts';
-import { friendships, slots, users } from '#lib/server/db/schema.ts';
+import { friendRequests, friendships, slots, users } from '#lib/server/db/schema.ts';
 import { unseatJoiner, vacateClaim } from '#lib/server/slots/seats.ts';
 
 /** What one friend may know about another. Never the phone number or reach note. */
@@ -84,13 +84,22 @@ export function addFriendship(db: Db, a: string, b: string, now: number): boolea
  *   joiner takes their place, or with no joiners the slot is open again for the owner's other
  *   friends, claimer cleared and nobody named as having given it back;
  * - where one had joined the other's slot, their seat goes.
- * Nobody is told. Returns true if they were friends.
+ * Any friend request between the two, either way, goes too. Nobody is told. Returns true if they
+ * were friends.
  */
 export function removeFriendship(db: Db, a: string, b: string, now: number): boolean {
 	if (a === b) return false;
 	return db.transaction(
 		(tx) => {
 			const removed = tx.delete(friendships).where(isPair(a, b)).run().changes === 1;
+			tx.delete(friendRequests)
+				.where(
+					or(
+						and(eq(friendRequests.fromId, a), eq(friendRequests.toId, b)),
+						and(eq(friendRequests.fromId, b), eq(friendRequests.toId, a))
+					)
+				)
+				.run();
 			for (const [ownerId, otherId] of [
 				[a, b],
 				[b, a]
