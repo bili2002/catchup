@@ -98,8 +98,9 @@ export function notifySlotReleased(
 		later('released', (db, sender, now) => announceReleased(db, sender, slotId, byUserId, now));
 		return;
 	}
+	// When it happened: only the people on the call before this are told who went.
 	const at = Date.now();
-	later('released', (db, sender, now) =>
+	later('left', (db, sender, now) =>
 		announceLeft(db, sender, slotId, { leftId: byUserId, promotedId, at }, now)
 	);
 }

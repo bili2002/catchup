@@ -38,7 +38,7 @@ import {
 	type RecipientZone
 } from '#lib/server/push/messages.ts';
 import { deliver, type Sender } from '#lib/server/push/send.ts';
-import { allow } from '#lib/server/rate-limit.ts';
+import { allow, spent } from '#lib/server/rate-limit.ts';
 import {
 	getSlotForViewer,
 	SLOT_MAX_AHEAD_MS,
@@ -66,21 +66,35 @@ export const POSTED_PUSH_LIMIT = 2;
 export const POSTED_PUSH_WINDOW_MS = 6 * HOUR_MS;
 
 /**
- * "ANA AND BOB ARE CATCHING UP" IS SAID ONCE. It is the one notification that reaches people who
- * did nothing, and closing a call and opening it again must not ring them a second time (nothing
- * on the slot remembers that it was open before). So the friends of both hear of it at most once
- * per slot and claimer: a later claimer of the same slot has other friends, who are told once too.
- * It is not one of the owner's `POSTED_PUSH_LIMIT`.
+ * THE CAPS ON GROUP NEWS. All four are `allow()`'s counts, kept in memory like the cap above (a
+ * restart forgets them, which errs toward sending), and each is spent only when somebody would
+ * be told. What is over a cap still happens and is on everybody's page; it just rings nobody.
  *
- * The other of the two is told each time (it is their call that was opened), but at most
- * `OPENED_PAIR_PUSH_LIMIT` times, so opening and closing in a loop cannot ring a phone for ever.
+ * "Ana and Bob are catching up" is the one notification that reaches people who did nothing:
+ * - once per slot and claimer (`push-opened:<slot>:<claimer>`): closing a call and opening it
+ *   again must not ring the friends of both a second time (nothing on the slot remembers that it
+ *   was open before), while a later claimer of the same slot has other friends, told once too;
+ * - at most `OPENED_BY_OWNER_PUSH_LIMIT` per owner in `OPENED_BY_OWNER_PUSH_WINDOW_MS`
+ *   (`push-opened-by:<owner>`), whatever the slots and whoever claimed them: two people cannot
+ *   ring their friends by posting, claiming and opening one short slot after another. It is a
+ *   count of its own, not one of the owner's `POSTED_PUSH_LIMIT`.
  *
- * Both counts are `allow()`'s, in memory like the cap above, and are spent only when somebody
- * would be told. The window is the longest a slot can last from the moment it is posted, so a
- * count started at the first opening outlives its slot.
+ * News of a call for the people on it:
+ * - the other of the two hears that it was opened at most `OPENED_PAIR_PUSH_LIMIT` times per
+ *   slot and claimer (`push-opened-pair:<slot>:<claimer>`), whichever of them opens it;
+ * - one person's joining and leaving is told at most `SEAT_PUSH_LIMIT` times per slot
+ *   (`push-seat:<slot>:<person>`), so tapping Join and "Can't make it" in a loop cannot ring the
+ *   call's phones for ever. A claimer giving their place to a joiner is not counted: nobody can
+ *   do that twice on their own, and it changes who makes the call.
+ *
+ * `SLOT_PUSH_WINDOW_MS`, the window of the three per-slot counts, is the longest a slot can last
+ * from the moment it is posted, so a count started at any moment of a slot's life outlives it.
  */
-export const OPENED_PUSH_WINDOW_MS = SLOT_MAX_AHEAD_MS + SLOT_MAX_MS;
+export const SLOT_PUSH_WINDOW_MS = SLOT_MAX_AHEAD_MS + SLOT_MAX_MS;
+export const OPENED_BY_OWNER_PUSH_LIMIT = 3;
+export const OPENED_BY_OWNER_PUSH_WINDOW_MS = 6 * HOUR_MS;
 export const OPENED_PAIR_PUSH_LIMIT = 3;
+export const SEAT_PUSH_LIMIT = 4;
 
 /** The shortest time a push service is asked to keep a message: a slot may end any minute. */
 const MIN_TTL_SECONDS = 60;
@@ -154,6 +168,34 @@ function targetsFor(
 	}));
 }
 
+/** Who is to be told, and the slot as one of them sees it (`null` when none of them may). */
+type Told = { slot: SlotCore | null; targets: Target[] };
+
+/**
+ * Asks the slot rules about each of `personIds` in turn, and collects one message per browser
+ * for those `write` has something to say to: it is given the slot as that one person may see it,
+ * and answers with their message (to be written in their zone) or `null` for nothing. Someone
+ * who may not see the slot at all is never asked about.
+ */
+function gather(
+	db: Db,
+	slotId: string,
+	personIds: Iterable<string>,
+	kind: Kind,
+	now: number,
+	write: (seen: SlotDetail, personId: string) => ((tz: RecipientZone) => PushPayload) | null
+): Told {
+	const told: Told = { slot: null, targets: [] };
+	for (const personId of personIds) {
+		const seen = getSlotForViewer(db, slotId, personId, now);
+		const message = seen && write(seen, personId);
+		if (!message) continue;
+		told.slot = seen;
+		told.targets.push(...targetsFor(db, personId, kind, message));
+	}
+	return told;
+}
+
 /**
  * Sends every message and waits for all of them. One browser's failure never stops the others;
  * `deliver` logs and records each. A message waits at the push service until the slot ends, and
@@ -194,19 +236,15 @@ export async function announcePosted(
 	const parties = partiesOf(db, slotId);
 	if (!parties) return;
 
-	let seenByAFriend: SlotDetail | null = null;
-	const targets: Target[] = [];
-	for (const friend of listFriends(db, parties.ownerId)) {
-		const seen = getSlotForViewer(db, slotId, friend.id, now);
-		if (seen?.view !== 'open') continue;
-		seenByAFriend = seen;
-		targets.push(...targetsFor(db, friend.id, 'posted', (tz) => postedMessage(seen, tz, now)));
-	}
-	if (!seenByAFriend || targets.length === 0) return;
+	const friendIds = listFriends(db, parties.ownerId).map((friend) => friend.id);
+	const told = gather(db, slotId, friendIds, 'posted', now, (seen) =>
+		seen.view === 'open' ? (tz) => postedMessage(seen, tz, now) : null
+	);
+	if (!told.slot || told.targets.length === 0) return;
 	if (!allow(`push-posted:${parties.ownerId}`, POSTED_PUSH_LIMIT, POSTED_PUSH_WINDOW_MS, now)) {
 		return;
 	}
-	await sendAll(db, sender, 'posted', seenByAFriend, targets, now);
+	await sendAll(db, sender, 'posted', told.slot, told.targets, now);
 }
 
 /** A friend claimed the slot: tells its owner, if they have "Activity" on. */
@@ -259,17 +297,14 @@ export async function announceCancelled(
 ): Promise<void> {
 	const parties = partiesOf(db, slotId);
 	if (!parties) return;
-
-	let cancelled: SlotCore | null = null;
-	const targets: Target[] = [];
-	for (const personId of new Set([previousClaimerId, ...joinerIds])) {
-		if (personId === null || personId === parties.ownerId) continue;
-		const seen = getSlotForViewer(db, slotId, personId, now);
-		if (seen?.view !== 'cancelled-on-me') continue;
-		cancelled = seen;
-		targets.push(...targetsFor(db, personId, 'cancelled', (tz) => cancelledMessage(seen, tz, now)));
-	}
-	if (cancelled) await sendAll(db, sender, 'cancelled', cancelled, targets, now);
+	// Never the owner, who did it. (A belt: no view shows an owner their own cancelled slot.)
+	const wereOnIt = [...new Set([previousClaimerId, ...joinerIds])].filter(
+		(personId): personId is string => personId !== null && personId !== parties.ownerId
+	);
+	const told = gather(db, slotId, wereOnIt, 'cancelled', now, (seen) =>
+		seen.view === 'cancelled-on-me' ? (tz) => cancelledMessage(seen, tz, now) : null
+	);
+	if (told.slot) await sendAll(db, sender, 'cancelled', told.slot, told.targets, now);
 }
 
 /**
@@ -279,9 +314,10 @@ export async function announceCancelled(
  *   the owner to the claimer), if the call is still open to them.
  * - Each friend of the owner whose view is `joinable` (a friend of the claimer too, not on the
  *   call, and a seat is free) is told they may join, on devices with "A friend is free" on. Their
- *   message names the owner and the claimer only. A friend of just one of the two gets nothing.
+ *   message names the owner and the claimer only. A friend of just one of the two gets nothing,
+ *   and neither does the opener: one of the two, whose view is never `joinable`.
  *
- * How often: see `OPENED_PUSH_WINDOW_MS`.
+ * How often: see `SLOT_PUSH_WINDOW_MS`.
  */
 export async function announceOpened(
 	db: Db,
@@ -299,41 +335,52 @@ export async function announceOpened(
 	const sends: Promise<void>[] = [];
 
 	const otherId = byUserId === ownerId ? claimedBy : ownerId;
-	const theirs = getSlotForViewer(db, slotId, otherId, now);
-	if ((theirs?.view === 'mine-claimed' || theirs?.view === 'claimed-by-me') && theirs.opened) {
-		const openerName = theirs.view === 'mine-claimed' ? theirs.claimerName : theirs.ownerName;
-		const targets = targetsFor(db, otherId, 'opened', (tz) =>
-			openedMessage(theirs, openerName, tz, now)
-		);
-		const pair = `push-opened-pair:${slotId}:${claimedBy}`;
-		if (targets.length > 0 && allow(pair, OPENED_PAIR_PUSH_LIMIT, OPENED_PUSH_WINDOW_MS, now)) {
-			sends.push(sendAll(db, sender, 'opened', theirs, targets, now));
+	const other = gather(db, slotId, [otherId], 'opened', now, (seen) => {
+		if ((seen.view !== 'mine-claimed' && seen.view !== 'claimed-by-me') || !seen.opened) {
+			return null;
 		}
+		const openerName = seen.view === 'mine-claimed' ? seen.claimerName : seen.ownerName;
+		return (tz) => openedMessage(seen, openerName, tz, now);
+	});
+	const pair = `push-opened-pair:${slotId}:${claimedBy}`;
+	if (
+		other.slot &&
+		other.targets.length > 0 &&
+		allow(pair, OPENED_PAIR_PUSH_LIMIT, SLOT_PUSH_WINDOW_MS, now)
+	) {
+		sends.push(sendAll(db, sender, 'opened', other.slot, other.targets, now));
 	}
 
-	let seenByAFriend: SlotCore | null = null;
-	const targets: Target[] = [];
-	for (const friend of listFriends(db, ownerId)) {
-		if (friend.id === byUserId) continue;
-		const seen = getSlotForViewer(db, slotId, friend.id, now);
-		if (seen?.view !== 'joinable') continue;
-		seenByAFriend = seen;
-		targets.push(...targetsFor(db, friend.id, 'joinable', (tz) => joinableMessage(seen, tz, now)));
-	}
+	const friendIds = listFriends(db, ownerId).map((friend) => friend.id);
+	const friends = gather(db, slotId, friendIds, 'joinable', now, (seen) =>
+		seen.view === 'joinable' ? (tz) => joinableMessage(seen, tz, now) : null
+	);
+	const once = `push-opened:${slotId}:${claimedBy}`;
+	const byOwner = `push-opened-by:${ownerId}`;
+	// Both counts must have room before either is spent: a call that the owner's count keeps
+	// quiet now may still be announced, once, if it is opened again later.
 	if (
-		seenByAFriend &&
-		targets.length > 0 &&
-		allow(`push-opened:${slotId}:${claimedBy}`, 1, OPENED_PUSH_WINDOW_MS, now)
+		friends.slot &&
+		friends.targets.length > 0 &&
+		!spent(once, 1, now) &&
+		!spent(byOwner, OPENED_BY_OWNER_PUSH_LIMIT, now)
 	) {
-		sends.push(sendAll(db, sender, 'joinable', seenByAFriend, targets, now));
+		allow(once, 1, SLOT_PUSH_WINDOW_MS, now);
+		allow(byOwner, OPENED_BY_OWNER_PUSH_LIMIT, OPENED_BY_OWNER_PUSH_WINDOW_MS, now);
+		sends.push(sendAll(db, sender, 'joinable', friends.slot, friends.targets, now));
 	}
 	await Promise.all(sends);
 }
 
+/** The count of one person's comings and goings on one call: see `SEAT_PUSH_LIMIT`. */
+function seatKey(slotId: string, personId: string): string {
+	return `push-seat:${slotId}:${personId}`;
+}
+
 /**
- * `joinerId` joined the call: tells everyone else on it. Each is told the name their own page now
- * lists among the others, and who starts the call (which changes with the first joiner). Nothing
- * is sent if that person is no longer a joiner by now. Nobody off the call is asked.
+ * `joinerId` joined the call: tells everyone else on it who (every name on a call is on the page
+ * of everyone on it), and who starts the call, which changes with the first joiner. Nothing is
+ * sent if that person is no longer a joiner by now. Nobody off the call is asked.
  */
 export async function announceJoined(
 	db: Db,
@@ -344,20 +391,16 @@ export async function announceJoined(
 ): Promise<void> {
 	const joiner = joinersOf(db, slotId).find((one) => one.userId === joinerId);
 	if (!joiner) return;
-
-	let call: SlotCore | null = null;
-	const targets: Target[] = [];
 	// Empty when the slot is not a call any more (cancelled, or open again).
-	for (const person of peopleOnCall(db, slotId)) {
-		if (person.userId === joinerId) continue;
-		const seen = getSlotForViewer(db, slotId, person.userId, now);
-		if (!isOnCall(seen) || !seen.others.some((other) => other.name === joiner.name)) continue;
-		call = seen;
-		targets.push(
-			...targetsFor(db, person.userId, 'joined', (tz) => joinedMessage(seen, joiner.name, tz, now))
-		);
-	}
-	if (call) await sendAll(db, sender, 'joined', call, targets, now);
+	const others = peopleOnCall(db, slotId)
+		.map((person) => person.userId)
+		.filter((personId) => personId !== joinerId);
+	const told = gather(db, slotId, others, 'joined', now, (seen) =>
+		isOnCall(seen) ? (tz) => joinedMessage(seen, joiner.name, tz, now) : null
+	);
+	if (!told.slot || told.targets.length === 0) return;
+	if (!allow(seatKey(slotId, joinerId), SEAT_PUSH_LIMIT, SLOT_PUSH_WINDOW_MS, now)) return;
+	await sendAll(db, sender, 'joined', told.slot, told.targets, now);
 }
 
 /**
@@ -397,22 +440,23 @@ export async function announceLeft(
 		.get();
 	if (!leaver) return;
 
-	let call: SlotCore | null = null;
-	const targets: Target[] = [];
-	for (const person of people) {
-		if (person.since >= at) continue;
-		const seen = getSlotForViewer(db, slotId, person.userId, now);
-		if (!isOnCall(seen)) continue;
-		call = seen;
+	const wereThere = people.filter((person) => person.since < at).map((person) => person.userId);
+	const told = gather(db, slotId, wereThere, 'left', now, (seen, personId) => {
+		if (!isOnCall(seen)) return null;
 		const callsNow =
-			person.userId === promotedId && seen.view === 'claimed-by-me' && seen.others.length === 0;
-		targets.push(
-			...targetsFor(db, person.userId, 'left', (tz) =>
-				callsNow
-					? promotedMessage(seen, leaver.name, tz, now)
-					: cantMakeItMessage(seen, leaver.name, tz, now)
-			)
-		);
+			personId === promotedId && seen.view === 'claimed-by-me' && seen.others.length === 0;
+		return (tz) =>
+			callsNow
+				? promotedMessage(seen, leaver.name, tz, now)
+				: cantMakeItMessage(seen, leaver.name, tz, now);
+	});
+	if (!told.slot || told.targets.length === 0) return;
+	// A joiner's leaving is counted with their joining. A claimer's giving back is not.
+	if (
+		promotedId === null &&
+		!allow(seatKey(slotId, leftId), SEAT_PUSH_LIMIT, SLOT_PUSH_WINDOW_MS, now)
+	) {
+		return;
 	}
-	if (call) await sendAll(db, sender, 'left', call, targets, now);
+	await sendAll(db, sender, 'left', told.slot, told.targets, now);
 }

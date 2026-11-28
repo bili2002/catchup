@@ -15,7 +15,7 @@ import {
 	announcePosted,
 	announceReleased,
 	OPENED_PAIR_PUSH_LIMIT,
-	OPENED_PUSH_WINDOW_MS,
+	SLOT_PUSH_WINDOW_MS,
 	POSTED_PUSH_LIMIT,
 	POSTED_PUSH_WINDOW_MS,
 	topicFor
@@ -540,7 +540,7 @@ describe('a call opened to mutual friends', () => {
 			}
 
 			it('lasts as long as a slot can, from the day it is posted', () => {
-				expect(OPENED_PUSH_WINDOW_MS).toBe(SLOT_MAX_AHEAD_MS + SLOT_MAX_MS);
+				expect(SLOT_PUSH_WINDOW_MS).toBe(SLOT_MAX_AHEAD_MS + SLOT_MAX_MS);
 				expect(OPENED_PAIR_PUSH_LIMIT).toBe(3);
 			});
 
