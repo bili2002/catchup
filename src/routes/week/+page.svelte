@@ -49,9 +49,13 @@
 	 */
 	type OnHour<E> = E & { currentTarget: HTMLAnchorElement };
 
-	/** Which quarter of the hour the band of a press starts on. */
-	let quarter = $state(0);
-	/** The hour link whose tap is on its way to the post screen: its band stays until then. */
+	/** How far down its hour the band of a press starts: 0.5 for a start on the half-hour. */
+	let pressedAt = $state(0);
+	/**
+	 * The hour link whose tap is on its way to the post screen: its band stays until then. Also
+	 * cleared when the page is shown again: the way there may have been a whole page load, which
+	 * settles nothing here, and a phone can bring this page back as it was left.
+	 */
 	let going = $state<string | null>(null);
 
 	/** The start a press at this point of an hour's link stands for, in minutes after midnight. */
@@ -61,7 +65,7 @@
 	}
 
 	function press(event: OnHour<PointerEvent>, from: number): void {
-		quarter = (startAt(event, from) % 60) / 15;
+		pressedAt = (startAt(event, from) % 60) / 60;
 	}
 
 	function tap(event: OnHour<MouseEvent>, date: string, from: number): void {
@@ -71,7 +75,7 @@
 		if (event.detail === 0 || event.buttons !== 0) return;
 		const start = startAt(event, from);
 		event.preventDefault();
-		quarter = (start % 60) / 15;
+		pressedAt = (start % 60) / 60;
 		going = `${date} ${from}`;
 		const done = () => (going = null);
 		goto(resolve(`/new?day=${date}&start=${stepLabel(start)}`)).then(done, done);
@@ -128,6 +132,8 @@
 	<title>This week · Catchup</title>
 </svelte:head>
 
+<svelte:window onpageshow={() => (going = null)} />
+
 <section class="stack">
 	<h1 class="page-title">This week</h1>
 
@@ -154,7 +160,7 @@
 		that, not where a block sits, is what a screen reader goes by. The hour labels and the
 		"now" line are for the eye only, since every link's name says its times.
 	-->
-	<div class="week" style:--height={week.height} style:--quarter={quarter}>
+	<div class="week" style:--height={week.height} style:--pressed-at={pressedAt}>
 		<div class="scroller" onfocusin={showFocusedDay}>
 			<div class="sheet">
 				<div class="axis" aria-hidden="true">
@@ -256,6 +262,7 @@
 													<a
 														class:going={going === `${day.date} ${from}`}
 														tabindex="-1"
+														draggable="false"
 														href={resolve(`/new?day=${day.date}&start=${stepLabel(from)}`)}
 														aria-label="Add a time, {day.label} {stepLabel(from)}"
 														onpointerdown={(event) => press(event, from)}
@@ -322,12 +329,13 @@
 
 	/*
 	 * Stays put while the days slide under it. In front of everything in a day: the tappable
-	 * hours, then the blocks (1), then the "now" line and a block with the keyboard on it (2).
+	 * hours, then the blocks (1), then the "now" line and a block with the keyboard on it (2),
+	 * then the day's name and "+" (3).
 	 */
 	.axis {
 		position: sticky;
 		left: 0;
-		z-index: 3;
+		z-index: 4;
 		flex: none;
 		width: var(--gutter);
 		padding-top: var(--head);
@@ -369,12 +377,60 @@
 	}
 
 	.day-head {
+		position: relative;
+		z-index: 3;
 		display: flex;
 		flex-direction: column;
 		align-items: stretch;
 		gap: var(--space-1);
 		height: var(--head);
 		padding-inline: var(--space-1);
+		/* The grid passes under it (see "held" below). */
+		background: var(--color-bg);
+		/* Drawn where the grid's first hour line is, so it shows only once the grid has moved. */
+		box-shadow: 0 1px 0 var(--color-border);
+	}
+
+	/*
+	 * The day names and each day's "+" are held at the top of the screen while the page scrolls
+	 * down the grid, so a column is never without its name. They cannot simply stick: they are
+	 * inside the box that scrolls the days sideways, and would stick to that. So they are moved
+	 * down by exactly as much as the page has moved up, tied to the page's scroll position (no
+	 * script, and nothing to see as movement). From where the grid's top reaches the top of the
+	 * screen until there is only room for the names above the grid's end. They still slide
+	 * sideways with their days. A browser that cannot do this leaves them at the top of the grid.
+	 *
+	 * The corner above the hour labels is covered too, a little short of the first label's top
+	 * half, so the labels pass under it and not beside the names.
+	 */
+	.axis::before {
+		position: absolute;
+		top: 0;
+		right: 0;
+		left: 0;
+		z-index: 1;
+		height: calc(var(--head) - 0.5rem);
+		background: var(--color-bg);
+		content: '';
+	}
+
+	@supports (animation-timeline: view()) {
+		.scroller {
+			view-timeline: --grid block;
+		}
+
+		.day-head,
+		.axis::before {
+			animation: held linear both;
+			animation-timeline: --grid;
+			animation-range: exit-crossing 0% exit-crossing calc(100% - var(--head) - var(--space-3));
+		}
+
+		@keyframes held {
+			to {
+				translate: 0 calc(var(--height) * var(--px));
+			}
+		}
 	}
 
 	h2 {
@@ -448,6 +504,8 @@
 		line-height: 1.25;
 		text-decoration: none;
 		-webkit-tap-highlight-color: transparent;
+		/* Reached with the keyboard, it is brought out from under the day names. */
+		scroll-margin-top: var(--head);
 	}
 
 	.block:active {
@@ -546,14 +604,19 @@
 		-webkit-touch-callout: none;
 	}
 
+	/* The ring of an hour with the keyboard on it, inside its box: the list cuts off what is outside. */
+	.tappable a:focus-visible {
+		outline-offset: -2px;
+	}
+
 	/*
 	 * Where the press landed: the hour from the start it stands for, as faint as an open slot.
-	 * From the top of the hour until the scripts say which quarter (`--quarter`).
+	 * From the top of the hour until the scripts say how far down it (`--pressed-at`).
 	 */
 	.tappable a:active::after,
 	.tappable a.going::after {
 		position: absolute;
-		top: calc(var(--quarter) * 25%);
+		top: calc(var(--pressed-at) * 100%);
 		right: 1px;
 		left: 2px;
 		height: 100%;

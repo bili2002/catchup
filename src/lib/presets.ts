@@ -8,8 +8,11 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MINUTES = 24 * 60;
 
-/** The custom row offers start times this many minutes apart. */
-const STEP_MINUTES = 15;
+/**
+ * The custom row offers start times this many minutes apart. The one place the step is set: the
+ * week screen's tappable hours (`#lib/week-layout.ts`) are cut into the same steps.
+ */
+export const STEP_MINUTES = 15;
 /** Today, tomorrow and the five days after. */
 const DAYS_OFFERED = 7;
 /** "Tonight" starts on a full hour from 18:00 to 21:00. */

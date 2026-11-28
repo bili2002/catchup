@@ -302,6 +302,36 @@ test('opened for a day and a start time, the screen is that day, that start and 
 	expect(slotsOf(ana).map((slot) => slot.endsAt - slot.startsAt)).toEqual([HOUR_MS, HOUR_MS]);
 });
 
+test('a day in the form\'s hidden field that the screen does not offer is not believed: the refusal comes back with the "Now" buttons', async ({
+	page,
+	context
+}) => {
+	const ana = poster();
+	const { asked } = askedDays();
+	const evening = eveningOf(asked);
+	seedSlot(ana, { startsAt: evening, endsAt: evening + HOUR_MS });
+	await signIn(context, ana);
+	await page.goto(`/new?day=${asked}&start=18:30`);
+	await hydrated(page);
+	await expectNoPresets(page);
+	const carried = page.locator('input[name="asked"]');
+	await expect(carried).toHaveValue(asked);
+
+	// As a made-up post would send it. Refused for its time: it overlaps the slot at 18:00.
+	await carried.evaluate((field: HTMLInputElement) => (field.value = '2020-01-01'));
+	await page.getByRole('button', { name: 'Post' }).click();
+
+	await expect(page.locator('#when-error')).toHaveText(
+		'You already have a slot from 18:00 to 19:00'
+	);
+	await expect(page.getByRole('button', { name: NOW_30 })).toBeVisible();
+	await expect(page.getByRole('heading', { level: 2 })).toHaveText('Or pick a time');
+	await expect(carried).toHaveCount(0);
+	// What was picked is kept all the same.
+	await expect(page.getByLabel('Day')).toHaveValue(asked);
+	await expect(page.getByLabel('Start')).toHaveValue('18:30');
+});
+
 test('a start the form does not offer is ignored, and so is a start with no day beside it: that screen has its "Now" buttons', async ({
 	page,
 	context
@@ -314,6 +344,12 @@ test('a start the form does not offer is ignored, and so is a start with no day 
 		expect(async () => {
 			expect(await start.inputValue()).toBe(nextStart(Date.now(), SOFIA));
 		}).toPass({ timeout: 5000 });
+
+	// The page is not even told of a start it will not use; of one it will, it is.
+	const refusedStart = await page.goto(`/new?day=${asked}&start=18:10`);
+	expect(await refusedStart!.text()).not.toContain('18:10');
+	const offeredStart = await page.goto(`/new?day=${asked}&start=18:15`);
+	expect(await offeredStart!.text()).toContain('start:"18:15"');
 
 	// Off the quarter-hours, not a time of day, and not a time at all.
 	for (const value of ['18:10', '25:00', '%3Cscript%3E', '']) {

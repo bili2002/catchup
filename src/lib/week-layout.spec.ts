@@ -65,28 +65,29 @@ describe('axisHours', () => {
 		expect(axisHours([])).toEqual({ firstHour: 8, lastHour: 23 });
 	});
 
-	it('is 08–23 still with slots inside those hours, however few', () => {
+	it('is 08–23 still with slots inside those hours, however few and wherever', () => {
 		expect(axisHours([span([18, 0], [19, 0])])).toEqual({ firstHour: 8, lastHour: 23 });
-		expect(axisHours([span([9, 0], [10, 0])])).toEqual({ firstHour: 8, lastHour: 23 });
 		expect(axisHours([span([9, 30], [11, 0]), span([18, 0], [21, 15])])).toEqual({
 			firstHour: 8,
 			lastHour: 23
 		});
-		// An hour of room is already there below a slot that ends at 22:00.
-		expect(axisHours([span([21, 0], [22, 0])])).toEqual({ firstHour: 8, lastHour: 23 });
+		// Also right at its edges: no hour of room is added.
+		expect(axisHours([span([8, 0], [9, 0])])).toEqual({ firstHour: 8, lastHour: 23 });
+		expect(axisHours([span([22, 0], [22, 15])])).toEqual({ firstHour: 8, lastHour: 23 });
+		expect(axisHours([span([22, 0], [23, 0])])).toEqual({ firstHour: 8, lastHour: 23 });
 	});
 
-	it('grows for a slot outside them, to an hour either side of it, in whole hours', () => {
-		expect(axisHours([span([6, 30], [7, 30])])).toEqual({ firstHour: 5, lastHour: 23 });
-		expect(axisHours([span([8, 0], [9, 0])])).toEqual({ firstHour: 7, lastHour: 23 });
-		expect(axisHours([span([22, 0], [22, 15])])).toEqual({ firstHour: 8, lastHour: 24 });
-		expect(axisHours([span([5, 0], [6, 0]), span([22, 30], [23, 30])])).toEqual({
-			firstHour: 4,
+	it('grows for a slot outside them, just as far as the slot needs, to the whole hour', () => {
+		expect(axisHours([span([6, 30], [7, 30])])).toEqual({ firstHour: 6, lastHour: 23 });
+		expect(axisHours([span([7, 0], [8, 0])])).toEqual({ firstHour: 7, lastHour: 23 });
+		expect(axisHours([span([22, 30], [23, 1])])).toEqual({ firstHour: 8, lastHour: 24 });
+		expect(axisHours([span([5, 59], [6, 30]), span([22, 30], [23, 30])])).toEqual({
+			firstHour: 5,
 			lastHour: 24
 		});
 	});
 
-	it('never leaves the day', () => {
+	it('is the whole day for a slot that crosses midnight, and never more', () => {
 		expect(axisHours([span([0, 15], [0, 45])])).toEqual({ firstHour: 0, lastHour: 23 });
 		expect(axisHours([span([23, 30], [24, 0]), span([0, 0], [0, 30])])).toEqual({
 			firstHour: 0,
@@ -637,9 +638,9 @@ describe('weekLayout', () => {
 		const slots = [slot('Ana', sofia(27, 1), sofia(27, 2))];
 
 		const inSofia = weekLayout(slots, SOFIA, THURSDAY_MORNING);
-		expect(axis(inSofia)).toBe('0–23, 1380px');
+		expect(axis(inSofia)).toBe('1–23, 1320px');
 		expect(column(inSofia, 0)).toEqual([]);
-		expect(column(inSofia, 1)).toEqual(['Ana @60 60px 0/1']);
+		expect(column(inSofia, 1)).toEqual(['Ana @0 60px 0/1']);
 
 		// The same moment is Thursday 00:00 in Los Angeles.
 		const inLosAngeles = weekLayout(slots, LOS_ANGELES, THURSDAY_MORNING);
@@ -685,7 +686,8 @@ describe('weekLayout', () => {
 			const start = at(10, 25, 2, 30);
 			const layout = weekLayout([slot('Ana', start, start + 2 * HOUR)], SOFIA, at(10, 24, 10));
 
-			expect(column(layout, 1)).toEqual(['Ana @90 120px 0/1']);
+			// Half an hour down an axis that now begins at 02:00.
+			expect(column(layout, 1)).toEqual(['Ana @30 120px 0/1']);
 		});
 
 		it('the 23-hour day is split at its real midnight too', () => {

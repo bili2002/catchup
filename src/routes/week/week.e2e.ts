@@ -8,7 +8,7 @@ import {
 } from '@playwright/test';
 import { eq } from 'drizzle-orm';
 import { slots, type Slot, type User } from '#lib/server/db/schema.ts';
-import { dayOptions } from '#lib/presets.ts';
+import { dayOptions, stepLabel } from '#lib/presets.ts';
 import {
 	datePartsInZone,
 	dayLabel,
@@ -938,8 +938,8 @@ test.describe('with a mouse or the keyboard', () => {
 				const drawn = getComputedStyle(element, '::after');
 				return {
 					shown: drawn.content !== 'none',
-					// How far down the hour it starts, in quarters.
-					quarter: (parseFloat(drawn.top) / element.getBoundingClientRect().height) * 4,
+					// How far down the hour it starts: 0.75 is a quarter to the next.
+					from: parseFloat(drawn.top) / element.getBoundingClientRect().height,
 					colour: drawn.backgroundColor
 				};
 			});
@@ -952,7 +952,7 @@ test.describe('with a mouse or the keyboard', () => {
 
 		const pressed = await band();
 		expect(pressed.shown).toBe(true);
-		expect(pressed.quarter).toBeCloseTo(3, 1);
+		expect(pressed.from).toBeCloseTo(0.75, 2);
 		// As faint as an open slot's block: the accent's soft colour.
 		expect(pressed.colour).toBe(
 			await page.evaluate(() => {
@@ -991,6 +991,72 @@ test.describe('with a mouse or the keyboard', () => {
 	});
 });
 
+test.describe('a click on an hour that did not come from a pointer at a point of it', () => {
+	test.use({ viewport: { width: 1280, height: 800 } });
+
+	// As a screen reader's click arrives (no `detail`), and as TalkBack's does (a button held).
+	for (const click of [
+		{ detail: 0, buttons: 0 },
+		{ detail: 1, buttons: 1 }
+	]) {
+		test(`with detail ${click.detail} and buttons ${click.buttons}, nine tenths down the hour, starts on the hour the link names`, async ({
+			page,
+			context
+		}) => {
+			const ana = seedUser({ displayName: 'Ana' });
+			befriend(ana, seedUser({ displayName: 'Bob' }));
+			await signIn(context, ana);
+			await page.goto('/week');
+			await started(page);
+
+			const link = hourOf(page, 'Tomorrow', '18:00');
+			const { day } = await leadsTo(link);
+			await link.evaluate((element, init) => {
+				const box = element.getBoundingClientRect();
+				element.dispatchEvent(
+					new MouseEvent('click', {
+						bubbles: true,
+						cancelable: true,
+						view: window,
+						clientX: box.left + box.width / 2,
+						clientY: box.top + box.height * 0.9,
+						...init
+					})
+				);
+			}, click);
+
+			await expect(page).toHaveURL(`/new?day=${day}&start=18:00`);
+			await expect(page.getByLabel('Start')).toHaveValue('18:00');
+		});
+	}
+
+	test('with Ctrl held, opens the hour the link names in a new tab and leaves the week where it is', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		befriend(ana, seedUser({ displayName: 'Bob' }));
+		await signIn(context, ana);
+		await page.goto('/week');
+		await started(page);
+
+		const link = hourOf(page, 'Tomorrow', '18:00');
+		const { day } = await leadsTo(link);
+		await pointOn(link);
+		const box = await boxOf(link);
+		const [tab] = await Promise.all([
+			context.waitForEvent('page'),
+			link.click({
+				modifiers: ['Control'],
+				position: { x: box.width / 2, y: box.height * 0.9 }
+			})
+		]);
+
+		await expect(tab).toHaveURL(`/new?day=${day}&start=18:00`);
+		await expect(page).toHaveURL('/week');
+	});
+});
+
 /**
  * A zone in which it is `hour` o'clock and some minutes right now. The server draws the "now"
  * line by its own clock in the viewer's zone, so the way to have the line at a known hour is to
@@ -1022,14 +1088,15 @@ test.describe('where the week opens, on a 375 px phone', () => {
 	 */
 	async function weekAt(
 		browser: Browser,
-		hour: number
+		hour: number,
+		hasTouch = false
 	): Promise<{ page: Page; bob: User; tz: string }> {
 		const tz = zoneWhereItIs(hour);
 		const ana = seedUser({ displayName: 'Ana', tz });
 		const bob = seedUser({ displayName: 'Bob', tz });
 		befriend(ana, bob);
 		seedSlot(bob, { startsAt: inZone(tz, 1, 10) });
-		const context = await browser.newContext({ viewport: PHONE, timezoneId: tz });
+		const context = await browser.newContext({ viewport: PHONE, timezoneId: tz, hasTouch });
 		await signIn(context, ana);
 		return { page: await context.newPage(), bob, tz };
 	}
@@ -1102,6 +1169,147 @@ test.describe('where the week opens, on a 375 px phone', () => {
 		await page.clock.fastForward(30_000);
 		await expect(page.locator(`a[href$="/slots/${second.id}"]`)).toBeAttached();
 		expect(await scrolledTo(page)).toBe(40);
+		await page.context().close();
+	});
+
+	test('coming back to the week, and tapping its tab while on it, do not move the page again', async ({
+		browser
+	}) => {
+		const { page } = await weekAt(browser, 20);
+		await page.goto('/week');
+		await started(page);
+		expect(await scrolledTo(page)).toBeGreaterThan(300);
+
+		// Up to the morning by hand, on to the post screen, and back: still at the top.
+		await page.evaluate(() => window.scrollTo(0, 0));
+		await hourOf(page, 'Tomorrow', '08:00').click();
+		await expect(page).toHaveURL(/\/new\?day=/);
+		await page.goBack();
+		await expect(page).toHaveURL('/week');
+		await expect(page.locator('.now')).toBeAttached();
+		await started(page);
+		expect(await scrolledTo(page)).toBe(0);
+
+		// The Week tab, on the week: the page goes to its top, as any screen does, and stays.
+		await page.evaluate(() => window.scrollTo(0, 40));
+		await page
+			.getByRole('navigation', { name: 'Main' })
+			.getByRole('link', { name: 'Week' })
+			.click();
+		await expect.poll(() => scrolledTo(page)).toBe(0);
+		await started(page);
+		expect(await scrolledTo(page)).toBe(0);
+		await page.context().close();
+	});
+
+	test('today has only the hours that have not passed: in the afternoon none of the morning', async ({
+		browser
+	}) => {
+		const { page, tz } = await weekAt(browser, 13);
+		/** Today's first hour that can be tapped at `now`, as its link is named. */
+		const first = (now: number) => {
+			const [today] = dayOptions(now, tz);
+			return `Add a time, Today ${stepLabel(tapHours(8, 23, today.firstStart)[0])}`;
+		};
+		const before = first(Date.now());
+
+		await page.goto('/week');
+
+		const hours = page.getByRole('list', { name: 'Add a time, Today, by hour' }).getByRole('link');
+		const name = await hours.first().getAttribute('aria-label');
+		expect([before, first(Date.now())]).toContain(name);
+		expect(name).toMatch(/Today 1[34]:\d\d$/);
+		for (const passed of ['08:00', '10:00', '12:00']) {
+			await expect(hourOf(page, 'Today', passed)).toHaveCount(0);
+		}
+		// From there to the end of the grid, and tomorrow from its beginning.
+		expect([9, 10]).toContain(await hours.count());
+		await expect(hourOf(page, 'Today', '22:00')).toHaveCount(1);
+		await expect(hourOf(page, 'Tomorrow', '08:00')).toHaveCount(1);
+		await page.context().close();
+	});
+
+	test('the day names and each "+" stay at the top of the screen while the page is down the grid, over their own columns, and slide sideways with them', async ({
+		browser
+	}) => {
+		const { page } = await weekAt(browser, 20, true);
+		await page.goto('/week');
+		await started(page);
+		const days = page.getByRole('region');
+		const name = (day: number) => days.nth(day).getByRole('heading', { level: 2 });
+		const plus = (day: number) => days.nth(day).getByRole('link', { name: PLUS });
+		const column = (day: number) => days.nth(day).locator('.track');
+		/** What a tap at the middle of `locator` would land on: is it that element, or inside it? */
+		const onTop = (locator: Locator) =>
+			locator.evaluate((element) => {
+				const { x, y, width, height } = element.getBoundingClientRect();
+				const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+				return hit !== null && element.contains(hit);
+			});
+		/** Day `day` has its name at the top of the screen, and its "+" under it, over its column. */
+		const expectHeld = async (day: number) => {
+			await expect.poll(async () => (await boxOf(name(day))).y).toBeCloseTo(0, 0);
+			const [title, add, track] = await Promise.all([
+				boxOf(name(day)),
+				boxOf(plus(day)),
+				boxOf(column(day))
+			]);
+			for (const box of [title, add]) {
+				expect(box.x).toBeGreaterThanOrEqual(track.x);
+				expect(box.x + box.width).toBeLessThanOrEqual(track.x + track.width + 0.5);
+			}
+			expect(add.y).toBeGreaterThanOrEqual(title.y + title.height);
+			expect(add.y + add.height).toBeLessThan(80);
+			// The grid is under them, and they are what a tap there lands on.
+			expect(track.y).toBeLessThan(0);
+			expect(await onTop(name(day))).toBe(true);
+			expect(await onTop(plus(day))).toBe(true);
+		};
+
+		// The page opened well down the grid. The three days in view are named.
+		expect(await scrolledTo(page)).toBeGreaterThan(300);
+		for (const day of [0, 1, 2]) await expectHeld(day);
+		// Just under the names, an empty hour takes its tap as before; so do the bar and the button.
+		const under = await boxOf(plus(1));
+		const hit = await page.evaluate(
+			({ x, y }) => document.elementFromPoint(x, y)?.closest('a')?.getAttribute('href') ?? '',
+			{ x: under.x + under.width / 2, y: under.y + under.height + 30 }
+		);
+		expect(hit).toContain('start=');
+		const bar = await boxOf(page.getByRole('navigation', { name: 'Main' }));
+		expect(bar.y + bar.height).toBeCloseTo(PHONE.height, 0);
+		expect(await onTop(page.getByRole('link', { name: "I'm free", exact: true }))).toBe(true);
+
+		// A finger slides the days along: the names go with them.
+		const touch = await page.context().newCDPSession(page);
+		const slid = await scrolled(page, '.scroller', () =>
+			swipe(touch, { x: 200, y: 400 }, { x: 20, y: 400 })
+		);
+		expect(slid).toBe(true);
+		const first = await page.locator('.scroller').evaluate((grid, width) => {
+			// The first day whose column begins right of the hour labels.
+			const columns = [...grid.querySelectorAll('.track')];
+			return columns.findIndex((track) => track.getBoundingClientRect().left >= width);
+		}, 47);
+		expect(first).toBeGreaterThan(0);
+		for (const day of [first, first + 1]) await expectHeld(day);
+		expect((await boxOf(name(0))).x).toBeLessThan(0);
+
+		// At the top of the page they are where they always were: above the grid.
+		await page.evaluate(() => window.scrollTo(0, 0));
+		await expect.poll(async () => (await boxOf(name(first))).y).toBeGreaterThan(100);
+		const [title, track] = await Promise.all([boxOf(name(first)), boxOf(column(first))]);
+		expect(title.y + title.height).toBeLessThan(track.y);
+
+		// And down the grid again, the "+" that rode along still opens its day.
+		await page.evaluate(() => window.scrollTo(0, 400));
+		await expectHeld(first);
+		const day = /\/new\?day=(\d{4}-\d{2}-\d{2})$/.exec(
+			(await plus(first).getAttribute('href')) ?? ''
+		)?.[1];
+		const at = await boxOf(plus(first));
+		await page.touchscreen.tap(at.x + at.width / 2, at.y + at.height / 2);
+		await expect(page).toHaveURL(`/new?day=${day}`);
 		await page.context().close();
 	});
 

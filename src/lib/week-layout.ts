@@ -6,6 +6,7 @@
 // (`weekSlot` picks them), and its `view` is read as a plain string: a view this file has never
 // heard of is drawn as "taken", so a new view cannot break the screen.
 
+import { STEP_MINUTES } from '#lib/presets.ts';
 import { datePartsInZone, zonedTimeToUtc } from '#lib/time.ts';
 
 const MINUTE_MS = 60 * 1000;
@@ -23,10 +24,6 @@ const MAX_LANES = 2;
 /** The axis always covers the waking day, 08:00 to 23:00, so there is always a time to tap. */
 const DAY_FIRST_HOUR = 8;
 const DAY_LAST_HOUR = 23;
-/** Room left above a slot earlier than that and below one later. */
-const AXIS_PAD_HOURS = 1;
-/** The post screen's start times are this many minutes apart (`startOptions` in `#lib/presets.ts`). */
-const START_STEP_MINUTES = 15;
 
 /**
  * How a block is drawn:
@@ -146,9 +143,10 @@ export function weekSlot(row: {
  * day's clock.
  *
  * Never less than 08–23, whatever is drawn, so the week always shows the day's empty hours to
- * tap. A slot outside that stretches the axis to an hour before its start or an hour after its
- * end, in whole hours and never outside 00–24. (A slot that crosses midnight ends at 24:00 on
- * one day and starts at 00:00 on the next, so it makes the axis the whole day.)
+ * tap. A slot that starts before 08:00 or ends after 23:00 stretches the axis just as far as it
+ * needs, to the whole hour: back to the hour it starts in, on to the end of the hour it ends in.
+ * (A slot that crosses midnight ends at 24:00 on one day and starts at 00:00 on the next, so it
+ * makes the axis the whole day.)
  */
 export function axisHours(spans: readonly { startMinute: number; endMinute: number }[]): {
 	firstHour: number;
@@ -157,10 +155,10 @@ export function axisHours(spans: readonly { startMinute: number; endMinute: numb
 	let firstHour = DAY_FIRST_HOUR;
 	let lastHour = DAY_LAST_HOUR;
 	for (const span of spans) {
-		firstHour = Math.min(firstHour, Math.floor(span.startMinute / 60) - AXIS_PAD_HOURS);
-		lastHour = Math.max(lastHour, Math.ceil(span.endMinute / 60) + AXIS_PAD_HOURS);
+		firstHour = Math.min(firstHour, Math.floor(span.startMinute / 60));
+		lastHour = Math.max(lastHour, Math.ceil(span.endMinute / 60));
 	}
-	return { firstHour: Math.max(0, firstHour), lastHour: Math.min(24, lastHour) };
+	return { firstHour, lastHour };
 }
 
 /**
@@ -187,13 +185,14 @@ export function tapHours(firstHour: number, lastHour: number, firstStart: number
 /**
  * The start a tap in a tappable hour stands for, in minutes after midnight. `from` is the hour's
  * entry in `tapHours`, and `fraction` how far down the hour the tap landed: 0 at its top edge, 1
- * at its bottom. Rounded DOWN to the quarter-hour, and never before `from` (a tap on the part of
- * the hour under way that has passed gives the first quarter left). A tap just outside the hour's
- * box counts as its nearest edge.
+ * at its bottom. Rounded DOWN to the post screen's step, the quarter-hour, and never before `from`
+ * (a tap on the part of the hour under way that has passed gives the first quarter left, and so
+ * does one above the hour's box). A tap below the box counts as its bottom edge.
  */
 export function tappedStart(from: number, fraction: number): number {
-	const quarter = Math.min(3, Math.max(0, Math.floor(fraction * 4) || 0));
-	return Math.max(from, Math.floor(from / 60) * 60 + quarter * START_STEP_MINUTES);
+	const steps = 60 / STEP_MINUTES;
+	const step = Math.min(steps - 1, Math.floor(fraction * steps) || 0);
+	return Math.max(from, Math.floor(from / 60) * 60 + step * STEP_MINUTES);
 }
 
 function twoDigits(n: number): string {

@@ -283,7 +283,15 @@
 			{/if}
 		</div>
 
-		<button class="btn btn-block" type="submit" disabled={posting}>Post</button>
+		<!-- The one thing to do on the screen for a day; under the presets it is the second. -->
+		<button
+			class="btn btn-block"
+			class:btn-primary={asked !== null}
+			type="submit"
+			disabled={posting}
+		>
+			Post
+		</button>
 		{@render undeliveredLine('custom')}
 	</form>
 </section>
