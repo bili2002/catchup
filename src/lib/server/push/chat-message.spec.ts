@@ -142,7 +142,7 @@ describe('announceChatMessage', () => {
 		expect(everything).not.toContain('1555');
 	});
 
-	it('has a topic of its own at the push service: one per chat, never the slot’s, never its id', async () => {
+	it('has a topic of its own at the push service: one per chat, never the slot’s, never its id', () => {
 		const slot = call();
 		const other = call({ startsAt: AT_FOUR.startsAt + 2 * 60 * MINUTE_MS });
 

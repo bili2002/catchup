@@ -294,11 +294,14 @@ describe('the slot page tells the notification hooks what only it knows', () => 
 		expect(listMessages(getDb(), slot.id, ana.id, Date.now())!.items).toEqual([]);
 	});
 
-	it('say: a file where the text should be is not a crash', async () => {
+	it('say: a file where the text should be is an empty message, not a crash', async () => {
 		const slot = slotOf({ claimedBy: bob.id });
 
-		// It is written as whatever a file reads as: odd, harmless, and the sender's own doing.
-		expect(await answer('say', slot, bob, { body: new Blob(['hello']) })).toBe('');
-		expect(called()).toHaveLength(1);
+		const answered = await answer('say', slot, bob, { body: new Blob(['hello']) });
+
+		expect(isActionFailure(answered) && answered.data).toEqual({
+			say: { body: '', message: 'Type a message' }
+		});
+		expect(called()).toEqual([]);
 	});
 });

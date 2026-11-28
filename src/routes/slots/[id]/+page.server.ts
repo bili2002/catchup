@@ -277,9 +277,10 @@ export const actions: Actions = {
 		const me = locals.user;
 		if (!me) redirect(303, '/welcome');
 
-		// A missing field, or a file where the text should be, is an empty or an odd message, not a
-		// crash: the rules want a string.
-		const body = String((await request.formData()).get('body') ?? '');
+		// A missing field, or a file where the text should be, is an empty message, not a crash:
+		// the rules want a string.
+		const typed = (await request.formData()).get('body');
+		const body = typeof typed === 'string' ? typed : '';
 		// The time is taken here, after the last `await`: who reads a message is decided by
 		// comparing its time with the moment each person came on the call.
 		const said = postMessage(getDb(), params.id, me.id, body, Date.now());

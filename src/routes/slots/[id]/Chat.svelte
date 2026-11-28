@@ -24,6 +24,8 @@
 <script lang="ts">
 	import { enhance, type SubmitFunction } from '$app/forms';
 	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 	import type { ChatItem } from '#lib/server/chat/index.ts';
 	import { formatTime } from '#lib/time.ts';
@@ -106,7 +108,13 @@
 						// list goes to it when it arrives.
 						draft = afterSending(draft, sent);
 						following = true;
-						await goto(result.location, { reset: false, refreshAll: true, replace: true });
+						// This page again, as the redirect says, with its data read afresh; `reset: false`
+						// leaves the focus and the scroll position where they are.
+						await goto(resolve('/slots/[id]', { id: page.params.id ?? '' }), {
+							reset: false,
+							refreshAll: true,
+							replace: true
+						});
 					}
 				});
 			} finally {
