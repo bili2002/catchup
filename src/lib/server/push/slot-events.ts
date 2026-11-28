@@ -367,7 +367,8 @@ export async function announceJoined(
  *
  * The one who left is on nobody's page any more, so their name is read by id. It goes only to
  * people who were on the call with them, and so had it on their page: those whose seat began
- * before `at`. Someone who came on the call after that is told nothing.
+ * before `at`. Someone who came on the call after that is told nothing. That they were on it is
+ * the caller's word (the rule that took them off it): no row is kept of a seat that has gone.
  *
  * `promotedId`, if they are now alone on the call with the owner, is told that the call is
  * theirs to make. Nothing is sent if the one who left is back on the call by now, or if

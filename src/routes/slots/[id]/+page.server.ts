@@ -165,8 +165,7 @@ export const actions: Actions = {
 		if (!cancelled) redirect(303, `${url.pathname}?claimed=1`);
 		if (cancelled.ok) {
 			notifySlotCancelled(params.id, cancelled.value.previousClaimerId, cancelled.value.joinerIds);
-		}
-		else if (cancelled.error.code !== 'already_cancelled') redirect(303, url.pathname);
+		} else if (cancelled.error.code !== 'already_cancelled') redirect(303, url.pathname);
 		redirect(303, `${url.pathname}?cancelled=1`);
 	},
 
@@ -200,7 +199,7 @@ export const actions: Actions = {
 			{ behavior: 'immediate' }
 		);
 		if (!opened) redirect(303, `${url.pathname}?changed=1`);
-		// The rules keep no record of who opened it: the notification is told here.
+		// The rules keep no record of who opened it: only this action knows.
 		if (opened.ok && opened.value.firstTime) notifySlotOpened(params.id, me.id);
 		redirect(303, url.pathname);
 	},
