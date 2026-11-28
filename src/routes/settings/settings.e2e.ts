@@ -624,13 +624,13 @@ test('text typed after Save was tapped is not written over by the answer; the fi
 	const release = await holdPosts(page);
 	await page.getByRole('button', { name: 'Save' }).click();
 	// The answer is on its way, and she goes on typing her name.
-	await name.fill('Ana Maria');
+	await name.fill('Ana M typed');
 	release();
 
 	await expect(page.getByText('Saved.')).toBeVisible();
 	// The number as it was saved; the name as she has typed it since.
 	await expect(phone).toHaveValue('+15550100');
-	await expect(name).toHaveValue('Ana Maria');
+	await expect(name).toHaveValue('Ana M typed');
 	expect(stored(ana)).toMatchObject({ displayName: 'Ana M', phone: '+15550100' });
 });
 
