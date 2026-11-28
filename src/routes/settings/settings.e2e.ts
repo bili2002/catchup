@@ -735,9 +735,9 @@ test('Save tapped twice while its post is on its way sends once; the fields show
 	await expect(page.getByText('Saved.')).toBeVisible();
 	await settled(page);
 
-	expect(posts()).toBe(1);
 	expect(storedAboutYou(ana)).toEqual({ name: 'Ana Renamed', phone: '+15550177' });
 	expect(await aboutYou(page)).toEqual(storedAboutYou(ana));
+	expect(posts()).toBe(1);
 
 	// Saved again, nothing edited: what is stored stays.
 	await tapAndWait(page, save);

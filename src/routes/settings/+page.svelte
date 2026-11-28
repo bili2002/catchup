@@ -45,8 +45,10 @@
 	let profileUndelivered = $state('');
 	// `reset: false` keeps what was typed in the fields; `refreshAll` reloads the page's data even
 	// when a field was refused, because the other field was still saved (the name in the layout).
-	// The fields take the saved row from the answer itself, never from `data`: a refresh batched
-	// with another one (a colour tapped meanwhile) can return before the data has arrived.
+	// The fields take the saved row from the answer itself, never from `data` read after that
+	// refresh: batched with another one (a colour tapped meanwhile) or overtaken by it, it returns
+	// without having applied anything. A field changed while the post was on its way is left as
+	// it is; one sent as it stands shows what is stored (a number as it was saved).
 	const saveProfile = enhanceInPlace({
 		onfailure: (message) => (profileUndelivered = message),
 		onsending: (now) => (savingProfile = now),
