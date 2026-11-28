@@ -36,11 +36,7 @@ export const REQUEST_SENT = 'Request sent';
 export const NOW_FRIENDS = "You're now friends";
 
 export type SendErrorCode =
-	| 'no_one'
-	| 'self'
-	| 'already_friends'
-	| 'too_many_lookups'
-	| 'too_many_pending';
+	'no_one' | 'self' | 'already_friends' | 'too_many_lookups' | 'too_many_pending';
 
 export type SendOutcome =
 	/** Stored, or already was. `notify`: newly stored and among what the recipient is shown. */

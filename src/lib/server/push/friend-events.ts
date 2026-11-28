@@ -35,11 +35,8 @@ export function requestTopicFor(personId: string): string {
 
 function nameOf(db: Db, userId: string): string | null {
 	return (
-		db
-			.select({ displayName: users.displayName })
-			.from(users)
-			.where(eq(users.id, userId))
-			.get()?.displayName ?? null
+		db.select({ displayName: users.displayName }).from(users).where(eq(users.id, userId)).get()
+			?.displayName ?? null
 	);
 }
 
