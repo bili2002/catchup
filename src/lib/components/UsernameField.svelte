@@ -4,8 +4,13 @@
 	autocorrect, and `autocomplete="username"`, which is what lets a phone save the username and
 	password as a pair and offer them again.
 
+	The field keeps its own text. `value` is what it holds when it is first drawn, and nothing the
+	page does afterwards writes into it: an attribute that follows the page's data is written
+	again whenever anything beside it changes, over what the person has typed since.
+
 	Props:
-	- `value` — what the field holds: what was typed and refused, or the person's username.
+	- `value` — what the field holds at first: what was typed and refused (a page drawn without
+	  scripts), or the person's username.
 	- `readonly` — the username cannot be changed here: it is shown so that the phone saves the
 	  right pair with the password typed beside it. Default false.
 	- `example` — show an example (`maria.p`) while the field is empty, where a username is being
@@ -22,7 +27,7 @@
 	```
 -->
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 
 	type Props = {
 		value: string;
@@ -41,6 +46,8 @@
 		more,
 		field = $bindable()
 	}: Props = $props();
+
+	let typed = $state(untrack(() => value));
 </script>
 
 <div class="field">
@@ -57,7 +64,7 @@
 		autocorrect="off"
 		spellcheck="false"
 		placeholder={example ? 'maria.p' : undefined}
-		{value}
+		bind:value={typed}
 		aria-invalid={error ? 'true' : undefined}
 		aria-describedby={error ? 'username-error' : undefined}
 	/>

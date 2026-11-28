@@ -2,7 +2,14 @@ import { expect, test } from '@playwright/test';
 import { eq } from 'drizzle-orm';
 import { users } from '#lib/server/db/schema.ts';
 import { areFriends, listFriends } from '#lib/server/friends/index.ts';
-import { fillJoinForm, PASSWORD, uniqueUsername } from '../../../e2e/accounts.ts';
+import {
+	fillJoinForm,
+	HASH_TIMEOUT,
+	holdPosts,
+	PASSWORD,
+	tapAndWait,
+	uniqueUsername
+} from '../../../e2e/accounts.ts';
 import { hydrated } from '../../../e2e/hydration.ts';
 import { befriend, seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
 
@@ -28,6 +35,7 @@ test('open an invite link, type a name, username and password, land on the feed 
 	// A name, a username and a password, set up so that a phone offers to make and save one, and
 	// nothing else to fill in.
 	await expect(page.getByRole('textbox')).toHaveCount(3);
+	await expect(page.getByLabel('Your name')).toHaveAttribute('autocomplete', 'name');
 	await expect(page.getByLabel('Username')).toHaveAttribute('autocomplete', 'username');
 	await expect(page.getByLabel('Username')).toHaveAttribute('autocapitalize', 'none');
 	await expect(page.getByLabel('Username')).toHaveAttribute('autocorrect', 'off');
@@ -45,9 +53,21 @@ test('open an invite link, type a name, username and password, land on the feed 
 	await expect(password).toHaveValue(PASSWORD);
 	await page.getByRole('button', { name: 'Hide password' }).click();
 	await expect(password).toHaveAttribute('type', 'password');
-	await page.getByRole('button', { name: 'Join' }).click();
 
-	await expect(page).toHaveURL('/');
+	const release = await holdPosts(page);
+	const join = page.getByRole('button', { name: 'Join' });
+	await join.click();
+	// While the join is on its way: the button says it is busy without going `disabled`, so focus
+	// stays on it, and nothing that was typed is touched.
+	await expect(join).toHaveAttribute('aria-disabled', 'true');
+	await expect(join).not.toHaveAttribute('disabled');
+	await expect(join).toBeFocused();
+	await expect(page.getByLabel('Your name')).toHaveValue('Bob');
+	await expect(page.getByLabel('Username')).toHaveValue(username);
+	await expect(password).toHaveValue(PASSWORD);
+	release();
+
+	await expect(page).toHaveURL('/', { timeout: HASH_TIMEOUT });
 	await expect(page.getByRole('heading', { name: 'Hi, Bob' })).toBeVisible();
 	await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
 
@@ -106,7 +126,10 @@ test('a username somebody has says so under its field, with the way to sign in i
 	expect(listFriends(seedDb(), ana.id)).toEqual([]);
 
 	// The way to sign in comes back to this link, and through it to where the link was going.
-	await page.locator('#username-error').getByRole('link', { name: 'sign in' }).click();
+	const signIn = page.locator('#username-error').getByRole('link', { name: 'sign in' });
+	// It is how one person avoids becoming two: as easy to hit as any button.
+	expect((await signIn.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+	await signIn.click();
 	await expect(page).toHaveURL(
 		(url) =>
 			url.pathname === '/welcome' &&
@@ -139,9 +162,41 @@ test('a broken rule for the username or the password is said under that field, o
 
 	// The refusals were shown at the form's own address, which has no `?next=`: it is not lost.
 	await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
-	await page.getByRole('button', { name: 'Join' }).click();
+	await tapAndWait(page, page.getByRole('button', { name: 'Join' }));
 	await expect(page).toHaveURL('/friends');
 	expect(listFriends(seedDb(), ana.id)).toMatchObject([{ displayName: 'Bob' }]);
+});
+
+test('with no signal, a tap on Join keeps the page: everything typed stays, the reason is said and focus is not lost; with a signal again, the same tap joins', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	await page.goto(`/join/${ana.inviteToken}`);
+	await hydrated(page);
+	const username = await fillJoinForm(page, 'Bob');
+	const join = page.getByRole('button', { name: 'Join' });
+
+	await context.setOffline(true);
+	await join.click();
+
+	await expect(page.getByRole('status')).toHaveText(
+		"You're offline, so you haven't joined yet. Tap again in a moment."
+	);
+	await expect(page.getByRole('status')).toBeVisible();
+	await expect(page).toHaveURL(`/join/${ana.inviteToken}`);
+	await expect(page.getByLabel('Your name')).toHaveValue('Bob');
+	await expect(page.getByLabel('Username')).toHaveValue(username);
+	await expect(page.getByLabel('Password', { exact: true })).toHaveValue(PASSWORD);
+	await expect(join).toBeFocused();
+	await expect(join).not.toHaveAttribute('aria-disabled');
+	expect(listFriends(seedDb(), ana.id)).toEqual([]);
+
+	await context.setOffline(false);
+	await tapAndWait(page, join);
+
+	await expect(page).toHaveURL('/');
+	expect(listFriends(seedDb(), ana.id)).toMatchObject([{ displayName: 'Bob', username }]);
 });
 
 test('tapping Join twice creates one person', async ({ page }) => {
@@ -152,7 +207,7 @@ test('tapping Join twice creates one person', async ({ page }) => {
 	await fillJoinForm(page, 'Bob');
 	await page.getByRole('button', { name: 'Join' }).dblclick();
 
-	await expect(page).toHaveURL('/');
+	await expect(page).toHaveURL('/', { timeout: HASH_TIMEOUT });
 	await expect(page.getByRole('heading', { name: 'Hi, Bob' })).toBeVisible();
 	expect(listFriends(seedDb(), ana.id)).toHaveLength(1);
 });
@@ -174,7 +229,7 @@ test('after joining, `next` is followed only when it is a path on this site', as
 		await page.goto(`/join/${ana.inviteToken}?next=${encodeURIComponent(next)}`);
 		await hydrated(page);
 		await fillJoinForm(page, 'Niko');
-		await page.getByRole('button', { name: 'Join' }).click();
+		await tapAndWait(page, page.getByRole('button', { name: 'Join' }));
 
 		await expect(page).toHaveURL(landsOn);
 		await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
@@ -274,7 +329,7 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		expect(listFriends(seedDb(), ana.id)).toEqual([]);
 
 		await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
-		await page.getByRole('button', { name: 'Join' }).click();
+		await tapAndWait(page, page.getByRole('button', { name: 'Join' }));
 
 		// Where the link was going, although the refusal was shown at the form's own address.
 		await expect(page).toHaveURL('/friends');

@@ -114,10 +114,10 @@ describe('/settings/people ?/reset', () => {
 	it('says so when the person is no longer there', async () => {
 		const refused = await post(ana, 'no-such-person');
 
-		expect(isActionFailure(refused) && refused).toMatchObject({
-			status: 404,
-			data: { userId: 'no-such-person', message: 'That person is no longer here' }
-		});
+		// The reason and nothing else: what was posted is not sent back.
+		if (!isActionFailure(refused)) throw new Error('The action did not refuse the post');
+		expect(refused.status).toBe(404);
+		expect(refused.data).toEqual({ message: 'That person is no longer here' });
 	});
 
 	it('makes nobody else a link: the same answer as an address that does not exist', async () => {

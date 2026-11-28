@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick, untrack } from 'svelte';
 	import { enhance, type SubmitFunction } from '$app/forms';
 	import { refreshAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -6,6 +7,7 @@
 	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
 	import PasswordField from '#lib/components/PasswordField.svelte';
 	import ShareButton from '#lib/components/ShareButton.svelte';
+	import SubmitButton from '#lib/components/SubmitButton.svelte';
 	import UsernameField from '#lib/components/UsernameField.svelte';
 	import { enhanceInPlace, undeliveredMessage } from '#lib/enhance-in-place.ts';
 	import type { PageProps } from './$types';
@@ -18,6 +20,10 @@
 	const shownName = $derived(form?.typed?.displayName ?? data.profile.displayName);
 	const shownPhone = $derived(form?.typed?.phone ?? data.profile.phone);
 	const errors = $derived(form?.errors ?? {});
+	// Everything the fields of "About you" are drawn from is worked out here, never read from
+	// `form` in the markup: the page has five forms and one `form`, and the answer to another of
+	// them must not make the page write these fields again, over a name typed and not yet saved.
+	const saveRefused = $derived(!!form?.errors);
 	const saveStatus = $derived(
 		form?.saved
 			? 'Saved.'
@@ -39,9 +45,24 @@
 			(form?.credentials && !form.credentials.field ? form.credentials.message : '')
 	);
 
-	// Changing the password. Its fields are open after a refusal, so that without scripts the
-	// reason is seen; with scripts it closes again once the password has been changed.
-	let passwordDetails = $state<HTMLDetailsElement>();
+	// What is said under the heading about the username and password: that they were saved, or
+	// why a second try was refused when the form is no longer there to say it (somebody who chose
+	// them in another tab, or sent the form again).
+	const credentialsNotice = $derived(
+		form?.credentialsSaved
+			? 'Saved.'
+			: data.username !== null && form?.credentials
+				? form.credentials.message
+				: ''
+	);
+
+	// Changing the password. Whether its fields are open is the page's own from the first drawing
+	// on (which, without scripts, is of a refusal: open, so that the reason is seen). Were it an
+	// attribute following `form`, it would be written again whenever any form here is sent, and
+	// shut the fields while their own post is on its way. With scripts it closes once the
+	// password has been changed, and focus goes to what opens it again.
+	let passwordOpen = $state(untrack(() => !!form?.password));
+	let passwordOpener = $state<HTMLElement>();
 	let currentField = $state<HTMLInputElement>();
 	let nextField = $state<HTMLInputElement>();
 	let changingPassword = $state(false);
@@ -89,12 +110,24 @@
 	<title>Settings · Catchup</title>
 </svelte:head>
 
+<!--
+	A snippet, so that it is redrawn by itself: a change of its text must not redraw the fields of
+	"About you" beside it. Always in the page, so that screen readers announce its text.
+-->
+{#snippet credentialsNoticeLine()}
+	<p
+		class="status"
+		class:idle={!credentialsNotice}
+		class:error-text={!form?.credentialsSaved}
+		role="status"
+	>
+		{credentialsNotice}
+	</p>
+{/snippet}
+
 <section class="stack">
 	<h1 class="page-title" tabindex="-1" bind:this={heading}>Settings</h1>
-	<!-- Always in the page, so that screen readers announce its text when it changes. -->
-	<p class="status" class:idle={!form?.credentialsSaved} role="status">
-		{form?.credentialsSaved ? 'Saved.' : ''}
-	</p>
+	{@render credentialsNoticeLine()}
 
 	{#if data.username === null}
 		<!--
@@ -133,9 +166,9 @@
 				autocomplete="new-password"
 				error={credentialsFault === 'password' ? form?.credentials?.message : ''}
 			/>
-			<button class="btn btn-primary btn-block" type="submit" disabled={savingCredentials}>
+			<SubmitButton sending={savingCredentials} primary block>
 				Set username and password
-			</button>
+			</SubmitButton>
 			<p class="error-text status" class:idle={!credentialsStatus} role="status">
 				{credentialsStatus}
 			</p>
@@ -162,7 +195,7 @@
 				id="displayName"
 				name="displayName"
 				required
-				autocomplete="given-name"
+				autocomplete="name"
 				autocapitalize="words"
 				value={shownName}
 				aria-invalid={errors.displayName ? 'true' : undefined}
@@ -193,7 +226,7 @@
 
 		<button class="btn btn-primary btn-block" type="submit">Save</button>
 		<!-- Always in the page, so that screen readers announce its text when it changes. -->
-		<p class="status" class:idle={!saveStatus} class:error-text={!!form?.errors} role="status">
+		<p class="status" class:idle={!saveStatus} class:error-text={saveRefused} role="status">
 			{saveStatus}
 		</p>
 	</form>
@@ -249,17 +282,21 @@
 					onsending: (now) => (changingPassword = now),
 					unchanged: 'your password was not changed',
 					ondone: (result) => {
-						if (result.type === 'success' && passwordDetails) passwordDetails.open = false;
-						else if (result.type === 'failure') {
+						if (result.type === 'success') {
+							// The button that had focus is put away with the fields.
+							passwordOpen = false;
+							void tick().then(() => passwordOpener?.focus());
+						} else if (result.type === 'failure') {
 							// The refusal has been applied by now: `passwordFault` is the new one.
+							passwordOpen = true;
 							(passwordFault === 'current' ? currentField : nextField)?.focus();
 						}
 					}
 				})}
 			>
 				<UsernameField value={data.username} readonly />
-				<details bind:this={passwordDetails} open={!!form?.password}>
-					<summary><span class="btn">Change password</span></summary>
+				<details bind:open={passwordOpen}>
+					<summary bind:this={passwordOpener}><span class="btn">Change password</span></summary>
 					<div class="stack change">
 						<PasswordField
 							bind:field={currentField}
@@ -277,9 +314,7 @@
 							error={passwordFault === 'password' ? form?.password?.message : ''}
 						/>
 						<p class="muted">Signs you out on your other devices.</p>
-						<button class="btn btn-primary btn-block" type="submit" disabled={changingPassword}>
-							Change my password
-						</button>
+						<SubmitButton sending={changingPassword} primary block>Change my password</SubmitButton>
 					</div>
 				</details>
 				<p

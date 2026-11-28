@@ -1,6 +1,6 @@
 // Usernames and passwords in the Playwright tests.
 //
-//   import { fillJoinForm, PASSWORD, signInWith, uniqueUsername } from '<relative path>/e2e/accounts.ts';
+//   import { fillJoinForm, PASSWORD, signInWith, tapAndWait } from '<relative path>/e2e/accounts.ts';
 //
 // THE HASHING AND WRONG-TRY BUDGET. A join, a sign-in, a changed password and a redeemed reset
 // link each cost the server about half a second of hashing, two at a time: keep them few. Wrong
@@ -12,7 +12,7 @@
 // `verify-sign-in.spec.ts` and `welcome.spec.ts`), and do not use `--repeat-each` on those tests.
 
 import { randomBytes } from 'node:crypto';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 /** A password for people who join or choose one in a test. Not `FIXTURE_PASSWORD`. */
 export const PASSWORD = 'tomato soup 42';
@@ -46,9 +46,48 @@ export async function fillJoinForm(
 	return username;
 }
 
+/**
+ * How long a test waits for an answer that cost the server a password hash or two: about half a
+ * second each on a calm machine, but behind a gate that hashes two at a time, beside every other
+ * test, on a box that may be busy. The default 5 s has been seen to run out.
+ */
+export const HASH_TIMEOUT = 15_000;
+
+/**
+ * Taps `button` and waits (up to `HASH_TIMEOUT`) for the answer to the form post it makes, so
+ * that the expectations after it start from an answered post. Use it for every tap that makes
+ * the server hash: Join, Sign in, saving or changing a password. With or without scripts.
+ */
+export async function tapAndWait(page: Page, button: Locator): Promise<void> {
+	const answered = page.waitForResponse((response) => response.request().method() === 'POST', {
+		timeout: HASH_TIMEOUT
+	});
+	await button.click();
+	await answered;
+}
+
+/**
+ * Holds back every form post the page makes from now on, until the function this returns is
+ * called: for looking at a page while its post is on its way. (A route handler, not a sleep: the
+ * post is not sent on until the test has looked.) Wait for what follows the release with
+ * `HASH_TIMEOUT` when the post makes the server hash.
+ */
+export async function holdPosts(page: Page): Promise<() => void> {
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => (release = resolve));
+	await page.route(
+		(url) => url.search.startsWith('?/'),
+		async (route) => {
+			await held;
+			await route.continue();
+		}
+	);
+	return release;
+}
+
 /** Fills the sign-in form on `/welcome` and sends it. */
 export async function signInWith(page: Page, username: string, password: string): Promise<void> {
 	await page.getByLabel('Username').fill(username);
 	await page.getByLabel('Password', { exact: true }).fill(password);
-	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+	await tapAndWait(page, page.getByRole('button', { name: 'Sign in', exact: true }));
 }

@@ -1,6 +1,8 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { enhance } from '$app/forms';
 	import PasswordField from '#lib/components/PasswordField.svelte';
+	import SubmitButton from '#lib/components/SubmitButton.svelte';
 	import UsernameField from '#lib/components/UsernameField.svelte';
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 	import type { PageProps } from './$types';
@@ -21,6 +23,12 @@
 	let signInUndelivered = $state('');
 	const signInStatus = $derived(signInUndelivered || (codeRefused ? '' : (form?.message ?? '')));
 
+	// Whether the code's part is open, and the code typed in it, are the page's own from the first
+	// drawing on (which, without scripts, is of a refused code: open, with the code as typed).
+	// Were they attributes following `form`, they would be written again as soon as either form
+	// is sent: the part would shut on its own reason, and the code would be gone.
+	let codeOpen = $state(untrack(() => form?.typed !== undefined));
+	let code = $state(untrack(() => form?.typed ?? ''));
 	let codeField = $state<HTMLInputElement>();
 	let sendingCode = $state(false);
 	let codeUndelivered = $state('');
@@ -55,7 +63,7 @@
 			label="Password"
 			autocomplete="current-password"
 		/>
-		<button class="btn btn-primary btn-block" type="submit" disabled={signingIn}>Sign in</button>
+		<SubmitButton sending={signingIn} primary block>Sign in</SubmitButton>
 		<!-- Always in the page, so that screen readers announce its text when it changes. -->
 		<p class="error-text refusal" class:idle={!signInStatus} id="sign-in-refusal" role="status">
 			{signInStatus}
@@ -66,10 +74,10 @@
 
 	<!--
 		The other way in: a code shown where the person is signed in already, for an app on a Home
-		Screen that has no address bar to open a sign-in link in. Open after a refused code, so that
-		the reason is seen without scripts too.
+		Screen that has no address bar to open a sign-in link in. Drawn open after a refused code, so
+		that the reason is seen without scripts too.
 	-->
-	<details class="card" open={codeRefused}>
+	<details class="card" bind:open={codeOpen}>
 		<summary>Have a sign-in code?</summary>
 		<form
 			class="stack"
@@ -80,7 +88,9 @@
 				onsending: (now) => (sendingCode = now),
 				unchanged: "you aren't signed in yet",
 				ondone: (result) => {
-					if (result.type === 'failure') codeField?.focus();
+					if (result.type !== 'failure') return;
+					codeOpen = true;
+					codeField?.focus();
 				}
 			})}
 		>
@@ -100,7 +110,7 @@
 					autocorrect="off"
 					spellcheck="false"
 					placeholder="ABCD EFGH"
-					value={form?.typed ?? ''}
+					bind:value={code}
 					aria-invalid={codeRefused ? 'true' : undefined}
 					aria-describedby="code-refusal"
 				/>
@@ -109,7 +119,7 @@
 					{codeStatus}
 				</p>
 			</div>
-			<button class="btn btn-block" type="submit" disabled={sendingCode}>Sign in with code</button>
+			<SubmitButton sending={sendingCode} block>Sign in with code</SubmitButton>
 		</form>
 	</details>
 

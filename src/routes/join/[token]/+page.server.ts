@@ -3,7 +3,12 @@ import { SETUP_TOKEN } from '$app/env/private';
 import { createSession, setSessionCookie } from '#lib/server/auth/index.ts';
 import { clientAddress } from '#lib/server/client-address.ts';
 import { getDb } from '#lib/server/db/index.ts';
-import { text, usernameAsTyped } from '#lib/server/form-fields.ts';
+import {
+	fieldAtFault,
+	text,
+	usernameAsTyped,
+	type CredentialField
+} from '#lib/server/form-fields.ts';
 import { addFriendship, areFriends } from '#lib/server/friends/index.ts';
 import {
 	INVITE_INVALID_MESSAGE,
@@ -12,7 +17,6 @@ import {
 	type InviteLookup
 } from '#lib/server/friends/invites.ts';
 import { sharedSlotId, sharePreview } from '#lib/server/slots/share.ts';
-import { fieldAtFault, type CredentialField } from '#lib/field-at-fault.ts';
 import { safeNext } from '#lib/safe-next.ts';
 import { TZ_COOKIE } from '#lib/time.ts';
 import type { Actions, PageServerLoad, RequestEvent } from './$types';

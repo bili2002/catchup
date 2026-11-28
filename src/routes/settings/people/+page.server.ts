@@ -47,7 +47,7 @@ export const actions: Actions = {
 		const made = createPasswordReset(getDb(), me.id, userId, Date.now());
 		if (!made.ok) {
 			if (made.error.code === 'not_admin') notFound();
-			return fail(404, { userId, message: made.error.message });
+			return fail(404, { message: made.error.message });
 		}
 		return {
 			userId,

@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
 	import PasswordField from '#lib/components/PasswordField.svelte';
+	import SubmitButton from '#lib/components/SubmitButton.svelte';
 	import UsernameField from '#lib/components/UsernameField.svelte';
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 	import type { PageProps } from './$types';
@@ -77,7 +78,7 @@
 			{#if data.signsOut}
 				<p class="card">Saving signs {data.signsOut} out of this browser.</p>
 			{/if}
-			<button class="btn btn-primary btn-block" type="submit" disabled={sending}>Save</button>
+			<SubmitButton {sending} primary block>Save</SubmitButton>
 			<!-- Always in the page, so that screen readers announce its text when it changes. -->
 			<p class="error-text status" class:idle={!status} role="status">{status}</p>
 		</form>

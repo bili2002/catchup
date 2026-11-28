@@ -1,7 +1,9 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
 	import ShareButton from '#lib/components/ShareButton.svelte';
+	import SubmitButton from '#lib/components/SubmitButton.svelte';
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 	import type { PageProps } from './$types';
 	import { joinedOn, resetLinkText } from './people-page.ts';
@@ -12,6 +14,19 @@
 	let sendingFor = $state<string | null>(null);
 	/** Why the last tap changed nothing, when it never reached the server. */
 	let undelivered = $state('');
+
+	/** Each person's row, for putting focus in it. */
+	const rows: Record<string, HTMLLIElement | undefined> = $state({});
+
+	/**
+	 * After a link was made, focus goes to what it was made for: "Copy link", which is drawn as
+	 * the first button of that person's row. (After a refusal the first button is the one that
+	 * was tapped.)
+	 */
+	async function focusRow(personId: string): Promise<void> {
+		await tick();
+		rows[personId]?.querySelector('button')?.focus();
+	}
 
 	const madeFor = $derived(
 		form?.resetUrl ? data.people.find((person) => person.id === form.userId) : undefined
@@ -35,7 +50,7 @@
 	<!-- The role is not redundant: Safari stops calling it a list once its bullets are gone. -->
 	<ul class="people" role="list">
 		{#each data.people as person (person.id)}
-			<li class="card stack">
+			<li class="card stack" bind:this={rows[person.id]}>
 				<div>
 					<p class="name">{person.displayName}</p>
 					<p class="muted small">
@@ -58,13 +73,12 @@
 					use:enhance={enhanceInPlace({
 						onfailure: (message) => (undelivered = message),
 						onsending: (now) => (sendingFor = now ? person.id : null),
-						unchanged: 'no link was made'
+						unchanged: 'no link was made',
+						ondone: () => void focusRow(person.id)
 					})}
 				>
 					<input type="hidden" name="userId" value={person.id} />
-					<button class="btn" type="submit" disabled={sendingFor === person.id}>
-						Create a reset link
-					</button>
+					<SubmitButton sending={sendingFor === person.id}>Create a reset link</SubmitButton>
 				</form>
 			</li>
 		{/each}

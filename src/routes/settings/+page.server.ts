@@ -2,10 +2,9 @@ import { fail, redirect } from '@sveltejs/kit';
 import { changePassword, setCredentials } from '#lib/server/accounts/index.ts';
 import { clearSessionCookie, createDeviceLink, revokeSession } from '#lib/server/auth/index.ts';
 import { getDb } from '#lib/server/db/index.ts';
-import { text, usernameAsTyped } from '#lib/server/form-fields.ts';
+import { fieldAtFault, text, usernameAsTyped } from '#lib/server/form-fields.ts';
 import { updateProfile } from '#lib/server/users/index.ts';
 import { ACCENT_COOKIE, ACCENT_COOKIE_MAX_AGE_S, findAccent } from '#lib/accent.ts';
-import { fieldAtFault } from '#lib/field-at-fault.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 const DEVICE_LINK_TTL_MS = 15 * 60 * 1000;

@@ -3,7 +3,14 @@ import { expect, test, type Page } from '@playwright/test';
 import { eq } from 'drizzle-orm';
 import { createPasswordReset } from '#lib/server/accounts/index.ts';
 import { passwordResets, sessions, users, type User } from '#lib/server/db/schema.ts';
-import { PASSWORD, signInWith, uniqueUsername } from '../../../../e2e/accounts.ts';
+import {
+	HASH_TIMEOUT,
+	holdPosts,
+	PASSWORD,
+	signInWith,
+	tapAndWait,
+	uniqueUsername
+} from '../../../../e2e/accounts.ts';
 import { hydrated } from '../../../../e2e/hydration.ts';
 import {
 	befriend,
@@ -72,11 +79,22 @@ test('the owner, who has no username yet, makes a reset link for somebody who ha
 	// The words "owner" and "admin" are on no screen.
 	await expect(page.getByText(/\b(owner|admin)/i)).toHaveCount(0);
 	const teosRow = row(page, teo);
-	await expect(teosRow).toContainText(/no username yet · joined \d{1,2} \w{3} \d{4}/);
+	// The month is three letters or four ("Sept"), as this server's `Intl` writes it.
+	await expect(teosRow).toContainText(/no username yet · joined \d{1,2} \w{3,4} \d{4}/);
 	// One tap, no confirm.
-	await teosRow.getByRole('button', { name: 'Create a reset link' }).click();
+	const create = teosRow.getByRole('button', { name: 'Create a reset link' });
+	const release = await holdPosts(page);
+	await create.click();
+	// While the answer is on its way the button says it is busy without going `disabled`, so
+	// focus stays on it, in Teo's row of a list of everyone.
+	await expect(create).toHaveAttribute('aria-disabled', 'true');
+	await expect(create).not.toHaveAttribute('disabled');
+	await expect(create).toBeFocused();
+	release();
 
 	// The link is not printed: the button copies it, with a sentence for the chat it goes into.
+	// Focus is on that button: it is what the tap was for.
+	await expect(teosRow.getByRole('button', { name: 'Copy link' })).toBeFocused();
 	await teosRow.getByRole('button', { name: 'Copy link' }).click();
 	await expect(teosRow.getByRole('button', { name: 'Copied' })).toBeVisible();
 	const copied = await page.evaluate(() => navigator.clipboard.readText());
@@ -121,7 +139,7 @@ test('the owner, who has no username yet, makes a reset link for somebody who ha
 	await expect(phonePage.getByText('Signs you out on your other devices.')).toBeVisible();
 	await usernameField.fill(username);
 	await phonePage.getByLabel('New password', { exact: true }).fill(PASSWORD);
-	await phonePage.getByRole('button', { name: 'Save' }).click();
+	await tapAndWait(phonePage, phonePage.getByRole('button', { name: 'Save' }));
 
 	await expect(phonePage).toHaveURL('/');
 	await expect(phonePage.getByRole('heading', { name: `Hi, ${teo.displayName}` })).toBeVisible();
@@ -187,10 +205,20 @@ test('a reset link for somebody with a username keeps the username, signs their 
 	expect(resetsOf(bob)).toMatchObject([{ usedAt: null }]);
 
 	await page.getByLabel('New password', { exact: true }).fill(PASSWORD);
-	await page.getByRole('button', { name: 'Save' }).click();
+	const release = await holdPosts(page);
+	const save = page.getByRole('button', { name: 'Save' });
+	await save.click();
+	// While the answer is on its way: the button says it is busy without going `disabled`, so
+	// focus stays on it, and what was typed stays.
+	await expect(save).toHaveAttribute('aria-disabled', 'true');
+	await expect(save).not.toHaveAttribute('disabled');
+	await expect(save).toBeFocused();
+	await expect(usernameField).toHaveValue(username);
+	await expect(page.getByLabel('New password', { exact: true })).toHaveValue(PASSWORD);
+	release();
 
 	// Still signed in here, though every session he had was ended: this is a new one.
-	await expect(page).toHaveURL('/');
+	await expect(page).toHaveURL('/', { timeout: HASH_TIMEOUT });
 	await expect(page.getByRole('heading', { name: 'Hi, Bob' })).toBeVisible();
 	const all = seedDb().select().from(sessions).where(eq(sessions.userId, bob.id)).all();
 	expect(all.filter((session) => session.revokedAt === null)).toHaveLength(1);
@@ -207,6 +235,55 @@ test('a reset link for somebody with a username keeps the username, signs their 
 	await expect(phonePage.locator('#sign-in-refusal')).toHaveText('Wrong username or password');
 	await signInWith(phonePage, username, PASSWORD);
 	await expect(phonePage.getByRole('heading', { name: 'Hi, Bob' })).toBeVisible();
+	await phone.close();
+});
+
+test('with no signal, a tap on People or on the reset page keeps the page: what was typed stays, the reason is said and focus is not lost', async ({
+	page,
+	context,
+	browser
+}) => {
+	const owner = seedOwner();
+	const teo = seedUser({ displayName: someone('Teo') });
+	await signIn(context, owner);
+	await page.goto('/settings/people');
+	await hydrated(page);
+	const create = row(page, teo).getByRole('button', { name: 'Create a reset link' });
+
+	await context.setOffline(true);
+	await create.click();
+
+	const said = page
+		.getByRole('status')
+		.filter({ hasText: "You're offline, so no link was made. Tap again in a moment." });
+	await expect(said).toBeVisible();
+	await expect(create).toBeFocused();
+	await expect(row(page, teo).getByRole('button', { name: 'Copy link' })).toHaveCount(0);
+	expect(resetsOf(teo)).toEqual([]);
+
+	// Teo's phone, on the link, in a place with no signal.
+	const username = uniqueUsername('teo');
+	const phone = await browser.newContext();
+	const phonePage = await phone.newPage();
+	await phonePage.goto(`/reset/${linkFor(owner, teo)}`);
+	await hydrated(phonePage);
+	const save = phonePage.getByRole('button', { name: 'Save' });
+	await phonePage.getByLabel('Username').fill(username);
+	await phonePage.getByLabel('New password', { exact: true }).fill(PASSWORD);
+
+	await phone.setOffline(true);
+	await save.click();
+
+	await expect(phonePage.getByRole('status')).toHaveText(
+		"You're offline, so the password was not changed. Tap again in a moment."
+	);
+	await expect(phonePage.getByRole('status')).toBeVisible();
+	await expect(phonePage.getByLabel('Username')).toHaveValue(username);
+	await expect(phonePage.getByLabel('New password', { exact: true })).toHaveValue(PASSWORD);
+	await expect(save).toBeFocused();
+	// The link is still his to use.
+	expect(resetsOf(teo)).toMatchObject([{ usedAt: null }]);
+	expect(stored(teo).username).toBeNull();
 	await phone.close();
 });
 

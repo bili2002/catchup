@@ -35,9 +35,9 @@ address with its own next>`. After signing in, the join load sends a friend of t
 - **People** (`/settings/people`, the owner only): everyone's id, name, username and joined date,
   nothing else. `?/reset` (`userId`) answers `{ userId, resetUrl, expiresAt }`: the only place the
   link ever is. It is not printed; a "Copy link" button copies it with the sentence "Choose a new
-  Catchup password here. Works once, until «weekday», «time»." Anybody else gets the ordinary 404
-  from the load and from the action; a signed-out visitor gets the sign-in screen from the route
-  guard.
+  Catchup password here. Works once, until «weekday», «time»." A signed-in person who is not the
+  owner gets the not-found page from the load and from the action (how far that goes is under
+  "Decision"); a signed-out visitor gets the sign-in screen from the route guard.
 - **Reset** (`/reset/[token]`, public): the load changes nothing, sets `Cache-Control: no-store`
   and `Referrer-Policy: no-referrer`, and returns `state: 'choose' | 'used' | 'invalid'` with no id
   and no token. `?/set` (`password`, and `username` for somebody who has none) goes through
@@ -47,14 +47,36 @@ address with its own next>`. After signing in, the join load sends a friend of t
   on a browser says "Signing in as «A» signs «B» out of this browser."
 - **Shared code:** `PasswordField.svelte` and `UsernameField.svelte` in `src/lib/components/`
   (the input attributes that make phones offer to save and fill the pair, a Show / Hide control
-  that exists only once scripts run, and no `value` on a password input, ever);
-  `#lib/field-at-fault.ts` (which field a refusal code is about); `#lib/server/form-fields.ts`.
+  that exists only once scripts run, no `value` on a password input, ever, and a username field
+  that keeps its own text); `SubmitButton.svelte` (a submit button that is `aria-disabled`, never
+  `disabled`, while its post is on its way); `#lib/server/form-fields.ts` (`text`,
+  `usernameAsTyped`, and `fieldAtFault`: which field a refusal code is about).
+- **`enhanceInPlace` sends one post at a time:** a form sent again while its post is on its way
+  is cancelled. That is what lets a button stay enabled, and keep focus, meanwhile. The forms that
+  were there before still disable their buttons; nothing changes for them.
+- **What a person edits is never drawn from `form`.** The name on the join form, the sign-in code
+  and whether its part is open, and whether "Change password" is open are held in state and
+  bound; a username field keeps its own text. On Settings, the line under the heading is a
+  snippet and "About you" reads `form` only through derived values, so the answer to one of the
+  page's five forms does not redraw another's fields.
+- **Follow-up, not done here:** `.status.idle { position: absolute }` is repeated in eight route
+  files and the `summary` reset in three. One global utility class each would replace them; the
+  global stylesheet was outside this issue.
 - **Tests:** route-level specs for join (the setup link on an empty database), welcome, settings,
   People and reset; browser paths in `join.e2e.ts`, `welcome/sign-in.e2e.ts`, `settings.e2e.ts`
   and `settings/people/people.e2e.ts`. `e2e/accounts.ts` holds the helpers and the budget of
   hashes and wrong passwords per run.
 
 **To correct in `CLAUDE.md`:**
+
+- "Rules learnt in wave 1", forms: on an element a person edits or opens, never write
+  `value={…}` or `open={…}` from `form` or `data` in a block that also holds something that
+  changes during a submit (`disabled={sending}`, a status line). Svelte writes every attribute of
+  that block again when any of them changes: the field goes back to what the page last knew, and
+  a `<details>` shuts. Hold it in `$state` and bind it. Measured here: the name on the join form
+  went blank while the join was on its way.
+- The same rule's "a control is never `disabled` while it has focus": use `SubmitButton.svelte`
+  with `enhanceInPlace`.
 
 - Key facts, "No accounts": people join through an invite link and choose a name, a username and
   a password; `/welcome` is the sign-in screen.
@@ -76,14 +98,26 @@ with the rules (#32): a friend knows a username and can spend its sign-in limit 
 lock that username for ten minutes, thirty for a day). A person who is signed in is not affected,
 and a reset link is behind neither limit.
 
-**[2026-11-28] No screen says "owner" or "admin"; People is a 404 for everybody else**
-What: The link to People is in Settings only for the one person who may open it, the page
-answers anybody else with the same not-found page as an address that does not exist, from the
-load and from the action, and the words on every screen are "the friend who invited you". Whether
-somebody may is read from the database by `listPeopleForAdmin` and `createPasswordReset`, not
-taken from the page's data.
+**[2026-11-28] No screen says "owner" or "admin"; People shows nobody else anything**
+What: The link to People is in Settings only for the one person who may open it, and the words on
+every screen are "the friend who invited you". Whether somebody may is read from the database by
+`listPeopleForAdmin` and `createPasswordReset`, not taken from the page's data. To a signed-in
+person who is not the owner, the page as HTML (a GET, and a plain form POST) is the same
+not-found page, byte for byte and header for header, as an address of the same depth that does
+not exist. That is all that is the same:
+
+- `/settings/people/__data.json` answers 200 with an error node, where a made-up address answers
+  a bare 404;
+- a scripted POST is answered with JSON, where a made-up address answers HTML;
+- the public client bundle, served to anybody, contains the route and the words "Create a reset
+  link".
+
+So that the page exists can be found out by somebody who looks; no data of anybody is given to
+anyone but the owner.
 Why: To friends the app has no roles. "Ask the friend who invited you" is true along the chain of
-invitations even when that friend cannot make the link themselves.
+invitations even when that friend cannot make the link themselves. Hiding that the address exists
+would need the route guard and the build to treat one page differently, for nothing a person
+could use.
 
 **[2026-11-28] Labels and placeholders, not hints**
 What: The join form has three labels and one example (`maria.p` in the username field). Nothing

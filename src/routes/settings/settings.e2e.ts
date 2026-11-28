@@ -2,7 +2,14 @@ import { expect, test } from '@playwright/test';
 import { eq } from 'drizzle-orm';
 import { ACCENT_COOKIE, findAccent } from '#lib/accent.ts';
 import { deviceLinks, passwords, sessions, users, type User } from '#lib/server/db/schema.ts';
-import { PASSWORD, signInWith, uniqueUsername } from '../../../e2e/accounts.ts';
+import {
+	HASH_TIMEOUT,
+	holdPosts,
+	PASSWORD,
+	signInWith,
+	tapAndWait,
+	uniqueUsername
+} from '../../../e2e/accounts.ts';
 import { hydrated } from '../../../e2e/hydration.ts';
 import { FIXTURE_PASSWORD, seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
 
@@ -286,21 +293,40 @@ test('somebody who joined before passwords is offered to choose a username and p
 	// No "Password" part yet: there is none to change.
 	await expect(page.getByText('Change password')).toHaveCount(0);
 
+	// A name typed in "About you" further down and not saved yet: this form's answers must not
+	// write that field again.
+	const name = page.getByLabel('Name', { exact: true });
+	await name.fill('Mira typed');
+
 	// A username somebody has: said under the field, and everything typed is kept.
+	const send = form.getByRole('button', { name: 'Set username and password' });
 	await form.getByLabel('Username').fill(taken);
 	await form.getByLabel('Password', { exact: true }).fill(PASSWORD);
-	await form.getByRole('button', { name: 'Set username and password' }).click();
+	await send.click();
 	await expect(page.locator('#username-error')).toHaveText('That one is taken. Pick another');
 	await expect(form.getByLabel('Username')).toBeFocused();
 	await expect(form.getByLabel('Password', { exact: true })).toHaveValue(PASSWORD);
+	await expect(name).toHaveValue('Mira typed');
 	expect(stored(mira).username).toBeNull();
 
 	await form.getByLabel('Username').fill(username);
-	await form.getByRole('button', { name: 'Set username and password' }).click();
+	const release = await holdPosts(page);
+	await send.click();
+	// While the answer is on its way: the button says it is busy without going `disabled`, so
+	// focus stays on it, and nothing that was typed is touched.
+	await expect(send).toHaveAttribute('aria-disabled', 'true');
+	await expect(send).not.toHaveAttribute('disabled');
+	await expect(send).toBeFocused();
+	await expect(form.getByLabel('Username')).toHaveValue(username);
+	await expect(form.getByLabel('Password', { exact: true })).toHaveValue(PASSWORD);
+	release();
 
 	// Saved: the form is gone at once, and the username is shown where the password is changed.
-	await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+	await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible({
+		timeout: HASH_TIMEOUT
+	});
 	await expect(form).toHaveCount(0);
+	await expect(name).toHaveValue('Mira typed');
 	await expect(page.getByText(OFFER)).toHaveCount(0);
 	await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeFocused();
 	const shown = page.getByRole('region', { name: 'Password' }).getByLabel('Username');
@@ -370,13 +396,40 @@ test('changing the password keeps this browser signed in, signs the other one ou
 	await expect(current).toHaveAttribute('autocomplete', 'current-password');
 	await expect(next).toHaveAttribute('autocomplete', 'new-password');
 	await current.fill(FIXTURE_PASSWORD);
-	await next.fill(PASSWORD);
-	await part.getByRole('button', { name: 'Change my password' }).click();
 
-	await expect(part.getByRole('status')).toHaveText('Password changed.');
-	// The fields are emptied and put away again.
+	// A new password that breaks a rule: said under its field, with the fields still open. And
+	// a name typed in "About you" and not saved is not written over by that answer.
+	const name = page.getByLabel('Name', { exact: true });
+	await name.fill('Ana typed');
+	const send = part.getByRole('button', { name: 'Change my password' });
+	await next.fill('too-shr');
+	await send.click();
+	await expect(page.locator('#new-password-error')).toHaveText('8 characters or more');
+	await expect(next).toBeFocused();
+	await expect(current).toHaveValue(FIXTURE_PASSWORD);
+	await expect(name).toHaveValue('Ana typed');
+
+	await next.fill(PASSWORD);
+	const release = await holdPosts(page);
+	await send.click();
+	// While the answer is on its way (two hashes): the fields stay open with what was typed, and
+	// the button says it is busy without going `disabled`, so focus stays on it.
+	await expect(send).toHaveAttribute('aria-disabled', 'true');
+	await expect(send).not.toHaveAttribute('disabled');
+	await expect(send).toBeFocused();
+	await expect(current).toBeVisible();
+	await expect(current).toHaveValue(FIXTURE_PASSWORD);
+	await expect(next).toHaveValue(PASSWORD);
+	release();
+
+	await expect(part.getByRole('status')).toHaveText('Password changed.', {
+		timeout: HASH_TIMEOUT
+	});
+	// The fields are emptied and put away again, and focus is on what opens them.
 	await expect(current).toBeHidden();
 	await expect(current).toHaveValue('');
+	await expect(part.locator('summary')).toBeFocused();
+	await expect(name).toHaveValue('Ana typed');
 	const after = seedDb().select().from(passwords).where(eq(passwords.userId, ana.id)).get()!;
 	expect(after.hash).not.toBe(before.hash);
 	// This browser is still Ana's; the other one is not.
@@ -388,6 +441,78 @@ test('changing the password keeps this browser signed in, signs the other one ou
 	await hydrated(otherPage);
 	await signInWith(otherPage, username, PASSWORD);
 	await expect(otherPage.getByRole('heading', { name: 'Hi, Ana' })).toBeVisible();
+	await other.close();
+});
+
+test('with no signal, a tap on either password form keeps the page: the fields stay open with what was typed, the reason is said and focus is not lost', async ({
+	page,
+	context,
+	browser
+}) => {
+	// Somebody choosing a username and password.
+	const mira = seedUser({ displayName: 'Mira' });
+	await signIn(context, mira);
+	await page.goto('/settings');
+	await hydrated(page);
+	const form = page.getByRole('form', { name: OFFER });
+	const set = form.getByRole('button', { name: 'Set username and password' });
+	await form.getByLabel('Username').fill('mira.typed');
+	await form.getByLabel('Password', { exact: true }).fill(PASSWORD);
+
+	await context.setOffline(true);
+	await set.click();
+
+	await expect(form.getByRole('status')).toHaveText(
+		"You're offline, so nothing was saved. Tap again in a moment."
+	);
+	await expect(form.getByRole('status')).toBeVisible();
+	await expect(form.getByLabel('Username')).toHaveValue('mira.typed');
+	await expect(form.getByLabel('Password', { exact: true })).toHaveValue(PASSWORD);
+	await expect(set).toBeFocused();
+	expect(stored(mira).username).toBeNull();
+
+	// Somebody changing their password.
+	const teo = seedUser({
+		displayName: 'Teo',
+		username: uniqueUsername('teo'),
+		password: FIXTURE_PASSWORD
+	});
+	const other = await browser.newContext();
+	await signIn(other, teo);
+	const otherPage = await other.newPage();
+	await otherPage.goto('/settings');
+	await hydrated(otherPage);
+	const part = otherPage.getByRole('region', { name: 'Password' });
+	await part.getByText('Change password').click();
+	const current = part.getByLabel('Current password', { exact: true });
+	const next = part.getByLabel('New password', { exact: true });
+	const change = part.getByRole('button', { name: 'Change my password' });
+	await current.fill(FIXTURE_PASSWORD);
+	await next.fill(PASSWORD);
+	const before = seedDb().select().from(passwords).where(eq(passwords.userId, teo.id)).get()!;
+
+	// Saving "About you", which is another form on the page, leaves this one as it is: open,
+	// with what was typed in it.
+	await otherPage.getByRole('button', { name: 'Save' }).click();
+	await expect(otherPage.getByText('Saved.')).toBeVisible();
+	await expect(current).toBeVisible();
+	await expect(current).toHaveValue(FIXTURE_PASSWORD);
+	await expect(next).toHaveValue(PASSWORD);
+
+	await other.setOffline(true);
+	await change.click();
+
+	await expect(part.getByRole('status')).toHaveText(
+		"You're offline, so your password was not changed. Tap again in a moment."
+	);
+	await expect(part.getByRole('status')).toBeVisible();
+	await expect(current).toBeVisible();
+	await expect(current).toHaveValue(FIXTURE_PASSWORD);
+	await expect(next).toHaveValue(PASSWORD);
+	await expect(change).toBeFocused();
+	expect(seedDb().select().from(passwords).where(eq(passwords.userId, teo.id)).get()).toEqual(
+		before
+	);
 	await other.close();
 });
 
@@ -486,7 +611,7 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		expect(await page.content()).not.toContain('too-shr');
 
 		await form.getByLabel('Password', { exact: true }).fill(PASSWORD);
-		await form.getByRole('button', { name: 'Set username and password' }).click();
+		await tapAndWait(page, form.getByRole('button', { name: 'Set username and password' }));
 
 		await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
 		await expect(page.getByText(OFFER)).toHaveCount(0);
@@ -498,6 +623,34 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await page.goto('/');
 		await expect(page.getByRole('heading', { name: 'Hi, Mira' })).toBeVisible();
 		await expect(page.getByText(OFFER)).toHaveCount(0);
+	});
+
+	test('the form sent a second time, when a username and password were chosen meanwhile, says so and changes nothing', async ({
+		page,
+		context
+	}) => {
+		const mira = seedUser({ displayName: 'Mira' });
+		const chosen = uniqueUsername('mira');
+		await signIn(context, mira);
+		await page.goto('/settings');
+		const form = page.getByRole('form', { name: OFFER });
+		await form.getByLabel('Username').fill(uniqueUsername('other'));
+		await form.getByLabel('Password', { exact: true }).fill(PASSWORD);
+		// Chosen in another tab while this form was open.
+		seedDb().update(users).set({ username: chosen }).where(eq(users.id, mira.id)).run();
+
+		await form.getByRole('button', { name: 'Set username and password' }).click();
+
+		// The form is gone, so the reason is under the heading; the username is the first one.
+		await expect(form).toHaveCount(0);
+		await expect(
+			page.getByRole('status').filter({ hasText: 'You already have a username and password' })
+		).toBeVisible();
+		await expect(page.getByText('Saved.')).toHaveCount(0);
+		await expect(page.getByRole('region', { name: 'Password' }).getByLabel('Username')).toHaveValue(
+			chosen
+		);
+		expect(stored(mira).username).toBe(chosen);
 	});
 
 	test('signing out warns first, then revokes the session', async ({ page, context }) => {

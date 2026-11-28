@@ -1,8 +1,10 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { enhance, type ActionResult } from '$app/forms';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import PasswordField from '#lib/components/PasswordField.svelte';
+	import SubmitButton from '#lib/components/SubmitButton.svelte';
 	import UsernameField from '#lib/components/UsernameField.svelte';
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 	import type { PageProps } from './$types';
@@ -38,6 +40,11 @@
 	// (Once the first has answered, the server treats a signed-in browser's `join` as `connect`.)
 	let sending = $state(false);
 
+	// What is typed in the name field is the field's own from the first drawing on (which, without
+	// scripts, is of a refused post: the name as it was typed). Were it an attribute following
+	// `form`, it would be written again, over what has been typed, as soon as a post starts.
+	let name = $state(untrack(() => form?.name ?? ''));
+
 	let nameField = $state<HTMLInputElement>();
 	let usernameField = $state<HTMLInputElement>();
 	let passwordField = $state<HTMLInputElement>();
@@ -71,8 +78,8 @@
 </svelte:head>
 
 {#snippet alreadyJoined()}
-	<p class="card muted already">
-		Already joined? <a href="{resolve('/welcome')}{signInQuery}">Sign in</a>
+	<p class="card muted">
+		Already joined? <a class="roomy" href="{resolve('/welcome')}{signInQuery}">Sign in</a>
 	</p>
 {/snippet}
 
@@ -110,9 +117,9 @@
 					id="name"
 					name="name"
 					required
-					autocomplete="given-name"
+					autocomplete="name"
 					autocapitalize="words"
-					value={form?.name ?? ''}
+					bind:value={name}
 					aria-invalid={fault === 'name' ? 'true' : undefined}
 					aria-describedby={fault === 'name' ? 'name-error' : undefined}
 				/>
@@ -135,7 +142,10 @@
 						: form?.message}
 			>
 				{#snippet more()}
-					{#if form?.code === 'username_taken'}<a href="{resolve('/welcome')}{signInQuery}">
+					{#if form?.code === 'username_taken'}<a
+							class="roomy"
+							href="{resolve('/welcome')}{signInQuery}"
+						>
 							sign in
 						</a>{/if}
 				{/snippet}
@@ -147,7 +157,7 @@
 				autocomplete="new-password"
 				error={fault === 'password' ? form?.message : ''}
 			/>
-			<button class="btn btn-primary btn-block" type="submit" disabled={sending}>Join</button>
+			<SubmitButton {sending} primary block>Join</SubmitButton>
 			<!-- Always in the page, so that screen readers announce its text when it changes. -->
 			<p class="error-text status" class:idle={!status} role="status">{status}</p>
 		</form>
@@ -178,7 +188,7 @@
 
 <style>
 	/* A link in a sentence, with room around it for a thumb. */
-	.already a {
+	.roomy {
 		display: inline-block;
 		margin-block: calc(-1 * var(--space-3));
 		padding-block: var(--space-3);

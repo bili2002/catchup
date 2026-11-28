@@ -7,7 +7,7 @@ import { newId } from '#lib/server/ids.ts';
 import { closeToMutuals, releaseSlot } from '#lib/server/slots/index.ts';
 import { joinersOf } from '#lib/server/slots/seats.ts';
 import { formatTime, formatTimeRange } from '#lib/time.ts';
-import { fillJoinForm } from '../../../../e2e/accounts.ts';
+import { fillJoinForm, tapAndWait } from '../../../../e2e/accounts.ts';
 import { hydrated } from '../../../../e2e/hydration.ts';
 import { befriend, seedDb, seedSlot, seedUser, signIn } from '../../../../e2e/seed.ts';
 import { dayPhrase } from './slot-page.ts';
@@ -262,7 +262,7 @@ test('a signed-out visitor opens a shared link, joins, lands on the slot and cla
 	expect(listFriends(seedDb(), ana.id)).toEqual([]);
 
 	await fillJoinForm(page, 'Mira');
-	await page.getByRole('button', { name: 'Join' }).click();
+	await tapAndWait(page, page.getByRole('button', { name: 'Join' }));
 
 	// On the slot, ready to claim; the token is no longer in the address.
 	await expect(page).toHaveURL(`/slots/${slot.id}`);
@@ -289,7 +289,7 @@ test('a link to a slot that is over still lets a newcomer in, and says the slot 
 	await hydrated(page);
 	await expect(title(page)).toHaveText('Ana invited you');
 	await fillJoinForm(page, 'Teo');
-	await page.getByRole('button', { name: 'Join' }).click();
+	await tapAndWait(page, page.getByRole('button', { name: 'Join' }));
 
 	await expect(page).toHaveURL(`/slots/${ended.id}`);
 	await expect(title(page)).toHaveText(GONE);

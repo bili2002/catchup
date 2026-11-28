@@ -6,8 +6,7 @@ import {
 } from '#lib/server/accounts/index.ts';
 import { signInAs } from '#lib/server/auth/index.ts';
 import { getDb } from '#lib/server/db/index.ts';
-import { text, usernameAsTyped } from '#lib/server/form-fields.ts';
-import { fieldAtFault } from '#lib/field-at-fault.ts';
+import { fieldAtFault, text, usernameAsTyped } from '#lib/server/form-fields.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 // This folder is public to the route guard: the load and the action check `locals.user`.

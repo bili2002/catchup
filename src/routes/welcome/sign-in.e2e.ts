@@ -2,7 +2,15 @@ import { expect, test } from '@playwright/test';
 import { eq } from 'drizzle-orm';
 import { users } from '#lib/server/db/schema.ts';
 import { areFriends, listFriends } from '#lib/server/friends/index.ts';
-import { fillJoinForm, PASSWORD, signInWith, uniqueUsername } from '../../../e2e/accounts.ts';
+import {
+	fillJoinForm,
+	HASH_TIMEOUT,
+	holdPosts,
+	PASSWORD,
+	signInWith,
+	tapAndWait,
+	uniqueUsername
+} from '../../../e2e/accounts.ts';
 import { hydrated } from '../../../e2e/hydration.ts';
 import {
 	befriend,
@@ -32,7 +40,7 @@ test('join with a username and password, sign out, and sign in again on another 
 	await page.goto(`/join/${ana.inviteToken}`);
 	await hydrated(page);
 	const username = await fillJoinForm(page, 'Bob');
-	await page.getByRole('button', { name: 'Join' }).click();
+	await tapAndWait(page, page.getByRole('button', { name: 'Join' }));
 	await expect(page.getByRole('heading', { name: 'Hi, Bob' })).toBeVisible();
 	// Somebody who chose a username when joining is not asked to choose one.
 	await expect(page.getByText('Choose a username and password')).toHaveCount(0);
@@ -66,10 +74,31 @@ test('join with a username and password, sign out, and sign in again on another 
 		otherPage.getByText('Forgot? Ask the friend who invited you for your username or a reset link.')
 	).toBeVisible();
 
+	// The other way in is open beside the form, with something typed in it.
+	await otherPage.getByText('Have a sign-in code?').click();
+	const code = otherPage.getByRole('textbox', { name: 'Sign-in code' });
+	await code.fill('abcd efgh');
 	// Typed as a phone might: a capital first letter and a space after it.
-	await signInWith(otherPage, `${username[0].toUpperCase()}${username.slice(1)} `, PASSWORD);
+	const typed = `${username[0].toUpperCase()}${username.slice(1)} `;
+	await usernameField.fill(typed);
+	await otherPage.getByLabel('Password', { exact: true }).fill(PASSWORD);
 
-	await expect(otherPage).toHaveURL('/');
+	const release = await holdPosts(otherPage);
+	const send = otherPage.getByRole('button', { name: 'Sign in', exact: true });
+	await send.click();
+	// While the answer is on its way: the button says it is busy without going `disabled`, so
+	// focus stays on it; what was typed stays; and the code's part, which is another form, is
+	// neither shut nor emptied.
+	await expect(send).toHaveAttribute('aria-disabled', 'true');
+	await expect(send).not.toHaveAttribute('disabled');
+	await expect(send).toBeFocused();
+	await expect(usernameField).toHaveValue(typed);
+	await expect(otherPage.getByLabel('Password', { exact: true })).toHaveValue(PASSWORD);
+	await expect(code).toBeVisible();
+	await expect(code).toHaveValue('abcd efgh');
+	release();
+
+	await expect(otherPage).toHaveURL('/', { timeout: HASH_TIMEOUT });
 	await expect(otherPage.getByRole('heading', { name: 'Hi, Bob' })).toBeVisible();
 	// The same Bob, not a second one: Ana still has one friend.
 	expect(listFriends(seedDb(), ana.id)).toMatchObject([{ displayName: 'Bob', username }]);
@@ -101,6 +130,69 @@ test('a wrong password gets one message that names neither field, keeps what was
 
 	await expect(page).toHaveURL('/');
 	await expect(page.getByRole('heading', { name: 'Hi, Mira' })).toBeVisible();
+});
+
+test("with no signal, neither form on the sign-in screen loses anything: the code's part stays open, what was typed stays, the reason is said and focus is not lost; nor while a code is on its way", async ({
+	page,
+	context
+}) => {
+	const OFFLINE = "You're offline, so you aren't signed in yet. Tap again in a moment.";
+	await page.goto('/welcome');
+	await hydrated(page);
+	const username = page.getByLabel('Username');
+	const password = page.getByLabel('Password', { exact: true });
+	const code = page.getByRole('textbox', { name: 'Sign-in code' });
+	const sendCode = page.getByRole('button', { name: 'Sign in with code' });
+	const send = page.getByRole('button', { name: 'Sign in', exact: true });
+	await username.fill('mira.typed');
+	await password.fill(PASSWORD);
+	await page.getByText('Have a sign-in code?').click();
+	await code.fill('abcd efgh');
+
+	// The Home Screen case: a code typed where there is no signal.
+	await context.setOffline(true);
+	await sendCode.click();
+
+	await expect(page.locator('#code-refusal')).toHaveText(OFFLINE);
+	await expect(page.locator('#code-refusal')).toBeVisible();
+	await expect(code).toBeVisible();
+	await expect(code).toHaveValue('abcd efgh');
+	await expect(sendCode).toBeFocused();
+	await expect(username).toHaveValue('mira.typed');
+
+	// And the username and password, with the code's part open beside them.
+	await send.click();
+
+	await expect(page.locator('#sign-in-refusal')).toHaveText(OFFLINE);
+	await expect(page.locator('#sign-in-refusal')).toBeVisible();
+	await expect(send).toBeFocused();
+	await expect(username).toHaveValue('mira.typed');
+	await expect(password).toHaveValue(PASSWORD);
+	await expect(code).toBeVisible();
+	await expect(code).toHaveValue('abcd efgh');
+	await expect(page).toHaveURL('/welcome');
+
+	// With a signal: while a code is on its way its part stays open, with the code in it. (Not a
+	// code at all, so it is refused without being counted as a wrong try.)
+	await context.setOffline(false);
+	await code.fill('abc');
+	const release = await holdPosts(page);
+	await sendCode.click();
+	await expect(sendCode).toHaveAttribute('aria-disabled', 'true');
+	await expect(sendCode).toBeFocused();
+	await expect(code).toBeVisible();
+	await expect(code).toHaveValue('abc');
+	release();
+
+	await expect(page.locator('#code-refusal')).toHaveText(
+		'A sign-in code is 8 letters and digits. Check it and type it again.'
+	);
+	await expect(page.locator('#code-refusal')).toBeVisible();
+	await expect(code).toHaveValue('abc');
+	await expect(code).toBeFocused();
+	// The other form was not touched by that answer.
+	await expect(username).toHaveValue('mira.typed');
+	await expect(password).toHaveValue(PASSWORD);
 });
 
 test('signed out on a shared slot link, a friend taps "Already joined? Sign in", signs in and lands on the slot: no second person', async ({
