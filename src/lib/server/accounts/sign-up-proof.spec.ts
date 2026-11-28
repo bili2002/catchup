@@ -98,9 +98,9 @@ describe('checkSignUpProof', () => {
 		if (!solution) throw new Error('Could not solve the challenge');
 
 		const wrongKey = { ...solution, derivedKey: '00'.repeat(32) };
-		expect(await checkSignUpProof(encode({ challenge, solution: wrongKey }), KEY, Date.now())).toEqual(
-			refused
-		);
+		expect(
+			await checkSignUpProof(encode({ challenge, solution: wrongKey }), KEY, Date.now())
+		).toEqual(refused);
 
 		// A later expiry, a cheaper prefix, no key signature: the signature covers them all.
 		for (const parameters of [
@@ -159,7 +159,10 @@ describe('checkSignUpProof', () => {
 			encode([1, 2]),
 			encode('a string'),
 			encode({ challenge: {}, solution: {} }),
-			encode({ challenge: { ...challenge, parameters: { ...challenge.parameters, nonce: 'zz' } }, solution: { counter: 1, derivedKey: 'ab' } }),
+			encode({
+				challenge: { ...challenge, parameters: { ...challenge.parameters, nonce: 'zz' } },
+				solution: { counter: 1, derivedKey: 'ab' }
+			}),
 			// The shape of a first-version ALTCHA answer.
 			encode({ algorithm: 'SHA-256', challenge: 'ab', number: 1, salt: 'cd', signature: 'ef' }),
 			'A'.repeat(PROOF_MAX_TYPED + 4)

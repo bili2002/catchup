@@ -19,6 +19,7 @@ import { hashToken, newToken } from '#lib/server/ids.ts';
 import { allow, spent } from '#lib/server/rate-limit.ts';
 import { err, ok, type Result } from '#lib/server/result.ts';
 import { checkName, createUser, type NameErrorCode } from '#lib/server/users/index.ts';
+import { SIGN_UP_LIMIT_MESSAGE } from '#lib/sign-up.ts';
 
 /** How many invite links that lead nowhere one client address may open in a window. */
 export const BAD_INVITE_LIMIT = 10;
@@ -110,7 +111,7 @@ export const SIGN_UP_ADDRESS_WINDOW_MS = 60 * 60 * 1000;
 export const SIGN_UP_TOTAL_LIMIT = 20;
 export const SIGN_UP_TOTAL_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-export const SIGN_UP_LIMIT_MESSAGE = 'Too many new accounts right now. Try again later.';
+export { SIGN_UP_LIMIT_MESSAGE } from '#lib/sign-up.ts';
 
 /** Sign-up is closed: a limit is used up, nobody has set Catchup up yet, or the bot check is off. */
 export function signUpClosed() {
@@ -251,7 +252,10 @@ export async function signUp(
 	// Looked at and counted with nothing awaited in between, so posts arriving together are
 	// counted one by one.
 	const visitor = `sign-up:${addressBlock(clientAddress)}`;
-	if (spent(visitor, SIGN_UP_ADDRESS_LIMIT, now) || spent('sign-up-total', SIGN_UP_TOTAL_LIMIT, now)) {
+	if (
+		spent(visitor, SIGN_UP_ADDRESS_LIMIT, now) ||
+		spent('sign-up-total', SIGN_UP_TOTAL_LIMIT, now)
+	) {
 		return signUpClosed();
 	}
 	allow(visitor, SIGN_UP_ADDRESS_LIMIT, SIGN_UP_ADDRESS_WINDOW_MS, now);

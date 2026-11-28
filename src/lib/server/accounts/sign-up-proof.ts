@@ -21,17 +21,16 @@ import {
 	USED_PROOFS_MAX
 } from '#lib/server/accounts/sign-up-proof-params.ts';
 import { err, ok, type Result } from '#lib/server/result.ts';
+import { PROOF_REFUSAL } from '#lib/sign-up.ts';
 
-/** The form field the widget writes its answer to. */
-export const PROOF_FIELD = 'altcha';
+export { PROOF_FIELD, PROOF_REFUSAL } from '#lib/sign-up.ts';
+
 /** How long a challenge can be answered and its answer posted. */
 export const PROOF_LIFETIME_MS = 10 * 60 * 1000;
 /** Longer than any answer the widget posts (about 600 characters): not even decoded. */
 export const PROOF_MAX_TYPED = 4096;
 /** A shorter `ALTCHA_HMAC_KEY` is treated as none (`openssl rand -base64 48` gives 64). */
 export const PROOF_KEY_MIN_LENGTH = 32;
-
-export const PROOF_REFUSAL = "Couldn't check this browser. Try again.";
 
 const PURPOSE = 'sign-up';
 

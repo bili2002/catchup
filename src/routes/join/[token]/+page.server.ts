@@ -3,12 +3,7 @@ import { SETUP_TOKEN } from '$app/env/private';
 import { createSession, setSessionCookie } from '#lib/server/auth/index.ts';
 import { clientAddress } from '#lib/server/client-address.ts';
 import { getDb } from '#lib/server/db/index.ts';
-import {
-	fieldAtFault,
-	text,
-	usernameAsTyped,
-	type CredentialField
-} from '#lib/server/form-fields.ts';
+import { fieldAtFault, joinRefusal, text } from '#lib/server/form-fields.ts';
 import { addFriendship, areFriends } from '#lib/server/friends/index.ts';
 import {
 	INVITE_INVALID_MESSAGE,
@@ -81,34 +76,11 @@ export const load: PageServerLoad = (event) => {
 	return { ...page, state: own ? ('own' as const) : ('friends' as const) };
 };
 
-/**
- * What a refused post gets back: the name and username as typed, the field the reason is about
- * (`null` when it is about none) and the reason. Never the password.
- *
- * And `next`: the page that shows a refusal is at the action's address, which has no `?next=`,
- * so the form would otherwise forget where its link was going.
- */
-function refusal(
-	typed: { name: string; username: string; next: string },
-	field: CredentialField | null,
-	code: string,
-	message: string
-) {
-	return {
-		name: typed.name,
-		username: usernameAsTyped(typed.username),
-		next: typed.next,
-		field,
-		code,
-		message
-	};
-}
-
 export const actions: Actions = {
 	/**
 	 * Signed out: creates the person with the name, username and password they typed, signs this
 	 * browser in and connects them with the inviter. Fields: `name`, `username`, `password`,
-	 * `next`. A refusal comes back as `refusal` describes.
+	 * `next`. A refusal comes back as `joinRefusal` describes.
 	 */
 	join: async (event) => {
 		const now = Date.now();
@@ -118,7 +90,7 @@ export const actions: Actions = {
 		const next = safeNext(text(form, 'next'));
 		const typed = { name: text(form, 'name'), username: text(form, 'username'), next };
 		if (found.kind === 'unknown') {
-			return fail(404, refusal(typed, null, 'invite_invalid', INVITE_INVALID_MESSAGE));
+			return fail(404, joinRefusal(typed, null, 'invite_invalid', INVITE_INVALID_MESSAGE));
 		}
 
 		// Already signed in (the form was left open in another tab): connect, never a second account.
@@ -141,7 +113,7 @@ export const actions: Actions = {
 		if (!joined.ok) {
 			const { code, message } = joined.error;
 			const status = code === 'invite_invalid' ? 404 : code === 'refused' ? 503 : 400;
-			return fail(status, refusal(typed, fieldAtFault(code), code, message));
+			return fail(status, joinRefusal(typed, fieldAtFault(code), code, message));
 		}
 		setSessionCookie(event.cookies, createSession(db, joined.value.id, now));
 		redirect(303, next);
@@ -163,7 +135,12 @@ export const actions: Actions = {
 		if (found.kind !== 'friend') {
 			return fail(
 				404,
-				refusal({ name: '', username: '', next }, null, 'invite_invalid', INVITE_INVALID_MESSAGE)
+				joinRefusal(
+					{ name: '', username: '', next },
+					null,
+					'invite_invalid',
+					INVITE_INVALID_MESSAGE
+				)
 			);
 		}
 
