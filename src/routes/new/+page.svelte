@@ -6,6 +6,7 @@
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 	import {
 		chosenDay,
+		chosenStart,
 		dayOptions,
 		DEFAULT_LENGTH_MINUTES,
 		LENGTHS,
@@ -75,16 +76,21 @@
 	const days = $derived(dayOptions(now, data.tz));
 	const custom = $derived(form?.custom);
 	const errors = $derived(custom?.errors ?? {});
+	// The day this screen was opened for (a day's "+" or a tapped time on the week screen), if it
+	// was: then it is the custom row alone. From the address, or, on the page that answers a
+	// refused post, from the form's own hidden field: that page's address names no day.
+	const asked = $derived(data.day ?? custom?.asked ?? null);
 	// What was picked on the screen, then what a refused post sent back, then the day the address
 	// asked for (`data.day`).
 	const day = $derived(chosenDay(days, [entered.day, custom?.values.day, data.day]));
 	// Past times today are left out once scripts run. Before that the list cannot follow the day
 	// field, so it holds the whole day and the server refuses a time that has passed.
 	const starts = $derived(startOptions(scripted ? day.firstStart : 0));
-	const start = $derived.by(() => {
-		const wanted = entered.start ?? custom?.values.start ?? '';
-		return starts.includes(wanted) ? wanted : nextStart(now, data.tz);
-	});
+	// As for the day: picked here, then sent back by a refused post, then asked for by the address
+	// (`data.start`), each only while the list holds it.
+	const start = $derived(
+		chosenStart(starts, [entered.start, custom?.values.start, data.start], nextStart(now, data.tz))
+	);
 
 	// With scripts running: a second tap while a post is on its way does nothing, and a post that
 	// never reached the server (no signal) leaves the screen as it is and says so in that form.
@@ -158,33 +164,35 @@
 <section class="stack">
 	<h1 class="page-title">I'm free</h1>
 
-	<form
-		class="presets"
-		method="POST"
-		action="?/preset"
-		bind:this={forms.preset}
-		use:enhance={inPlace('preset', 'nothing was posted')}
-	>
-		{#each offered as preset (preset.id)}
-			<button
-				class="btn btn-primary btn-block preset"
-				type="submit"
-				name="preset"
-				value={preset.value}
-				disabled={posting}
-			>
-				{preset.label}
-			</button>
-			{#if presetError?.id === preset.id}
+	{#if asked === null}
+		<form
+			class="presets"
+			method="POST"
+			action="?/preset"
+			bind:this={forms.preset}
+			use:enhance={inPlace('preset', 'nothing was posted')}
+		>
+			{#each offered as preset (preset.id)}
+				<button
+					class="btn btn-primary btn-block preset"
+					type="submit"
+					name="preset"
+					value={preset.value}
+					disabled={posting}
+				>
+					{preset.label}
+				</button>
+				{#if presetError?.id === preset.id}
+					{@render refusal('preset-error', presetError.message, presetError.clashId)}
+				{/if}
+			{/each}
+			<!-- A refusal about a preset that is no longer on offer (tonight's, late in the evening). -->
+			{#if presetError && !offered.some((preset) => preset.id === presetError.id)}
 				{@render refusal('preset-error', presetError.message, presetError.clashId)}
 			{/if}
-		{/each}
-		<!-- A refusal about a preset that is no longer on offer (tonight's, late in the evening). -->
-		{#if presetError && !offered.some((preset) => preset.id === presetError.id)}
-			{@render refusal('preset-error', presetError.message, presetError.clashId)}
-		{/if}
-		{@render undeliveredLine('preset')}
-	</form>
+			{@render undeliveredLine('preset')}
+		</form>
+	{/if}
 
 	<form
 		class="card stack"
@@ -193,7 +201,11 @@
 		bind:this={forms.custom}
 		use:enhance={inPlace('custom', 'nothing was posted')}
 	>
-		<h2>Or pick a time</h2>
+		{#if asked === null}
+			<h2>Or pick a time</h2>
+		{:else}
+			<input type="hidden" name="asked" value={asked} />
+		{/if}
 
 		<div class="when">
 			<div class="field day">
@@ -260,7 +272,7 @@
 				name="note"
 				autocomplete="off"
 				enterkeyhint="send"
-				placeholder="playing gta"
+				placeholder="let's yap / league duo?"
 				value={entered.note ?? custom?.values.note ?? ''}
 				oninput={enter('note')}
 				aria-invalid={errors.note ? 'true' : undefined}
@@ -271,7 +283,15 @@
 			{/if}
 		</div>
 
-		<button class="btn btn-block" type="submit" disabled={posting}>Post</button>
+		<!-- The one thing to do on the screen for a day; under the presets it is the second. -->
+		<button
+			class="btn btn-block"
+			class:btn-primary={asked !== null}
+			type="submit"
+			disabled={posting}
+		>
+			Post
+		</button>
 		{@render undeliveredLine('custom')}
 	</form>
 </section>

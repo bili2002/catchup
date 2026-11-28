@@ -8,8 +8,11 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MINUTES = 24 * 60;
 
-/** The custom row offers start times this many minutes apart. */
-const STEP_MINUTES = 15;
+/**
+ * The custom row offers start times this many minutes apart. The one place the step is set: the
+ * week screen's tappable hours (`#lib/week-layout.ts`) are cut into the same steps.
+ */
+export const STEP_MINUTES = 15;
 /** Today, tomorrow and the five days after. */
 const DAYS_OFFERED = 7;
 /** "Tonight" starts on a full hour from 18:00 to 21:00. */
@@ -127,7 +130,8 @@ function nextStepMinutes(now: number, tz: string): number {
 	return Math.ceil((clock.hour * 60 + clock.minute) / STEP_MINUTES) * STEP_MINUTES;
 }
 
-function stepLabel(minutes: number): string {
+/** Minutes after midnight as the clock time the start field lists and posts: 1065 is "17:45". */
+export function stepLabel(minutes: number): string {
 	return `${twoDigits(Math.floor(minutes / 60))}:${twoDigits(minutes % 60)}`;
 }
 
@@ -198,6 +202,40 @@ export function startOptions(fromMinute = 0): string[] {
 		options.push(stepLabel(minutes));
 	}
 	return options;
+}
+
+/**
+ * `start` ("18:00") if the custom row offers it on `day` at `now` in the zone, else `null`: for a
+ * start the address asks for (`/new?day=2026-11-28&start=18:00`, as a tapped time on the week
+ * screen links here). `day` must be a day on offer, and `start` one of its start times: on the
+ * 15-minute steps, and today not one that has passed. A start with no such day beside it is
+ * `null` too.
+ */
+export function offeredStart(
+	start: string | null,
+	day: string | null,
+	now: number,
+	tz: string
+): string | null {
+	const option = dayOptions(now, tz).find(({ value }) => value === day);
+	return option && start !== null && startOptions(option.firstStart).includes(start) ? start : null;
+}
+
+/**
+ * The start time the custom row shows: the first of `wanted` that is one of `starts` (the list
+ * for the day shown), else `fallback`. `wanted` is in order of say, as for `chosenDay`: what the
+ * person picked on this screen, then what a refused post sent back, then what the address asked
+ * for. A value the list does not hold (a time that has passed, anything else) is passed over.
+ */
+export function chosenStart(
+	starts: readonly string[],
+	wanted: readonly (string | null | undefined)[],
+	fallback: string
+): string {
+	for (const value of wanted) {
+		if (typeof value === 'string' && starts.includes(value)) return value;
+	}
+	return fallback;
 }
 
 /**
