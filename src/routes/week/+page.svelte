@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { afterNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { autoRefresh } from '#lib/auto-refresh.ts';
+	import { stepLabel } from '#lib/presets.ts';
 	import { formatTimeRange } from '#lib/time.ts';
-	import { HOUR_PX, type BlockStyle } from '#lib/week-layout.ts';
+	import { HOUR_PX, tappedStart, type BlockStyle } from '#lib/week-layout.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -15,6 +17,65 @@
 	const REFRESH_MS = 30_000;
 
 	onMount(() => autoRefresh(REFRESH_MS));
+
+	/**
+	 * The grid always starts at 08:00, so by the evening the present is below the fold on a phone.
+	 * As the screen opens, the page is moved down once, so that today's "now" line sits about a
+	 * quarter of the way down the screen. Only then: a refresh moves nothing. And not when the page
+	 * is already somewhere else (the person scrolled before the scripts started, or came back to
+	 * where they were), nor when "now" is off the grid. Up and down only, and not animated, so
+	 * there is nothing for "reduce motion" to switch off. Without scripts the page starts at the top.
+	 */
+	let nowLine = $state<HTMLElement>();
+	let opened = false;
+	afterNavigate(({ type }) => {
+		if (opened) return;
+		opened = true;
+		if (type === 'popstate' || window.scrollY !== 0 || !nowLine) return;
+		const top = nowLine.getBoundingClientRect().top - window.innerHeight / 4;
+		if (top > 0) window.scrollTo({ top, behavior: 'instant' });
+	});
+
+	/**
+	 * Tapping an empty time. Every hour that can be tapped is a link to the post screen starting on
+	 * that hour, which is all there is before the scripts load. From then on a tap or a click
+	 * starts on the quarter-hour it landed in instead.
+	 *
+	 * What counts as a tap is the browser's decision: nothing here watches touches, and a finger
+	 * that scrolls the grid or the page never gets a `click`. A click that did not come from a
+	 * pointer at a point of the link is left to the link, so it goes to the time its name says:
+	 * the keyboard and screen readers (no `detail`, or a button still held), and a click meant
+	 * for a new tab.
+	 */
+	type OnHour<E> = E & { currentTarget: HTMLAnchorElement };
+
+	/** Which quarter of the hour the band of a press starts on. */
+	let quarter = $state(0);
+	/** The hour link whose tap is on its way to the post screen: its band stays until then. */
+	let going = $state<string | null>(null);
+
+	/** The start a press at this point of an hour's link stands for, in minutes after midnight. */
+	function startAt(event: OnHour<MouseEvent>, from: number): number {
+		const box = event.currentTarget.getBoundingClientRect();
+		return tappedStart(from, (event.clientY - box.top) / box.height);
+	}
+
+	function press(event: OnHour<PointerEvent>, from: number): void {
+		quarter = (startAt(event, from) % 60) / 15;
+	}
+
+	function tap(event: OnHour<MouseEvent>, date: string, from: number): void {
+		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+			return;
+		}
+		if (event.detail === 0 || event.buttons !== 0) return;
+		const start = startAt(event, from);
+		event.preventDefault();
+		quarter = (start % 60) / 15;
+		going = `${date} ${from}`;
+		const done = () => (going = null);
+		goto(resolve(`/new?day=${date}&start=${stepLabel(start)}`)).then(done, done);
+	}
 
 	/**
 	 * A day reached with the keyboard is brought wholly into view. The browser does not do it for
@@ -93,7 +154,7 @@
 		that, not where a block sits, is what a screen reader goes by. The hour labels and the
 		"now" line are for the eye only, since every link's name says its times.
 	-->
-	<div class="week" style:--height={week.height}>
+	<div class="week" style:--height={week.height} style:--quarter={quarter}>
 		<div class="scroller" onfocusin={showFocusedDay}>
 			<div class="sheet">
 				<div class="axis" aria-hidden="true">
@@ -126,7 +187,12 @@
 
 								<div class="track">
 									{#if day.nowTop !== null}
-										<div class="now" style:--top={day.nowTop} aria-hidden="true"></div>
+										<div
+											class="now"
+											style:--top={day.nowTop}
+											aria-hidden="true"
+											bind:this={nowLine}
+										></div>
 									{/if}
 									{#if day.items.length > 0}
 										<ul role="list">
@@ -167,6 +233,34 @@
 															+{item.count} more
 														</a>
 													{/if}
+												</li>
+											{/each}
+										</ul>
+									{/if}
+									{#if day.hours.length > 0}
+										<!--
+											The hours that can be tapped to post a slot there, under the blocks. A list
+											of their own after the day's slots, which a screen reader can step past, and
+											out of the Tab order: the "+" above is the keyboard's way to the same form.
+											The post screen is not loaded ahead for every hour a pointer passes over.
+										-->
+										<ul
+											class="hours"
+											role="list"
+											aria-label="Add a time, {day.label}, by hour"
+											style:--top={(Math.floor(day.hours[0] / 60) - week.firstHour) * HOUR_PX}
+											data-sveltekit-preload-data="false"
+										>
+											{#each day.hours as from (from)}
+												<li>
+													<a
+														class:going={going === `${day.date} ${from}`}
+														tabindex="-1"
+														href={resolve(`/new?day=${day.date}&start=${stepLabel(from)}`)}
+														aria-label="Add a time, {day.label} {stepLabel(from)}"
+														onpointerdown={(event) => press(event, from)}
+														onclick={(event) => tap(event, day.date, from)}
+													></a>
 												</li>
 											{/each}
 										</ul>
@@ -226,11 +320,14 @@
 		min-width: 100%;
 	}
 
-	/* Stays put while the days slide under it. */
+	/*
+	 * Stays put while the days slide under it. In front of everything in a day: the tappable
+	 * hours, then the blocks (1), then the "now" line and a block with the keyboard on it (2).
+	 */
 	.axis {
 		position: sticky;
 		left: 0;
-		z-index: 2;
+		z-index: 3;
 		flex: none;
 		width: var(--gutter);
 		padding-top: var(--head);
@@ -336,6 +433,7 @@
 		position: absolute;
 		top: calc(var(--top) * var(--px));
 		left: calc(2px + var(--lane) * var(--width));
+		z-index: 1;
 		display: flex;
 		flex-direction: column;
 		width: calc(var(--width) - 1px);
@@ -357,7 +455,7 @@
 	}
 
 	.block:focus-visible {
-		z-index: 1;
+		z-index: 2;
 	}
 
 	.name {
@@ -419,11 +517,50 @@
 		top: calc(var(--top) * var(--px));
 		right: 0;
 		left: 0;
-		z-index: 1;
+		z-index: 2;
 		height: 2px;
 		background: var(--color-danger);
 		pointer-events: none;
 		transform: translateY(-50%);
+	}
+
+	/*
+	 * The hours that can be tapped: one link each, an hour tall, from the first of them down to
+	 * the end of the axis. Nothing shows of them but the press.
+	 */
+	.hours {
+		position: absolute;
+		top: calc(var(--top) * var(--px));
+		right: 0;
+		left: 0;
+		/* The band of a press in the last hour stops where the axis does. */
+		overflow: hidden;
+	}
+
+	.hours a {
+		position: relative;
+		display: block;
+		height: calc(60 * var(--px));
+		-webkit-tap-highlight-color: transparent;
+		/* A long press on an empty time is not a link to preview (iPhone). */
+		-webkit-touch-callout: none;
+	}
+
+	/*
+	 * Where the press landed: the hour from the start it stands for, as faint as an open slot.
+	 * From the top of the hour until the scripts say which quarter (`--quarter`).
+	 */
+	.hours a:active::after,
+	.hours a.going::after {
+		position: absolute;
+		top: calc(var(--quarter) * 25%);
+		right: 1px;
+		left: 2px;
+		height: 100%;
+		border-radius: 0.5rem;
+		background: var(--color-accent-soft);
+		content: '';
+		pointer-events: none;
 	}
 
 	.now::before {

@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
 	chosenDay,
+	chosenStart,
 	customWindow,
 	dayOptions,
 	nextStart,
 	nowWindow,
 	offeredDay,
+	offeredStart,
 	presets,
 	presetWindow,
 	startOptions,
@@ -308,6 +310,80 @@ describe('startOptions and nextStart', () => {
 
 	it('wraps to midnight once today has none left', () => {
 		expect(nextStart(LATE, SOFIA)).toBe('00:00');
+	});
+});
+
+describe('offeredStart', () => {
+	// 17:40 on Thursday the 26th in Sofia: today's list begins at 17:45.
+	const now = sofia(17, 40);
+	const TODAY = '2026-11-26';
+	const TOMORROW = '2026-11-27';
+
+	it('keeps a start the form lists for that day', () => {
+		expect(offeredStart('18:00', TOMORROW, now, SOFIA)).toBe('18:00');
+		expect(offeredStart('18:15', TOMORROW, now, SOFIA)).toBe('18:15');
+		expect(offeredStart('00:00', TOMORROW, now, SOFIA)).toBe('00:00');
+		expect(offeredStart('23:45', TOMORROW, now, SOFIA)).toBe('23:45');
+		// The seventh day, the last on offer.
+		expect(offeredStart('09:30', '2026-12-02', now, SOFIA)).toBe('09:30');
+	});
+
+	it('refuses a time that has passed today, and keeps the first one left', () => {
+		expect(offeredStart('17:30', TODAY, now, SOFIA)).toBeNull();
+		expect(offeredStart('08:00', TODAY, now, SOFIA)).toBeNull();
+		expect(offeredStart('17:45', TODAY, now, SOFIA)).toBe('17:45');
+		// The quarter that began within this minute is still listed, as "now" is.
+		expect(offeredStart('17:45', TODAY, sofia(17, 45, 30), SOFIA)).toBe('17:45');
+		expect(offeredStart('17:45', TODAY, sofia(17, 46), SOFIA)).toBeNull();
+		// The same clock time is fine on a later day.
+		expect(offeredStart('08:00', TOMORROW, now, SOFIA)).toBe('08:00');
+	});
+
+	it('reads the day in the zone', () => {
+		// 17:40 in Sofia is 10:40 in New York.
+		expect(offeredStart('11:00', TODAY, now, NEW_YORK)).toBe('11:00');
+		expect(offeredStart('11:00', TODAY, now, SOFIA)).toBeNull();
+	});
+
+	it('refuses anything off the 15-minute steps, and anything that is not a time', () => {
+		for (const start of ['18:10', '18:00:00', '18', '6:00', '24:00', '25:00', '<script>', '']) {
+			expect(offeredStart(start, TOMORROW, now, SOFIA)).toBeNull();
+		}
+		expect(offeredStart(null, TOMORROW, now, SOFIA)).toBeNull();
+	});
+
+	it('refuses any start without a day on offer beside it', () => {
+		expect(offeredStart('18:00', null, now, SOFIA)).toBeNull();
+		expect(offeredStart('18:00', '2026-11-25', now, SOFIA)).toBeNull();
+		expect(offeredStart('18:00', '2026-12-03', now, SOFIA)).toBeNull();
+		expect(offeredStart('18:00', 'tomorrow', now, SOFIA)).toBeNull();
+		// 23:50: today has no start left, so it is not a day on offer.
+		expect(offeredStart('23:45', TODAY, LATE, SOFIA)).toBeNull();
+	});
+});
+
+describe('chosenStart', () => {
+	const starts = startOptions(17 * 60 + 45);
+	const picked = (...wanted: (string | null | undefined)[]) =>
+		chosenStart(starts, wanted, 'the default');
+
+	it('takes what the person picked before what a refused post sent back, and that before the address', () => {
+		expect(picked('20:00', '19:00', '18:00')).toBe('20:00');
+		expect(picked(undefined, '19:00', '18:00')).toBe('19:00');
+		expect(picked(undefined, undefined, '18:00')).toBe('18:00');
+	});
+
+	it('falls back to the default', () => {
+		expect(picked()).toBe('the default');
+		expect(picked(undefined, undefined, null)).toBe('the default');
+	});
+
+	it('passes over a time the list does not hold and takes the next', () => {
+		// Passed, off the steps, and not a time.
+		for (const refused of ['17:30', '18:10', 'soon', '']) {
+			expect(picked(refused, undefined, '18:00')).toBe('18:00');
+			expect(picked(undefined, undefined, refused)).toBe('the default');
+		}
 	});
 });
 
