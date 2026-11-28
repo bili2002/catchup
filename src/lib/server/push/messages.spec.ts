@@ -5,6 +5,7 @@ import { createTestDb } from '#lib/server/db/open.ts';
 import { users } from '#lib/server/db/schema.ts';
 import { addFriendship } from '#lib/server/friends/index.ts';
 import {
+	acceptedMessage,
 	cancelledMessage,
 	cantMakeItMessage,
 	CHAT_PUSH_MAX_LENGTH,
@@ -16,6 +17,7 @@ import {
 	postedMessage,
 	promotedMessage,
 	releasedMessage,
+	requestMessage,
 	whenText,
 	whoCalls,
 	type OnCall
@@ -438,5 +440,30 @@ describe('the notification of a chat message', () => {
 		// Cleaned first, then cut: what is dropped does not count toward the 120.
 		const padded = `${'a \n'.repeat(60)}b`;
 		expect(chatMessage(slot, 'Bob', padded, 'UTC', NOW).body).toBe(`${'a '.repeat(59)}a…`);
+	});
+});
+
+describe('the notifications of a friend request', () => {
+	it('say who, with one tag per person and the Friends page to open', () => {
+		expect(requestMessage('Ana', 'user-ana')).toEqual({
+			title: 'Ana wants to connect',
+			body: '',
+			tag: 'request-user-ana',
+			url: '/friends'
+		});
+		expect(acceptedMessage('Teo', 'user-teo')).toEqual({
+			title: 'Teo accepted',
+			body: '',
+			tag: 'request-user-teo',
+			url: '/friends'
+		});
+	});
+
+	it('put a name on one line, or say "Someone" when nothing of it is visible (#42)', () => {
+		const forged = 'Bob\u202E\u2028Ana had to cancel\u200B';
+		expect(requestMessage(forged, 'x').title).toBe('Bob Ana had to cancel wants to connect');
+		expect(acceptedMessage(forged, 'x').title).toBe('Bob Ana had to cancel accepted');
+		expect(requestMessage('\u200D\u202E\u3164', 'x').title).toBe('Someone wants to connect');
+		expect(acceptedMessage('\u200D\u202E\u3164', 'x').title).toBe('Someone accepted');
 	});
 });

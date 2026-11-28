@@ -1,16 +1,18 @@
-// Notification hooks, called by routes straight after a slot changes, and the one place that
-// reads the server's push settings.
+// Notification hooks, called by routes straight after a slot or a friend request changes, and the
+// one place that reads the server's push settings.
 //
 // THE CONTRACT of the `notify*` functions: each returns `void` at once and never throws or
 // rejects, so callers do not `await` them and a failed notification never fails, or slows, the
 // action that caused it. All the work (reading the slot, choosing who is told, talking to the
 // push services) starts after the caller has gone on to answer its request; whatever goes wrong
-// there is logged with its cause. Who is told what is in `push/slot-events.ts`.
+// there is logged with its cause. Who is told what is in `push/slot-events.ts` (friend requests:
+// `push/friend-events.ts`).
 
 import { VAPID_PRIVATE_KEY, VAPID_PUBLIC_KEY, VAPID_SUBJECT } from '$app/env/private';
 import { getDb } from '#lib/server/db/index.ts';
 import type { Db } from '#lib/server/db/open.ts';
 import {
+	announceAccepted,
 	announceCancelled,
 	announceChatMessage,
 	announceClaimed,
@@ -19,6 +21,7 @@ import {
 	announceOpened,
 	announcePosted,
 	announceReleased,
+	announceRequested,
 	createSender,
 	readVapid,
 	type Sender
@@ -143,5 +146,17 @@ export function notifySlotLeft(slotId: string, leftId: string): void {
 export function notifyChatMessage(slotId: string, authorId: string, messageId: string): void {
 	later('chat', (db, sender, now) =>
 		announceChatMessage(db, sender, slotId, authorId, messageId, now)
+	);
+}
+
+/** `fromId` asked `toId` to be friends, and the request was stored. */
+export function notifyFriendRequest(fromId: string, toId: string): void {
+	later('request', (db, sender, now) => announceRequested(db, sender, fromId, toId, now));
+}
+
+/** `accepterId` accepted `requesterId`'s request, or asked them back: the two are friends. */
+export function notifyRequestAccepted(accepterId: string, requesterId: string): void {
+	later('accepted', (db, sender, now) =>
+		announceAccepted(db, sender, accepterId, requesterId, now)
 	);
 }

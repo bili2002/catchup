@@ -233,3 +233,21 @@ export function chatMessage(
 		url: `/slots/${slot.id}`
 	};
 }
+
+/**
+ * News about connecting with one person: a later one about the same person takes its place on
+ * the device. Nothing in the body: the title says it all, and the Friends page has the rest.
+ */
+function aboutConnecting(personId: string, title: string): PushPayload {
+	return { title, body: '', tag: `request-${personId}`, url: '/friends' };
+}
+
+/** To the person whose username was typed: `requesterName` asks to be friends. */
+export function requestMessage(requesterName: string, requesterId: string): PushPayload {
+	return aboutConnecting(requesterId, `${pushName(requesterName)} wants to connect`);
+}
+
+/** To the person who asked: `accepterName` accepted, and the two are friends now. */
+export function acceptedMessage(accepterName: string, accepterId: string): PushPayload {
+	return aboutConnecting(accepterId, `${pushName(accepterName)} accepted`);
+}
