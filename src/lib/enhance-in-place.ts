@@ -84,9 +84,17 @@ export function enhanceInPlace(options: InPlaceOptions): SubmitFunction {
 			cancel();
 			return;
 		}
+		// The page is told first, and only then does the post count as on its way. Were telling it
+		// to throw, nothing is sent: a form left "on its way" would drop every post after this one,
+		// and a button left `disabled` could not be tapped again.
+		try {
+			options.onsending?.(true);
+			options.onfailure('');
+		} catch (thrown) {
+			options.onsending?.(false);
+			throw thrown;
+		}
 		underWay = true;
-		options.onsending?.(true);
-		options.onfailure('');
 		return async ({ result, update }) => {
 			try {
 				// `status` is there only on a result the action produced. Without it, no action ran.

@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { tick } from 'svelte';
-	import { enhance } from '$app/forms';
+	import { tick, untrack } from 'svelte';
+	import { enhance, type ActionResult } from '$app/forms';
 	import { resolve } from '$app/paths';
 	import ShareButton from '#lib/components/ShareButton.svelte';
 	import SubmitButton from '#lib/components/SubmitButton.svelte';
@@ -19,11 +19,30 @@
 	const rows: Record<string, HTMLLIElement | undefined> = $state({});
 
 	/**
-	 * After a link was made, focus goes to what it was made for: "Copy link", which is drawn as
-	 * the first button of that person's row. (After a refusal the first button is the one that
-	 * was tapped.)
+	 * The links made in this visit, by the id of the person each is for: a link for somebody else
+	 * leaves the button that copies an earlier one in its row, and a new link for the same person
+	 * takes the place of their earlier one, which works no longer. `form` holds the last answer
+	 * only; without scripts that is the one link there is. Kept nowhere else, and never drawn.
 	 */
-	async function focusRow(personId: string): Promise<void> {
+	const links: Record<string, { resetUrl: string; expiresAt: number }> = $state(
+		untrack(() =>
+			form?.resetUrl
+				? { [form.userId]: { resetUrl: form.resetUrl, expiresAt: form.expiresAt } }
+				: {}
+		)
+	);
+
+	/**
+	 * After a link was made it is kept for its row, and focus goes to what it was made for: "Copy
+	 * link", which is drawn as the first button of that person's row. (After a refusal focus stays
+	 * on the button that was tapped.) The link is read from the answer to that row's own post:
+	 * `form` may already hold the answer to another row's.
+	 */
+	async function linkMade(personId: string, result: ActionResult): Promise<void> {
+		if (result.type !== 'success') return;
+		const { resetUrl, expiresAt } = result.data ?? {};
+		if (typeof resetUrl !== 'string' || typeof expiresAt !== 'number') return;
+		links[personId] = { resetUrl, expiresAt };
 		await tick();
 		rows[personId]?.querySelector('button')?.focus();
 	}
@@ -50,6 +69,7 @@
 	<!-- The role is not redundant: Safari stops calling it a list once its bullets are gone. -->
 	<ul class="people" role="list">
 		{#each data.people as person (person.id)}
+			{@const link = links[person.id]}
 			<li class="card stack" bind:this={rows[person.id]}>
 				<div>
 					<p class="name">{person.displayName}</p>
@@ -57,11 +77,11 @@
 						{person.username ?? 'no username yet'} · joined {joinedOn(person.joinedAt, data.tz)}
 					</p>
 				</div>
-				{#if form?.resetUrl && form.userId === person.id}
+				{#if link}
 					<!-- The link is not printed: the button is the way to get it out, once. -->
 					<ShareButton
-						text={resetLinkText(form.expiresAt, data.tz)}
-						url={form.resetUrl}
+						text={resetLinkText(link.expiresAt, data.tz)}
+						url={link.resetUrl}
 						label="Copy link"
 						copyOnly
 						primary
@@ -74,7 +94,7 @@
 						onfailure: (message) => (undelivered = message),
 						onsending: (now) => (sendingFor = now ? person.id : null),
 						unchanged: 'no link was made',
-						ondone: () => void focusRow(person.id)
+						ondone: (result) => void linkMade(person.id, result)
 					})}
 				>
 					<input type="hidden" name="userId" value={person.id} />

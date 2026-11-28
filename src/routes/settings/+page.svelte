@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
-	import { enhance, type SubmitFunction } from '$app/forms';
+	import { browser } from '$app/env';
+	import { enhance } from '$app/forms';
 	import { refreshAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { ACCENTS } from '#lib/accent.ts';
@@ -10,22 +11,36 @@
 	import SubmitButton from '#lib/components/SubmitButton.svelte';
 	import UsernameField from '#lib/components/UsernameField.svelte';
 	import { enhanceInPlace, undeliveredMessage } from '#lib/enhance-in-place.ts';
-	import type { PageProps } from './$types';
+	import type { PageProps, SubmitFunction } from './$types';
 
 	let { data, form }: PageProps = $props();
 
-	// A refused field shows what was typed, with its reason; the others show what is stored. Each
-	// is a text of its own: when the page's data is reloaded and the text is the same (a colour was
-	// picked), the field is not written again, and something typed in it and not yet saved stays.
-	const shownName = $derived(form?.typed?.displayName ?? data.profile.displayName);
-	const shownPhone = $derived(form?.typed?.phone ?? data.profile.phone);
-	// Everything the fields of "About you" are drawn from is worked out here, never read from
-	// `form` in the markup, and stays the very same value while it has not changed (one object
-	// for "no errors", not a new one each time): the page has five forms and one `form`, and the
-	// answer to another of them must not make the page write these fields again, over a name
-	// typed and not yet saved.
-	const NO_ERRORS: Partial<Record<'displayName' | 'phone', string>> = {};
-	const errors = $derived(form?.errors ?? NO_ERRORS);
+	// "About you". What its two fields hold is the page's own from the first drawing on: what was
+	// typed and refused (a page drawn without scripts), or what is stored. Were they attributes
+	// following `form` and `data`, they would be written again whenever anything drawn beside them
+	// changed: by the page's scripts starting, by the words on "Make a sign-in link" changing, by
+	// the answer to another of the page's forms taking a refused number out of `form`. Each time
+	// over a name or a number typed and not yet saved. Only the answer to this form writes them.
+	let name = $state(untrack(() => form?.typed?.displayName ?? data.profile.displayName));
+	let phone = $state(untrack(() => form?.typed?.phone ?? data.profile.phone));
+
+	// `reset: false` keeps what was typed in the fields; `refreshAll` reloads the page's data even
+	// when a field was refused, because the other fields were still saved. Then a refused field
+	// shows what was sent and the others what is stored now (a number as it was saved, not as it
+	// was typed). A field changed while the answer was on its way is left as it is.
+	const saveProfile: SubmitFunction = ({ formData }) => {
+		const sent = { displayName: formData.get('displayName'), phone: formData.get('phone') };
+		return async ({ result, update }) => {
+			await update({ reset: false, refreshAll: true });
+			if (result.type !== 'success' && result.type !== 'failure') return;
+			const refused =
+				result.type === 'failure' && result.data && 'typed' in result.data ? result.data.typed : {};
+			if (name === sent.displayName) name = refused.displayName ?? data.profile.displayName;
+			if (phone === sent.phone) phone = refused.phone ?? data.profile.phone;
+		};
+	};
+
+	const errors: Partial<Record<'displayName' | 'phone', string>> = $derived(form?.errors ?? {});
 	const saveRefused = $derived(!!form?.errors);
 	const saveStatus = $derived(
 		form?.saved
@@ -63,8 +78,13 @@
 	// on (which, without scripts, is of a refusal: open, so that the reason is seen). Were it an
 	// attribute following `form`, it would be written again whenever any form here is sent, and
 	// shut the fields while their own post is on its way. With scripts it closes once the
-	// password has been changed, and focus goes to what opens it again.
-	let passwordOpen = $state(untrack(() => !!form?.password));
+	// password has been changed, and focus goes to what opens it again. Fields opened before the
+	// scripts started are found open, and start that way: what is bound to them is written over
+	// them when the scripts start, and would shut them over a password being typed.
+	let passwordOpen = $state(
+		untrack(() => !!form?.password) ||
+			(browser && document.querySelector<HTMLDetailsElement>('#change-password')?.open === true)
+	);
 	let passwordOpener = $state<HTMLElement>();
 	let currentField = $state<HTMLInputElement>();
 	let nextField = $state<HTMLInputElement>();
@@ -178,18 +198,7 @@
 		</form>
 	{/if}
 
-	<!--
-		`reset: false` keeps what was typed in the fields; `refreshAll` reloads the page's data even
-		when a field was refused, because the other fields were still saved.
-	-->
-	<form
-		class="card stack"
-		method="POST"
-		action="?/profile"
-		use:enhance={() =>
-			({ update }) =>
-				update({ reset: false, refreshAll: true })}
-	>
+	<form class="card stack" method="POST" action="?/profile" use:enhance={saveProfile}>
 		<h2>About you</h2>
 
 		<div class="field">
@@ -200,7 +209,7 @@
 				required
 				autocomplete="name"
 				autocapitalize="words"
-				value={shownName}
+				bind:value={name}
 				aria-invalid={errors.displayName ? 'true' : undefined}
 				aria-describedby={errors.displayName ? 'displayName-error' : undefined}
 			/>
@@ -217,7 +226,7 @@
 				type="tel"
 				autocomplete="tel"
 				placeholder="+15550100"
-				value={shownPhone}
+				bind:value={phone}
 				aria-invalid={errors.phone ? 'true' : undefined}
 				aria-describedby={errors.phone ? 'phone-error phone-hint' : 'phone-hint'}
 			/>
@@ -298,7 +307,7 @@
 				})}
 			>
 				<UsernameField value={data.username} readonly />
-				<details bind:open={passwordOpen}>
+				<details id="change-password" bind:open={passwordOpen}>
 					<summary bind:this={passwordOpener}><span class="btn">Change password</span></summary>
 					<div class="stack change">
 						<PasswordField
