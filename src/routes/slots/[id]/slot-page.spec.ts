@@ -4,6 +4,7 @@ import { createTestDb } from '#lib/server/db/open.ts';
 import { addFriendship } from '#lib/server/friends/index.ts';
 import { claimSlot, closeToMutuals, joinSlot } from '#lib/server/slots/index.ts';
 import {
+	afterSending,
 	dayPhrase,
 	describeWhen,
 	detailFor,
@@ -11,6 +12,8 @@ import {
 	HAS_JOINERS_MESSAGE,
 	headingFor,
 	joiningLine,
+	KEPT_TEXT_MAX,
+	keptText,
 	LOST_RACE_MESSAGE,
 	noticeFor,
 	onAnotherClock,
@@ -500,6 +503,46 @@ describe('sameName', () => {
 		expect(sameName(null, 'Bob')).toBe(false);
 		expect(sameName(undefined, 'Bob')).toBe(false);
 		expect(sameName(new Blob(['Bob']), 'Bob')).toBe(false);
+	});
+});
+
+describe('keptText', () => {
+	it('is the text as typed, up to 2000 characters', () => {
+		expect(KEPT_TEXT_MAX).toBe(2000);
+		expect(keptText('')).toBe('');
+		expect(keptText('  calling in 5\n')).toBe('  calling in 5\n');
+		expect(keptText('a'.repeat(2000))).toBe('a'.repeat(2000));
+	});
+
+	it('is the first 2000 characters of anything longer', () => {
+		expect(keptText(`${'a'.repeat(2000)}b`)).toBe('a'.repeat(2000));
+		expect(keptText('ab'.repeat(300_000))).toBe('ab'.repeat(1000));
+	});
+
+	it('counts characters, not halves of them', () => {
+		const smiles = '😀'.repeat(2000);
+		expect(keptText(smiles)).toBe(smiles);
+		expect(keptText(`${smiles}😀`)).toBe(smiles);
+		// The cut falls between two characters, wherever the long ones are.
+		const mixed = keptText(`a${'😀'.repeat(2500)}`);
+		expect([...mixed]).toHaveLength(2000);
+		expect(mixed.isWellFormed()).toBe(true);
+	});
+});
+
+describe('afterSending', () => {
+	it('empties the field of what was sent', () => {
+		expect(afterSending('calling in 5', 'calling in 5')).toBe('');
+		expect(afterSending('', '')).toBe('');
+	});
+
+	it('keeps what was typed on while the post was under way', () => {
+		expect(afterSending('calling in 5 or maybe 10', 'calling in 5')).toBe('or maybe 10');
+	});
+
+	it('leaves a field alone that was rewritten meanwhile', () => {
+		expect(afterSending('never mind', 'calling in 5')).toBe('never mind');
+		expect(afterSending('calling', 'calling in 5')).toBe('calling');
 	});
 });
 

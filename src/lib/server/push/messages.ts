@@ -28,6 +28,33 @@ export function whenText(startsAt: number, endsAt: number, tz: RecipientZone, no
 	return day === 'today' ? range : `${day} ${range}`;
 }
 
+/**
+ * Text a person typed (a chat message, a display name), made fit for one line of a locked screen:
+ * every run of whitespace, line breaks included, is one space, and control and format characters
+ * (direction overrides, zero-width characters) are dropped. Without this a message could draw what
+ * looks like a second line, or a second notification, under its own. Only the notification is
+ * cleaned: the page shows the text as it was written.
+ *
+ * Used by the chat's notification only, so far: every other title carries names as they are
+ * stored. Any of them can be passed through here.
+ */
+export function lockScreenText(typed: string): string {
+	return typed
+		.replace(/\s+/gu, ' ')
+		.replace(/[\p{Cc}\p{Cf}]/gu, '')
+		.replace(/ {2,}/g, ' ')
+		.trim();
+}
+
+/** The most of a chat message a notification shows, in code points, the "…" of a cut one included. */
+export const CHAT_PUSH_MAX_LENGTH = 120;
+
+/** `text` whole if it has at most `max` code points, else its first `max - 1` and "…". */
+function cut(text: string, max: number): string {
+	const points = [...text];
+	return points.length <= max ? text : `${points.slice(0, max - 1).join('')}…`;
+}
+
 /** One notification per slot on a device: a later one about the same slot replaces it. */
 function forSlot(slot: SlotCore, title: string, body: string): PushPayload {
 	return { title, body, tag: `slot-${slot.id}`, url: `/slots/${slot.id}` };
@@ -178,4 +205,28 @@ export function promotedMessage(
 		`You're calling ${slot.ownerName} now`,
 		`${leaverName} can't make it ${whenText(slot.startsAt, slot.endsAt, tz, now)}.`
 	);
+}
+
+/**
+ * To someone on the call who can read it: `authorName` wrote `text` in the call's chat. Whose
+ * call it is is said by its time alone, in the reader's zone; the message is the body, on one
+ * line and cut short. Neither the slot's note nor a phone number is in it.
+ *
+ * The tag is the chat's own (`chat-<slot id>`), not the slot's: on a device a later message takes
+ * the place of an earlier one of the same chat, and never of "Bob will call you" or "Mira is
+ * joining", which say what the call is.
+ */
+export function chatMessage(
+	slot: SlotCore,
+	authorName: string,
+	text: string,
+	tz: RecipientZone,
+	now: number
+): PushPayload {
+	return {
+		title: `${lockScreenText(authorName)} · ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
+		body: cut(lockScreenText(text), CHAT_PUSH_MAX_LENGTH),
+		tag: `chat-${slot.id}`,
+		url: `/slots/${slot.id}`
+	};
 }
