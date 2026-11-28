@@ -1,7 +1,8 @@
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
+	import { untrack } from 'svelte';
 	import { afterNavigate, onNavigate } from '$app/navigation';
 	import { autoRefresh } from '#lib/auto-refresh.ts';
+	import Chat from './Chat.svelte';
 	import ClaimedByMe from './ClaimedByMe.svelte';
 	import Closed from './Closed.svelte';
 	import Joinable from './Joinable.svelte';
@@ -22,10 +23,12 @@
 	} from './slot-page.ts';
 	import type { PageProps } from './$types';
 
-	let { data }: PageProps = $props();
+	let { data, form }: PageProps = $props();
 
 	/** How often the page asks again, so a claim, a join, a release or a cancel shows up by itself. */
 	const REFRESH_MS = 15_000;
+	/** And how often while the viewer has the call's chat: a message should not wait that long. */
+	const CHAT_REFRESH_MS = 5_000;
 
 	const slot = $derived(data.slot);
 	const when = $derived(data.when);
@@ -52,12 +55,20 @@
 	let seenSlot = untrack(() => slot?.id);
 	let seenOpened = untrack(() => opened);
 
+	// What is typed in the chat's field and not sent yet. It is kept here, not in the chat itself:
+	// when the viewer's place on the call changes (a friend who joined is given the claimer's
+	// place), the view and the chat inside it are made anew, and the half-typed line must stay.
+	// It starts as the text of a message the server refused, for a page posted without scripts.
+	let draft = $state(untrack(() => form?.say?.body ?? ''));
+
 	onNavigate(() => {
 		navigating = true;
 	});
 	afterNavigate(() => {
 		navigating = false;
 		seenHeading = heading;
+		// A line typed for one call is not carried to another.
+		if (slot?.id !== seenSlot) draft = '';
 		const flipped =
 			slot?.id === seenSlot && opened !== null && seenOpened !== null && opened !== seenOpened;
 		arrived = flipped ? (opened ? OPENED_LINE : CLOSED_LINE) : '';
@@ -78,12 +89,25 @@
 		});
 	});
 
-	onMount(() => autoRefresh(REFRESH_MS));
+	// One refresh, restarted when the page gains or loses a chat: an owner's page becomes a chat
+	// page through a refresh, without being opened again. The one before is stopped first.
+	const refreshMs = $derived(data.chat ? CHAT_REFRESH_MS : REFRESH_MS);
+	$effect(() => autoRefresh(refreshMs));
 </script>
 
 <svelte:head>
 	<title>{heading} · Catchup</title>
 </svelte:head>
+
+<!--
+	The chat of a call, for the views of the people on it, which place it under their card. Only
+	they are sent a `chat` at all.
+-->
+{#snippet chat()}
+	{#if data.chat}
+		<Chat items={data.chat.items} tz={data.tz} bind:draft refusal={form?.say?.message ?? ''} />
+	{/if}
+{/snippet}
 
 <section class="stack slot-page">
 	<!--
@@ -117,6 +141,7 @@
 				contact={slot.contact}
 				opened={slot.opened}
 				others={slot.others}
+				{chat}
 			/>
 		{:else if slot.view === 'mine-open'}
 			<MineOpen {heading} note={slot.note} share={data.share} />
@@ -130,6 +155,7 @@
 				contact={slot.contact}
 				opened={slot.opened}
 				others={slot.others}
+				{chat}
 			/>
 		{:else if slot.view === 'joinable'}
 			<Joinable
@@ -148,6 +174,7 @@
 					{ name: slot.claimerName, contact: slot.claimerContact },
 					...slot.others
 				]}
+				{chat}
 			/>
 		{:else}
 			<!-- Taken, or cancelled on the viewer. Who holds a taken slot is not sent here at all. -->

@@ -7,6 +7,7 @@
 	they are the viewer's friend (the slot rules decide; see `People`).
 -->
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
 	import type { PersonOnCall } from '#lib/server/slots/index.ts';
 	import People from './People.svelte';
@@ -17,9 +18,11 @@
 		heading: string;
 		note: string | null;
 		people: PersonOnCall[];
+		/** The call's chat, placed under the card. */
+		chat?: Snippet;
 	};
 
-	let { heading, note, people }: Props = $props();
+	let { heading, note, people, chat }: Props = $props();
 </script>
 
 <div class="card stack settled">
@@ -28,6 +31,8 @@
 	<SlotNote {note} />
 	<People {people} />
 </div>
+
+{@render chat?.()}
 
 <ConfirmDetails
 	label="Can't make it"

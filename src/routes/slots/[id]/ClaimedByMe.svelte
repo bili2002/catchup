@@ -7,6 +7,7 @@
 	back after a confirm.
 -->
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
 	import type { Contact, PersonOnCall } from '#lib/server/slots/index.ts';
 	import ContactLinks from './ContactLinks.svelte';
@@ -22,9 +23,11 @@
 		contact: Contact;
 		opened: boolean;
 		others: PersonOnCall[];
+		/** The call's chat, placed under the card. */
+		chat?: Snippet;
 	};
 
-	let { heading, ownerName, note, contact, opened, others }: Props = $props();
+	let { heading, ownerName, note, contact, opened, others, chat }: Props = $props();
 
 	/** Somebody joined: more than the two of them are on the call. */
 	const group = $derived(others.length > 0);
@@ -41,6 +44,8 @@
 	{/if}
 	<OpenToMutuals {opened} canClose={!group} otherName={ownerName} />
 </div>
+
+{@render chat?.()}
 
 <ConfirmDetails
 	label="Can't make it"
