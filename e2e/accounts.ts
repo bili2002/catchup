@@ -6,8 +6,8 @@
 // link each cost the server about half a second of hashing, two at a time: keep them few. Wrong
 // sign-ins are counted per username (5 in 10 minutes, 30 a day) and per address (20 in 10
 // minutes), in the memory of the one server every test talks to, from one address. A run types
-// 3 wrong passwords today (`welcome/sign-in.e2e.ts` one, `settings/people/people.e2e.ts` and
-// `settings/settings.e2e.ts` one old password each), every one against a username of its own.
+// 2 wrong passwords today (`welcome/sign-in.e2e.ts` one, `settings/people/people.e2e.ts` one old
+// password after a reset), each against a username of its own.
 // Before adding another, count; never browser-test a limit (the unit tests are
 // `verify-sign-in.spec.ts` and `welcome.spec.ts`), and do not use `--repeat-each` on those tests.
 
