@@ -6,6 +6,7 @@
 // (`weekSlot` picks them), and its `view` is read as a plain string: a view this file has never
 // heard of is drawn as "taken", so a new view cannot break the screen.
 
+import { STEP_MINUTES } from '#lib/presets.ts';
 import { datePartsInZone, zonedTimeToUtc } from '#lib/time.ts';
 
 const MINUTE_MS = 60 * 1000;
@@ -20,13 +21,9 @@ export const MIN_BLOCK_PX = 44;
 /** Side by side at most. A phone column is about 100 px wide: a third lane would be unreadable. */
 const MAX_LANES = 2;
 
-/** The axis of a week with nothing in it. */
-const EMPTY_FIRST_HOUR = 8;
-const EMPTY_LAST_HOUR = 23;
-/** Room left above the earliest slot and below the latest. */
-const AXIS_PAD_HOURS = 1;
-/** The axis never covers less than this, or a week with one short slot would be a thin strip. */
-const AXIS_MIN_HOURS = 6;
+/** The axis always covers the waking day, 08:00 to 23:00, so there is always a time to tap. */
+const DAY_FIRST_HOUR = 8;
+const DAY_LAST_HOUR = 23;
 
 /**
  * How a block is drawn:
@@ -142,29 +139,60 @@ export function weekSlot(row: {
 }
 
 /**
- * The hours the axis covers, from what is drawn: `spans` are the drawn pieces as minutes after
- * midnight on their day's clock.
+ * The hours the axis covers: `spans` are the drawn pieces as minutes after midnight on their
+ * day's clock.
  *
- * Only the hours that matter: from an hour before the earliest start to an hour after the latest
- * end, in whole hours and never outside 00–24. At least six hours, grown later first and then
- * earlier. With nothing drawn, 08–23. (A slot that crosses midnight ends at 24:00 on one day and
- * starts at 00:00 on the next, so it makes the axis the whole day.)
+ * Never less than 08–23, whatever is drawn, so the week always shows the day's empty hours to
+ * tap. A slot that starts before 08:00 or ends after 23:00 stretches the axis just as far as it
+ * needs, to the whole hour: back to the hour it starts in, on to the end of the hour it ends in.
+ * (A slot that crosses midnight ends at 24:00 on one day and starts at 00:00 on the next, so it
+ * makes the axis the whole day.)
  */
 export function axisHours(spans: readonly { startMinute: number; endMinute: number }[]): {
 	firstHour: number;
 	lastHour: number;
 } {
-	if (spans.length === 0) return { firstHour: EMPTY_FIRST_HOUR, lastHour: EMPTY_LAST_HOUR };
-
-	const earliest = Math.min(...spans.map((span) => span.startMinute));
-	const latest = Math.max(...spans.map((span) => span.endMinute));
-	let firstHour = Math.max(0, Math.floor(earliest / 60) - AXIS_PAD_HOURS);
-	let lastHour = Math.min(24, Math.ceil(latest / 60) + AXIS_PAD_HOURS);
-	if (lastHour - firstHour < AXIS_MIN_HOURS) {
-		lastHour = Math.min(24, firstHour + AXIS_MIN_HOURS);
-		firstHour = Math.min(firstHour, lastHour - AXIS_MIN_HOURS);
+	let firstHour = DAY_FIRST_HOUR;
+	let lastHour = DAY_LAST_HOUR;
+	for (const span of spans) {
+		firstHour = Math.min(firstHour, Math.floor(span.startMinute / 60));
+		lastHour = Math.max(lastHour, Math.ceil(span.endMinute / 60));
 	}
 	return { firstHour, lastHour };
+}
+
+/**
+ * The hours of one day's column that can be tapped to post a slot there: each as the earliest
+ * start a tap in it gives, in minutes after midnight. They are the hours on the axis
+ * (`firstHour` up to, not including, `lastHour`) in which the post screen still offers a start.
+ *
+ * `firstStart` is the day's first start on offer (`DayOption.firstStart`: 0 on a later day, the
+ * next quarter-hour today), or `null` for a day the post screen does not offer, which has none.
+ * An hour that has wholly passed is left out. The hour under way stays while one of its
+ * quarters is left, and starts at that quarter: at 17:40 today's list begins with 17:45
+ * (1065), then 18:00 (1080). The hours are always consecutive, down to the end of the axis.
+ */
+export function tapHours(firstHour: number, lastHour: number, firstStart: number | null): number[] {
+	if (firstStart === null) return [];
+	const hours: number[] = [];
+	for (let hour = firstHour; hour < lastHour; hour++) {
+		const from = Math.max(hour * 60, firstStart);
+		if (from < (hour + 1) * 60) hours.push(from);
+	}
+	return hours;
+}
+
+/**
+ * The start a tap in a tappable hour stands for, in minutes after midnight. `from` is the hour's
+ * entry in `tapHours`, and `fraction` how far down the hour the tap landed: 0 at its top edge, 1
+ * at its bottom. Rounded DOWN to the post screen's step, the quarter-hour, and never before `from`
+ * (a tap on the part of the hour under way that has passed gives the first quarter left, and so
+ * does one above the hour's box). A tap below the box counts as its bottom edge.
+ */
+export function tappedStart(from: number, fraction: number): number {
+	const steps = 60 / STEP_MINUTES;
+	const step = Math.min(steps - 1, Math.floor(fraction * steps) || 0);
+	return Math.max(from, Math.floor(from / 60) * 60 + step * STEP_MINUTES);
 }
 
 function twoDigits(n: number): string {
@@ -267,8 +295,9 @@ function inLanes(pieces: readonly (Box & { slot: WeekSlot })[]): WeekItem[] {
  * - A slot that has ended is not drawn, and neither is anything on the eighth day or later; of a
  *   slot that runs from the seventh day into the eighth, only the seventh day's part is.
  *
- * The axis is the same for all seven days (see `axisHours`). Where slots coincide, the viewer's
- * own and agreed calls take the first lane, and equals keep the order of `slots` (see `inLanes`).
+ * The axis is the same for all seven days, and never less than 08–23 (see `axisHours`). Where
+ * slots coincide, the viewer's own and agreed calls take the first lane, and equals keep the
+ * order of `slots` (see `inLanes`).
  */
 export function weekLayout(slots: readonly WeekSlot[], tz: string, now: number): WeekLayout {
 	const today = datePartsInZone(now, tz);
