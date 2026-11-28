@@ -1,9 +1,24 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
-import type { Slot } from '#lib/server/db/schema.ts';
+import {
+	expect,
+	test,
+	type Browser,
+	type CDPSession,
+	type Locator,
+	type Page
+} from '@playwright/test';
+import { eq } from 'drizzle-orm';
+import { slots, type Slot, type User } from '#lib/server/db/schema.ts';
 import { dayOptions } from '#lib/presets.ts';
-import { dayLabel, dayOffset, formatTimeRange } from '#lib/time.ts';
+import {
+	datePartsInZone,
+	dayLabel,
+	dayOffset,
+	formatTimeRange,
+	zonedTimeToUtc
+} from '#lib/time.ts';
+import { tapHours } from '#lib/week-layout.ts';
 import { hydrated } from '../../../e2e/hydration.ts';
-import { befriend, seedSlot, seedUser, signIn } from '../../../e2e/seed.ts';
+import { befriend, seedDb, seedSlot, seedUser, signIn } from '../../../e2e/seed.ts';
 
 // Where a block is drawn, and in which day, is unit-tested in week-layout.spec.ts. These tests
 // are about the screen: that the right slots reach it and nothing else of them, that its links
@@ -60,6 +75,56 @@ function block(page: Page, who: string, slot: Slot, state: string): Locator {
 /** The day field's value for the day of `ms`: "2026-11-28". */
 function dateOf(ms: number): string {
 	return new Date(ms).toISOString().slice(0, 10);
+}
+
+/**
+ * A day's "+", or every day's: "Add a time, Tomorrow". Not the hours of its column, which are
+ * named with their time as well ("Add a time, Tomorrow 18:00").
+ */
+const PLUS = /^Add a time, [^:]*$/;
+
+/** A tappable hour of a day's column, by the day's heading as it is on the page. */
+function hourOf(page: Page, day: string, time: string): Locator {
+	return page
+		.getByRole('region', { name: day, exact: true })
+		.getByRole('link', { name: `Add a time, ${day} ${time}`, exact: true });
+}
+
+/** The day and start an hour's link leads to: `/new?day=2026-11-28&start=18:00`. */
+async function leadsTo(link: Locator): Promise<{ day: string; start: string }> {
+	const found = /\/new\?day=(\d{4}-\d{2}-\d{2})&start=(\d\d:\d\d)$/.exec(
+		(await link.getAttribute('href')) ?? ''
+	);
+	expect(found).not.toBeNull();
+	return { day: found![1], start: found![2] };
+}
+
+function slotsOf(user: User): Slot[] {
+	return seedDb().select().from(slots).where(eq(slots.ownerId, user.id)).all();
+}
+
+/**
+ * Waits until the page has started and has had a frame to settle. The week opens at the present
+ * hour when that is on the grid, so where the page is scrolled to depends on the time of day
+ * until this has passed.
+ */
+async function started(page: Page): Promise<void> {
+	await hydrated(page);
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))));
+}
+
+/** As `started`, and then back at the top: for a test that measures from there. */
+async function startedAtTheTop(page: Page): Promise<void> {
+	await started(page);
+	await page.evaluate(() => window.scrollTo(0, 0));
+}
+
+/** The post screen as it is when opened for a day: the custom row alone. */
+async function expectNoPresets(page: Page): Promise<void> {
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText("I'm free");
+	await expect(page.getByRole('button', { name: /^(Now|Tonight) · / })).toHaveCount(0);
+	await expect(page.getByRole('heading', { level: 2 })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Post' })).toBeVisible();
 }
 
 /**
@@ -196,7 +261,7 @@ test('the "+" on tomorrow opens the post screen with tomorrow picked', async ({
 
 	const add = page
 		.getByRole('region', { name: 'Tomorrow', exact: true })
-		.getByRole('link', { name: 'Add a time, Tomorrow' });
+		.getByRole('link', { name: 'Add a time, Tomorrow', exact: true });
 	const day = /\/new\?day=(\d{4}-\d{2}-\d{2})$/.exec((await add.getAttribute('href')) ?? '')?.[1];
 	expect(day).toBeTruthy();
 	await add.click();
@@ -232,13 +297,51 @@ test('an empty week still shows its seven days, and says so kindly', async ({ pa
 	await expect(days.nth(1)).toHaveText('Tomorrow');
 	// A "+" for every day the post screen offers. The six after today always; today's too, until
 	// late in the evening (23:46), when today has no start time left.
-	await expect(page.getByRole('link', { name: /^Add a time, (?!Today)/ })).toHaveCount(6);
+	await expect(page.getByRole('link', { name: /^Add a time, (?!Today)[^:]*$/ })).toHaveCount(6);
 	const offered = [offeredBefore, dayOptions(Date.now(), 'UTC').length];
-	expect(offered).toContain(await page.getByRole('link', { name: /^Add a time, / }).count());
+	expect(offered).toContain(await page.getByRole('link', { name: PLUS }).count());
 	await expect(page.locator('a[href*="/slots/"]')).toHaveCount(0);
 	// The hours of an empty week.
 	await expect(page.getByText('08:00', { exact: true })).toBeVisible();
 	await expect(page.getByText('23:00', { exact: true })).toBeAttached();
+});
+
+test('every hour the post screen offers is a link in its day, in a list of its own and out of the Tab order', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	befriend(ana, seedUser({ displayName: 'Bob' }));
+	await signIn(context, ana);
+	/** How many hours of today can be tapped at `now`: none that have passed. */
+	const leftToday = (now: number) => {
+		const [first] = dayOptions(now, 'UTC');
+		return first.label === 'Today' ? tapHours(8, 23, first.firstStart).length : 0;
+	};
+	const before = leftToday(Date.now());
+
+	await page.goto('/week');
+
+	// Tomorrow: the fifteen hours of the grid, 08:00 to 22:00, each named with its day and time.
+	const tomorrow = page.getByRole('region', { name: 'Tomorrow', exact: true });
+	const hours = tomorrow.getByRole('list', { name: 'Add a time, Tomorrow, by hour' });
+	await expect(hours.getByRole('link')).toHaveCount(15);
+	await expect(hours.getByRole('link').first()).toHaveAccessibleName('Add a time, Tomorrow 08:00');
+	await expect(hours.getByRole('link').last()).toHaveAccessibleName('Add a time, Tomorrow 22:00');
+	const link = hourOf(page, 'Tomorrow', '18:00');
+	expect(await leadsTo(link)).toMatchObject({ start: '18:00' });
+	// After the day's own "+", which stays the one link the Tab key stops at.
+	await expect(tomorrow.getByRole('link').first()).toHaveAccessibleName('Add a time, Tomorrow');
+	for (const hour of await hours.getByRole('link').all()) {
+		await expect(hour).toHaveAttribute('tabindex', '-1');
+	}
+
+	// The same on the five days after. Today has only the hours that have not passed.
+	const all = page.getByRole('link', { name: /^Add a time, .*\d\d:\d\d$/ });
+	const today = page.getByRole('link', { name: /^Add a time, Today \d\d:\d\d$/ });
+	const counted = await today.count();
+	expect([before, leftToday(Date.now())]).toContain(counted);
+	await expect(all).toHaveCount(6 * 15 + counted);
 });
 
 test('someone with no friends yet is told how to start, above their own slots', async ({
@@ -258,9 +361,9 @@ test('someone with no friends yet is told how to start, above their own slots', 
 	);
 	await expect(page.getByText(NOBODY)).toHaveCount(0);
 	await expect(page.getByRole('heading', { level: 2 })).toHaveCount(7);
-	await expect(dayOf(page, mine.startsAt).getByRole('link').last()).toHaveAccessibleName(
-		blockName('You', mine, 'open')
-	);
+	await expect(
+		dayOf(page, mine.startsAt).locator('a[href*="/slots/"]').last()
+	).toHaveAccessibleName(blockName('You', mine, 'open'));
 });
 
 test('a new slot appears within 30 seconds, without reloading', async ({ page, context }) => {
@@ -339,6 +442,7 @@ test.describe('on a 375 px phone', () => {
 		await signIn(context, ana);
 
 		await page.goto('/week');
+		await started(page);
 
 		// Three whole days and part of the fourth.
 		const days = page.getByRole('region');
@@ -355,10 +459,11 @@ test.describe('on a 375 px phone', () => {
 			375
 		);
 
-		// Every link in the grid is at least 44 px each way, in text of the smallest regular size.
+		// Every link in the grid is at least 44 px each way, in text of the smallest regular size:
+		// the day's "+", its five blocks, and the fifteen hours behind them.
 		const column = dayOf(page, short.startsAt);
 		const links = column.getByRole('link');
-		await expect(links).toHaveCount(6);
+		await expect(links).toHaveCount(6 + 15);
 		for (const link of await links.all()) {
 			const box = await boxOf(link);
 			expect(box.width).toBeGreaterThanOrEqual(44);
@@ -400,13 +505,11 @@ test.describe('on a 375 px phone', () => {
 		befriend(ana, seedUser({ displayName: 'Bob' }));
 		await signIn(context, ana);
 		await page.goto('/week');
-		await hydrated(page);
-		// The "+" of each day after today (today's is not there late in the evening).
+		await startedAtTheTop(page);
+		// The "+" of each day after today (today's is not there late in the evening). The hours
+		// under each are not stops for the Tab key: it goes from one day's "+" to the next.
 		const add = (day: number) =>
-			page
-				.getByRole('region')
-				.nth(day)
-				.getByRole('link', { name: /^Add a time, / });
+			page.getByRole('region').nth(day).getByRole('link', { name: PLUS });
 		const scrolledDown = () => page.evaluate(() => window.scrollY);
 
 		// The fourth day is a sliver at the right edge.
@@ -449,7 +552,7 @@ test.describe('on a 375 px phone', () => {
 			seedSlot(bob, { startsAt: dayAt(1, 14), endsAt: dayAt(1, 20) });
 			await signIn(context, ana);
 			await page.goto('/week');
-			await hydrated(page);
+			await startedAtTheTop(page);
 
 			const nav = page.getByRole('navigation', { name: 'Main' });
 			const items = nav.getByRole('link');
@@ -471,7 +574,8 @@ test.describe('on a 375 px phone', () => {
 			}
 			expect(freeBox.x + freeBox.width).toBeLessThanOrEqual(375);
 
-			// What is under each of them: itself on top, and (under at least one) a block of the grid.
+			// What is under each of them: itself on top, and (under at least one) a block of the grid
+			// and an hour that could be tapped.
 			const stacks = await Promise.all(
 				[...(await items.all()), free].map((link) =>
 					link.evaluate((element) => {
@@ -479,13 +583,15 @@ test.describe('on a 375 px phone', () => {
 						const under = document.elementsFromPoint(x + width / 2, y + height / 2);
 						return {
 							onTop: under[0] === element || element.contains(under[0]),
-							overBlock: under.some((found) => found.matches('a[href*="/slots/"]'))
+							overBlock: under.some((found) => found.matches('a[href*="/slots/"]')),
+							overHour: under.some((found) => found.matches('a[href*="start="]'))
 						};
 					})
 				)
 			);
 			expect(stacks.every((stack) => stack.onTop)).toBe(true);
 			expect(stacks.some((stack) => stack.overBlock)).toBe(true);
+			expect(stacks.some((stack) => stack.overHour)).toBe(true);
 
 			await expectFreeButtonClearAtPageEnd(page);
 
@@ -511,6 +617,7 @@ test.describe('on a wide screen', () => {
 		await signIn(context, ana);
 
 		await page.goto('/week');
+		await started(page);
 
 		const days = page.getByRole('region');
 		await expect(days).toHaveCount(7);
@@ -545,6 +652,7 @@ test.describe('on a wide screen', () => {
 			seedSlot(bob, { startsAt: dayAt(6, 20) });
 			await signIn(context, ana);
 			await page.goto('/week');
+			await started(page);
 
 			const free = page.getByRole('link', { name: "I'm free", exact: true });
 			const nav = page.getByRole('navigation', { name: 'Main' });
@@ -602,6 +710,387 @@ test.describe('on a wide screen', () => {
 	}
 });
 
+type Point = { x: number; y: number };
+
+/**
+ * A point of a link, `down` of the way from its top edge, once the link is in the middle of the
+ * screen: clear of the bar and of the "I'm free" button, wherever the page opened.
+ */
+async function pointOn(link: Locator, down = 0.5): Promise<Point> {
+	await link.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+	const box = await boxOf(link);
+	return { x: box.x + box.width / 2, y: box.y + box.height * down };
+}
+
+/**
+ * A finger put down at `from`, dragged to `to` and lifted, as the browser itself gets it from a
+ * touch screen: it decides what the gesture was. (Playwright's own touch screen only taps.)
+ */
+async function swipe(touch: CDPSession, from: Point, to: Point): Promise<void> {
+	const steps = 10;
+	await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] });
+	for (let step = 1; step <= steps; step++) {
+		const at = {
+			x: from.x + ((to.x - from.x) * step) / steps,
+			y: from.y + ((to.y - from.y) * step) / steps
+		};
+		await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [at] });
+	}
+	await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+}
+
+/** Waits until something that scrolls has come to rest (two readings alike), and says where. */
+async function atRest(read: () => Promise<number>): Promise<number> {
+	let last = NaN;
+	await expect
+		.poll(
+			async () => {
+				const now = await read();
+				const still = now === last;
+				last = now;
+				return still;
+			},
+			{ intervals: [200] }
+		)
+		.toBe(true);
+	return last;
+}
+
+test.describe('on a 375 px phone with a touch screen', () => {
+	test.use({ viewport: { width: 375, height: 740 }, hasTouch: true });
+
+	test('a tap on an empty time tomorrow opens the post screen on that day and quarter-hour, for one hour, without the "Now" buttons; Post makes that slot', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		befriend(ana, seedUser({ displayName: 'Bob' }));
+		await signIn(context, ana);
+		await page.goto('/week');
+		await started(page);
+
+		const link = hourOf(page, 'Tomorrow', '18:00');
+		const { day } = await leadsTo(link);
+		// A little past the middle of the hour: 18:36, which is the quarter that began at 18:30.
+		const at = await pointOn(link, 0.6);
+		await page.touchscreen.tap(at.x, at.y);
+
+		await expect(page).toHaveURL(`/new?day=${day}&start=18:30`);
+		await expectNoPresets(page);
+		await expect(page.getByLabel('Day')).toHaveValue(day);
+		await expect(page.getByLabel('Start')).toHaveValue('18:30');
+		await expect(page.getByLabel('For', { exact: true })).toHaveValue('60');
+		await expect(page.getByLabel('Note')).toHaveValue('');
+
+		await page.getByRole('button', { name: 'Post' }).click();
+
+		await expect(page).toHaveURL(/\/slots\/[\w-]+\?posted=1$/);
+		const startsAt = Date.parse(`${day}T18:30:00Z`);
+		expect(slotsOf(ana)).toMatchObject([
+			{ startsAt, endsAt: startsAt + 60 * 60 * 1000, note: null, status: 'open' }
+		]);
+	});
+
+	test('a finger that scrolls the grid sideways, or the page up and down, from an empty time opens nothing; a tap on the same time does', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		befriend(ana, seedUser({ displayName: 'Bob' }));
+		await signIn(context, ana);
+		await page.goto('/week');
+		await started(page);
+		// Every click the page gets, whatever it lands on, and every page it goes to.
+		await page.evaluate(() => {
+			document.documentElement.dataset.clicks = '0';
+			addEventListener(
+				'click',
+				() => {
+					const seen = document.documentElement.dataset;
+					seen.clicks = String(Number(seen.clicks) + 1);
+				},
+				true
+			);
+		});
+		const clicks = () => page.evaluate(() => Number(document.documentElement.dataset.clicks));
+		let navigations = 0;
+		page.on('framenavigated', () => navigations++);
+		const touch = await context.newCDPSession(page);
+		const link = hourOf(page, 'Tomorrow', '16:00');
+		const { day } = await leadsTo(link);
+		const sideways = () => page.locator('.scroller').evaluate((grid) => grid.scrollLeft);
+		const down = () => page.evaluate(() => window.scrollY);
+
+		// Sideways: the days slide along, so the finger really was on the grid.
+		let from = await pointOn(link);
+		expect(await sideways()).toBe(0);
+		await swipe(touch, from, { x: from.x - 180, y: from.y });
+		// Once the days have snapped into place.
+		expect(await atRest(sideways)).toBeGreaterThan(0);
+		expect(await clicks()).toBe(0);
+
+		// Up and down, from the same empty time, with the days back where they were.
+		await page.locator('.scroller').evaluate((grid) => (grid.scrollLeft = 0));
+		await expect.poll(sideways).toBe(0);
+		from = await pointOn(link);
+		const before = await down();
+		expect(before).toBeGreaterThan(150);
+		await swipe(touch, from, { x: from.x, y: from.y + 150 });
+		expect(await atRest(down)).toBeLessThan(before);
+		expect(await clicks()).toBe(0);
+		expect(navigations).toBe(0);
+		await expect(page).toHaveURL('/week');
+
+		// The same finger on the same hour, without moving: that is a tap. (A little past the
+		// middle of the hour, clear of the line between two quarters.)
+		const at = await pointOn(link, 0.6);
+		await page.touchscreen.tap(at.x, at.y);
+
+		await expect(page).toHaveURL(`/new?day=${day}&start=16:30`);
+	});
+
+	test('a block and "+N more" lie over the hours and keep their taps', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		const [bob, mira, niko] = ['Bob', 'Mira', 'Niko'].map((displayName) => {
+			const friend = seedUser({ displayName });
+			befriend(ana, friend);
+			return friend;
+		});
+		const alone = seedSlot(bob, { startsAt: dayAt(1, 10) });
+		// Three at once: one is drawn, the rest are "+2 more".
+		for (const friend of [bob, mira, niko]) seedSlot(friend, { startsAt: dayAt(1, 14) });
+		await signIn(context, ana);
+		await page.goto('/week');
+		await started(page);
+
+		const column = dayOf(page, alone.startsAt);
+		const mine = block(page, 'Bob', alone, 'open');
+		const more = column.getByRole('link', { name: '2 more, see the feed' });
+		for (const link of [mine, more]) {
+			const at = await pointOn(link);
+			const under = await page.evaluate(
+				({ x, y }) =>
+					document
+						.elementsFromPoint(x, y)
+						.map((found) => found.closest('a')?.getAttribute('href') ?? ''),
+				at
+			);
+			// The link itself is what a tap there lands on, and an hour is behind it.
+			expect(under[0]).toBe(await link.getAttribute('href'));
+			expect(under.some((href) => href.includes('start='))).toBe(true);
+		}
+
+		const at = await pointOn(mine);
+		await page.touchscreen.tap(at.x, at.y);
+
+		await expect(page).toHaveURL(`/slots/${alone.id}`);
+	});
+});
+
+test.describe('with a mouse or the keyboard', () => {
+	test.use({ viewport: { width: 1280, height: 800 } });
+
+	test('pressing an empty time shows a faint band from the quarter-hour pressed; letting go opens the post screen on it', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		befriend(ana, seedUser({ displayName: 'Bob' }));
+		await signIn(context, ana);
+		await page.goto('/week');
+		await started(page);
+
+		const link = hourOf(page, 'Tomorrow', '12:00');
+		const { day } = await leadsTo(link);
+		const band = () =>
+			link.evaluate((element) => {
+				const drawn = getComputedStyle(element, '::after');
+				return {
+					shown: drawn.content !== 'none',
+					// How far down the hour it starts, in quarters.
+					quarter: (parseFloat(drawn.top) / element.getBoundingClientRect().height) * 4,
+					colour: drawn.backgroundColor
+				};
+			});
+		expect((await band()).shown).toBe(false);
+
+		// Nine tenths of the way down the hour: 12:54, in the quarter that began at 12:45.
+		const at = await pointOn(link, 0.9);
+		await page.mouse.move(at.x, at.y);
+		await page.mouse.down();
+
+		const pressed = await band();
+		expect(pressed.shown).toBe(true);
+		expect(pressed.quarter).toBeCloseTo(3, 1);
+		// As faint as an open slot's block: the accent's soft colour.
+		expect(pressed.colour).toBe(
+			await page.evaluate(() => {
+				const probe = document.querySelector('.app')!.appendChild(document.createElement('i'));
+				probe.style.backgroundColor = 'var(--color-accent-soft)';
+				const colour = getComputedStyle(probe).backgroundColor;
+				probe.remove();
+				return colour;
+			})
+		);
+
+		await page.mouse.up();
+
+		await expect(page).toHaveURL(`/new?day=${day}&start=12:45`);
+		await expectNoPresets(page);
+		await expect(page.getByLabel('Start')).toHaveValue('12:45');
+	});
+
+	test('an hour opened without a pointer (the keyboard, a screen reader) starts on the hour its name says', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		befriend(ana, seedUser({ displayName: 'Bob' }));
+		await signIn(context, ana);
+		await page.goto('/week');
+		await started(page);
+
+		const link = hourOf(page, 'Tomorrow', '18:00');
+		const { day } = await leadsTo(link);
+		await link.focus();
+		await page.keyboard.press('Enter');
+
+		await expect(page).toHaveURL(`/new?day=${day}&start=18:00`);
+		await expect(page.getByLabel('Start')).toHaveValue('18:00');
+	});
+});
+
+/**
+ * A zone in which it is `hour` o'clock and some minutes right now. The server draws the "now"
+ * line by its own clock in the viewer's zone, so the way to have the line at a known hour is to
+ * be somewhere it is that hour. (If the hour turns while the test runs, it is the next one.)
+ */
+function zoneWhereItIs(hour: number): string {
+	// From twelve hours behind UTC to eleven ahead.
+	const ahead = ((hour - new Date().getUTCHours() + 36) % 24) - 12;
+	// By the names' own rule, "Etc/GMT-3" is three hours AHEAD of UTC.
+	return ahead === 0 ? 'UTC' : `Etc/GMT${ahead > 0 ? '-' : '+'}${Math.abs(ahead)}`;
+}
+
+test.describe('where the week opens, on a 375 px phone', () => {
+	const PHONE = { width: 375, height: 740 };
+	const scrolledTo = (page: Page) => page.evaluate(() => window.scrollY);
+	/** How far down the screen the "now" line is, as a share of the screen's height. */
+	const nowAt = async (page: Page) => (await boxOf(page.locator('.now'))).y / PHONE.height;
+
+	/** That hour of the day `days` after today, on the clocks of the zone. */
+	function inZone(tz: string, days: number, hour: number): number {
+		const today = datePartsInZone(Date.now(), tz);
+		return zonedTimeToUtc({ ...today, day: today.day + days, hour, minute: 0 }, tz);
+	}
+
+	/**
+	 * Ana's week, read where it is `hour` o'clock. A friend's slot tomorrow morning keeps the
+	 * "nobody's free" card off the page, so that nothing above the grid changes when another
+	 * slot arrives.
+	 */
+	async function weekAt(
+		browser: Browser,
+		hour: number
+	): Promise<{ page: Page; bob: User; tz: string }> {
+		const tz = zoneWhereItIs(hour);
+		const ana = seedUser({ displayName: 'Ana', tz });
+		const bob = seedUser({ displayName: 'Bob', tz });
+		befriend(ana, bob);
+		seedSlot(bob, { startsAt: inZone(tz, 1, 10) });
+		const context = await browser.newContext({ viewport: PHONE, timezoneId: tz });
+		await signIn(context, ana);
+		return { page: await context.newPage(), bob, tz };
+	}
+
+	test('in the afternoon, at the present hour: the "now" line about a quarter of the way down the screen', async ({
+		browser
+	}) => {
+		const { page } = await weekAt(browser, 13);
+		await page.goto('/week');
+		await started(page);
+
+		// From the top the line would be well past the middle of the screen.
+		expect(await scrolledTo(page)).toBeGreaterThan(100);
+		const at = await nowAt(page);
+		expect(at).toBeGreaterThan(0.2);
+		expect(at).toBeLessThan(0.3);
+		// Up and down only: the days have not moved.
+		expect(await page.locator('.scroller').evaluate((grid) => grid.scrollLeft)).toBe(0);
+		await page.context().close();
+	});
+
+	test('in the evening, as far down as the page goes: the present hour is on screen, above the bar', async ({
+		browser
+	}) => {
+		const { page } = await weekAt(browser, 20);
+		await page.goto('/week');
+		await started(page);
+
+		// The grid ends at 23:00, so the line cannot come up to a quarter of the way: the page is
+		// at its end, and the line where that leaves it.
+		const end = await page.evaluate(
+			() => document.documentElement.scrollHeight - window.innerHeight
+		);
+		expect(end).toBeGreaterThan(300);
+		expect(await scrolledTo(page)).toBeCloseTo(end, 0);
+		const line = await boxOf(page.locator('.now'));
+		const bar = await boxOf(page.getByRole('navigation', { name: 'Main' }));
+		expect(line.y).toBeGreaterThan(PHONE.height / 4);
+		expect(line.y).toBeLessThan(bar.y);
+		await page.context().close();
+	});
+
+	test('the 30-second refresh leaves the page where it is, and so does a refresh after the person has scrolled', async ({
+		browser
+	}) => {
+		const { page, bob, tz } = await weekAt(browser, 20);
+		// The clock is stopped before the page loads, so nothing on it moves but by this test.
+		await openWithClockStopped(page, '/week');
+		await expect.poll(() => scrolledTo(page)).toBeGreaterThan(300);
+		const opened = await scrolledTo(page);
+
+		const first = seedSlot(bob, { startsAt: inZone(tz, 2, 10) });
+		await page.clock.fastForward(30_000);
+		await expect(page.locator(`a[href$="/slots/${first.id}"]`)).toBeAttached();
+		expect(await scrolledTo(page)).toBe(opened);
+
+		// Back up to the morning, by hand.
+		await page.evaluate(() => window.scrollTo(0, 40));
+		const second = seedSlot(bob, { startsAt: inZone(tz, 3, 10) });
+		await page.clock.fastForward(30_000);
+		await expect(page.locator(`a[href$="/slots/${second.id}"]`)).toBeAttached();
+		expect(await scrolledTo(page)).toBe(40);
+		await page.context().close();
+	});
+
+	test('a page the person scrolled before its scripts started stays where they put it', async ({
+		browser
+	}) => {
+		const { page } = await weekAt(browser, 20);
+		let letThrough!: () => void;
+		const held = new Promise<void>((resolve) => (letThrough = resolve));
+		await page.route(/\/_app\/.*\.js$/, async (route) => {
+			await held;
+			await route.continue();
+		});
+		await page.goto('/week', { waitUntil: 'commit' });
+		await expect(page.locator('.now')).toBeAttached();
+		// The page as it arrives is at the top.
+		expect(await scrolledTo(page)).toBe(0);
+		await page.evaluate(() => window.scrollTo(0, 60));
+
+		letThrough();
+		await started(page);
+
+		expect(await scrolledTo(page)).toBe(60);
+		await page.context().close();
+	});
+});
+
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
 	test.use({ javaScriptEnabled: false });
 
@@ -622,9 +1111,36 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await expect(link).toBeVisible();
 		await expect(link).toHaveAttribute('href', new RegExp(`^\\.?/slots/${slot.id}$`));
 
-		await column.getByRole('link', { name: /^Add a time, / }).click();
+		await column.getByRole('link', { name: PLUS }).click();
 
 		await expect(page).toHaveURL(`/new?day=${dateOf(slot.startsAt)}`);
 		await expect(page.getByLabel('Day')).toHaveValue(dateOf(slot.startsAt));
+	});
+
+	test('an hour of a day is a plain link to the post screen starting on that hour: that day, one hour, no "Now" buttons, and Post makes the slot', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		befriend(ana, seedUser({ displayName: 'Bob' }));
+		await signIn(context, ana);
+		await page.goto('/week');
+
+		const link = hourOf(page, 'Tomorrow', '18:00');
+		const { day, start } = await leadsTo(link);
+		expect(start).toBe('18:00');
+		await link.click();
+
+		await expect(page).toHaveURL(`/new?day=${day}&start=18:00`);
+		await expectNoPresets(page);
+		await expect(page.getByLabel('Day')).toHaveValue(day);
+		await expect(page.getByLabel('Start')).toHaveValue('18:00');
+		await expect(page.getByLabel('For', { exact: true })).toHaveValue('60');
+
+		await page.getByRole('button', { name: 'Post' }).click();
+
+		await expect(page).toHaveURL(/\/slots\/[\w-]+\?posted=1$/);
+		const startsAt = Date.parse(`${day}T18:00:00Z`);
+		expect(slotsOf(ana)).toMatchObject([{ startsAt, endsAt: startsAt + 60 * 60 * 1000 }]);
 	});
 });
