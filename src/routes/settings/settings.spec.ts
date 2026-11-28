@@ -92,13 +92,14 @@ describe('/settings ?/profile', () => {
 
 		const refused = await post('profile', here, { displayName: 'Bob K', phone: '555 0123' });
 
-		expect(refused.status).toBe(400);
-		expect(refused.data).toMatchObject({
-			typed: { phone: '555 0123' },
-			errors: { phone: expect.any(String) },
-			profile: { displayName: 'Bob K', phone: '+15550100' }
+		expect(refused).toEqual({
+			status: 400,
+			data: {
+				typed: { phone: '555 0123' },
+				errors: { phone: 'Add your country code, e.g. +44' },
+				profile: { displayName: 'Bob K', phone: '+15550100' }
+			}
 		});
-		expect(refused.data.typed).not.toHaveProperty('displayName');
 	});
 
 	it('answers with no number as an empty one', async () => {
