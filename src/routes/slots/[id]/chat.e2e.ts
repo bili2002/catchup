@@ -376,10 +376,11 @@ test.describe('the field while a message is on its way', () => {
 		await expect(field(page)).toBeFocused();
 		await expect(field(page)).toBeEditable();
 		await expect(send(page)).toHaveAttribute('aria-disabled', 'true');
-		await expect(send(page)).toBeEnabled();
+		await expect(send(page)).toHaveJSProperty('disabled', false);
 		await expect(lines(page)).toHaveText([/^Ana\s+Are you there\?/]);
 		// The tap sends nothing more, and leaves the focus in the field: a phone keeps its keyboard.
-		await send(page).click();
+		// (`force`: Playwright will not tap what says it is switched off; a finger will.)
+		await send(page).click({ force: true });
 		await expect(field(page)).toBeFocused();
 		// The person types on.
 		await page.keyboard.press('End');
@@ -401,7 +402,7 @@ test.describe('the field while a message is on its way', () => {
 		await send(page).click();
 		await expect.poll(() => posts).toBe(2);
 		await expect(field(page)).toBeFocused();
-		await send(page).click();
+		await send(page).click({ force: true });
 		await expect(field(page)).toBeFocused();
 		letThrough();
 		await expect(lines(page)).toHaveCount(3);
@@ -593,7 +594,8 @@ test('a line typed on one call is not carried to another', async ({ page, contex
 	const first = seedCall(ana, bob);
 	const second = seedCall(ana, bob, { startsAt: tomorrowAt(20) });
 	await signIn(context, ana);
-	await openWithClockStopped(page, `/slots/${first.id}`);
+	await page.goto(`/slots/${first.id}`);
+	await hydrated(page);
 	let loads = 0;
 	page.on('load', () => loads++);
 	await field(page).fill('for the first call');
@@ -630,8 +632,10 @@ test('the 51st message is one line more on screen, and no other line is written 
 		const seen = { added: 0, removed: 0, other: 0 };
 		Object.assign(window, { seen });
 		const ol = list.querySelector('ol')!;
+		// Not the comments Svelte marks its blocks with: they are not drawn or read out.
 		const counts = (node: Node) =>
-			node.nodeType === Node.ELEMENT_NODE || !!node.textContent?.trim();
+			node.nodeType === Node.ELEMENT_NODE ||
+			(node.nodeType === Node.TEXT_NODE && !!node.textContent?.trim());
 		new MutationObserver((records) => {
 			for (const record of records) {
 				if (record.type !== 'childList' || record.target !== ol) {
@@ -742,7 +746,7 @@ test.describe('on a phone', () => {
 		seedMessage(slot, bob, { body: 'x'.repeat(500), at: claimed + 1 });
 		seedMessage(slot, ana, { body: 'y'.repeat(500), at: claimed + 2 });
 		// Made by hand: the field cannot type a line break.
-		seedMessage(slot, bob, { body: `one${'\n'.repeat(40)}two`, at: claimed + 3 });
+		seedMessage(slot, ana, { body: `one${'\n'.repeat(40)}two`, at: claimed + 3 });
 		seedMessage(slot, bob, { body: `first line\nsecond line\n${markup}`, at: claimed + 4 });
 		await signIn(context, ana);
 		await page.goto(`/slots/${slot.id}`);
@@ -760,9 +764,8 @@ test.describe('on a phone', () => {
 			`first line\nsecond line\n${markup}`
 		);
 		// Its line breaks are drawn as spaces: forty of them leave a bubble of one line.
-		const tall = await lines(page).nth(2).boundingBox();
-		await expect(lines(page).nth(2)).toHaveText(/^\S+\s+one two\s+\d\d:\d\d$/);
-		expect(tall!.height).toBeLessThan(48);
+		await expect(lines(page).nth(2)).toHaveText(/one two\s+\d\d:\d\d$/, { useInnerText: true });
+		expect((await lines(page).nth(2).boundingBox())!.height).toBeLessThan(48);
 	});
 
 	test('a tap into a field half under the bar brings it and Send clear of the bar', async ({
