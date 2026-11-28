@@ -98,14 +98,10 @@ Checked against the installed packages; trust these over memory.
   rate limits with `clientAddress(event)` from `#lib/server/client-address.ts`.
 - **Database:** Drizzle `migrate()` works on `:memory:`; with better-sqlite3 `.run().changes` is
   synchronous. better-sqlite3 13 ships prebuilt binaries, but `npm ci` still tries to compile it
-  unless given `--ignore-scripts` (the Docker image uses that flag; this box works without it
-  only because Python is installed). An `immediate` transaction nested in a deferred one that has
+  unless given `--ignore-scripts` (the Docker image uses that flag). An `immediate` transaction nested in a deferred one that has
   already read is silently a savepoint with no lock, and can throw `SQLITE_BUSY_SNAPSHOT`.
 - **Build:** adapter-node bundles everything except `dependencies` (`better-sqlite3`, `web-push`);
   `build/` does not contain `drizzle/`. `web-push` 4 has named ESM exports only.
-- **Playwright:** `click()` waits for a button with `aria-disabled="true"` to be enabled, so a
-  second tap times out: a double tap is `dblclick()`. Under a stopped page clock
-  `requestAnimationFrame` never fires: poll instead.
 - The share and clipboard browser APIs need a secure context, which the plain-http tailnet dev
   address is not.
 
@@ -136,8 +132,8 @@ Each of these was a review finding at least once.
     (`ConfirmDetails`), values typed before hydration kept. Scripted posts use `enhanceInPlace`.
   - A query parameter the form needs (`next`, `day`) goes in a hidden field and comes back in the
     refusal: the answer is at the action's address.
-  - What a person edits or opens is `$state` and bound, never an attribute from `form` or `data`;
-    a `<details>` binds nothing (`ConfirmDetails`) or seeds from the server-drawn element.
+  - What a person edits or opens is `$state` and bound (see the Svelte 5 fact above); a
+    `<details>` binds nothing (`ConfirmDetails`) or seeds from the server-drawn element.
   - With several forms on a page, read each answer from its own `result` (`ondone`), not `form`;
     seed fields from the action's answer (return the stored row), never from `data` after an
     await (`ServerField`).
@@ -147,12 +143,18 @@ Each of these was a review finding at least once.
   taps above the sticky bottom bar.
 - **Push:** `notify*` return at once and never throw; recipients are chosen through
   `getSlotForViewer` (chat: `listMessages`) at send time; endpoint URLs and keys are never logged
-  or returned. Anything put on a lock screen goes through `lockScreenText` (display names are not
-  sanitised). Chat uses its own tag and topic, never the slot's.
+  or returned. Text for a lock screen goes through `lockScreenText` (`push/messages.ts`); today
+  only the chat notification does, and other titles carry display names as stored until #42
+  lands. Pass any new text through it. Chat uses its own tag and topic, never the slot's.
 - **Browser tests**
   - One server, one database and one in-memory rate limiter serve every test: never
-    browser-test a limit. Wrong sign-ins are budgeted (two per run, `e2e/accounts.ts`); so are
-    dead invite links and wrong sign-in codes. A tap that hashes uses `tapAndWait`/`HASH_TIMEOUT`.
+    browser-test a limit. Wrong sign-ins (`e2e/accounts.ts`), dead invite links
+    (`e2e/hydration.ts`) and wrong sign-in codes (`src/routes/settings/install/install.e2e.ts`)
+    each have a budget written beside them: count before adding one. A tap that hashes uses
+    `tapAndWait`/`HASH_TIMEOUT`.
+  - Playwright's `click()` waits for a button with `aria-disabled="true"` to be enabled, so a
+    second tap times out: a double tap is `dblclick()`. Under a stopped page clock
+    `requestAnimationFrame` never fires: poll instead.
   - The server has real VAPID keys and a real sender: a test person with a subscription row
     never has a friend or a slot, and every subscription is deleted after its test (`e2e/push.ts`).
   - Test forms under a held response (`holdPosts`) and `context.setOffline(true)`; `holdScripts`

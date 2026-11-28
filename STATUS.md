@@ -44,7 +44,8 @@ verification on real phones, then promotion to `main`.
 - **Integrated build:** `./deploy.sh develop` builds `origin/develop` from a fresh clone, backs up
   the database to `~/catchup-backups/`, restarts the `catchup` container on `127.0.0.1:8083` and
   verifies it (`/health` 200; a form post with the public address as `Origin` accepted, another
-  `Origin` refused). On failure it rolls back the image and the database.
+  `Origin` refused). If `/health` fails it rolls back the image and the database; if an `Origin`
+  check fails it stops with the new container left running.
 - **Public address:** https://serverche.tail8236e9.ts.net:10000 (Tailscale Funnel on; `/health`
   answered 200 there on 2026-11-28). Form posts are accepted only through this address.
 - **First account:** `<public address>/join/<SETUP_TOKEN>`, the token in `~/.config/catchup.env`;
