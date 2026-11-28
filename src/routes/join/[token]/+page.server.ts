@@ -45,9 +45,6 @@ function invite(event: RequestEvent, now: number): Exclude<InviteLookup, { kind:
  *   it (somebody who signed in from a shared slot link ends on the slot), otherwise told so.
  * - `invalid`: no such link.
  *
- * `signInNext` is where "Already joined? Sign in" comes back to after signing in: this link,
- * with its `next`. Only for a signed-out visitor of a link that exists.
- *
  * `preview` is the card a chat app draws when this screen was reached from a shared slot link
  * (`next` is that slot's page): present only while the slot is the inviter's own, open and not
  * over, and the only thing here that comes from a slot. See `sharePreview`.
@@ -57,11 +54,9 @@ export const load: PageServerLoad = (event) => {
 	const found = invite(event, now);
 	const me = event.locals.user;
 	const next = safeNext(event.url.searchParams.get('next'));
-	const here = event.url.pathname + (next === '/' ? '' : `?next=${encodeURIComponent(next)}`);
 	const page = {
 		inviterName: found.kind === 'friend' ? found.inviter.displayName : null,
 		next,
-		signInNext: !me && found.kind === 'friend' ? here : null,
 		preview:
 			found.kind === 'friend'
 				? sharePreview(getDb(), sharedSlotId(next), found.inviter.id, now)
@@ -85,9 +80,12 @@ export const load: PageServerLoad = (event) => {
 /**
  * What a refused post gets back: the name and username as typed, the field the reason is about
  * (`null` when it is about none) and the reason. Never the password.
+ *
+ * And `next`: the page that shows a refusal is at the action's address, which has no `?next=`,
+ * so the form would otherwise forget where its link was going.
  */
 function refusal(
-	typed: { name: string; username: string },
+	typed: { name: string; username: string; next: string },
 	field: CredentialField | null,
 	code: string,
 	message: string
@@ -95,6 +93,7 @@ function refusal(
 	return {
 		name: typed.name,
 		username: usernameAsTyped(typed.username),
+		next: typed.next,
 		field,
 		code,
 		message
@@ -112,8 +111,8 @@ export const actions: Actions = {
 		const db = getDb();
 		const found = invite(event, now);
 		const form = await event.request.formData();
-		const typed = { name: text(form, 'name'), username: text(form, 'username') };
 		const next = safeNext(text(form, 'next'));
+		const typed = { name: text(form, 'name'), username: text(form, 'username'), next };
 		if (found.kind === 'unknown') {
 			return fail(404, refusal(typed, null, 'invite_invalid', INVITE_INVALID_MESSAGE));
 		}
@@ -160,7 +159,7 @@ export const actions: Actions = {
 		if (found.kind !== 'friend') {
 			return fail(
 				404,
-				refusal({ name: '', username: '' }, null, 'invite_invalid', INVITE_INVALID_MESSAGE)
+				refusal({ name: '', username: '', next }, null, 'invite_invalid', INVITE_INVALID_MESSAGE)
 			);
 		}
 

@@ -7,6 +7,10 @@
 
 	let { data, form }: PageProps = $props();
 
+	// Where to go once signed in. A refusal is shown at the action's address, which has no
+	// `?next=` for the load to read: the refusal brings it back.
+	const next = $derived(form?.next ?? data.next);
+
 	// The page has two forms, and `form` holds the answer to whichever was posted last: a refused
 	// code comes back with `typed`, a refused username and password with `username`.
 	const codeRefused = $derived(form?.typed !== undefined);
@@ -43,7 +47,7 @@
 			}
 		})}
 	>
-		<input type="hidden" name="next" value={data.next} />
+		<input type="hidden" name="next" value={next} />
 		<UsernameField value={form?.username ?? ''} />
 		<PasswordField
 			bind:field={passwordField}
@@ -80,7 +84,7 @@
 				}
 			})}
 		>
-			<input type="hidden" name="next" value={data.next} />
+			<input type="hidden" name="next" value={next} />
 			<p class="muted">Get one in Settings → Install Catchup, where you're signed in.</p>
 			<div class="field">
 				<label for="code">Sign-in code</label>

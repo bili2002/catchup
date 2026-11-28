@@ -1,9 +1,10 @@
 import { expect, test } from '@playwright/test';
 import { eq } from 'drizzle-orm';
 import { ACCENT_COOKIE, findAccent } from '#lib/accent.ts';
-import { deviceLinks, sessions, users, type User } from '#lib/server/db/schema.ts';
+import { deviceLinks, passwords, sessions, users, type User } from '#lib/server/db/schema.ts';
+import { PASSWORD, signInWith, uniqueUsername } from '../../../e2e/accounts.ts';
 import { hydrated } from '../../../e2e/hydration.ts';
-import { seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
+import { FIXTURE_PASSWORD, seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
 
 function stored(user: User) {
 	return seedDb().select().from(users).where(eq(users.id, user.id)).get()!;
@@ -255,6 +256,141 @@ test('a profile post that leaves a field out leaves that field alone, and a reac
 	});
 });
 
+/** The offer made to somebody who joined before there were passwords, on the feed and in Settings. */
+const OFFER = 'Choose a username and password to sign in on any device';
+
+test('somebody who joined before passwords is offered to choose a username and password on the feed and in Settings, does so, and can sign in with them elsewhere', async ({
+	page,
+	context,
+	browser
+}) => {
+	const mira = seedUser({ displayName: 'Mira' });
+	const taken = uniqueUsername('bob');
+	seedUser({ displayName: 'Bob', username: taken });
+	const username = uniqueUsername('mira');
+	await signIn(context, mira);
+
+	// It does not stand in the way: the feed is all there, with the offer on top.
+	await page.goto('/');
+	await hydrated(page);
+	await expect(page.getByRole('heading', { name: 'Hi, Mira' })).toBeVisible();
+	await page.getByRole('link', { name: OFFER }).click();
+
+	await expect(page).toHaveURL('/settings');
+	const form = page.getByRole('form', { name: OFFER });
+	await expect(form.getByLabel('Username')).toHaveAttribute('autocomplete', 'username');
+	await expect(form.getByLabel('Password', { exact: true })).toHaveAttribute(
+		'autocomplete',
+		'new-password'
+	);
+	// No "Password" part yet: there is none to change.
+	await expect(page.getByText('Change password')).toHaveCount(0);
+
+	// A username somebody has: said under the field, and everything typed is kept.
+	await form.getByLabel('Username').fill(taken);
+	await form.getByLabel('Password', { exact: true }).fill(PASSWORD);
+	await form.getByRole('button', { name: 'Set username and password' }).click();
+	await expect(page.locator('#username-error')).toHaveText('That one is taken. Pick another');
+	await expect(form.getByLabel('Username')).toBeFocused();
+	await expect(form.getByLabel('Password', { exact: true })).toHaveValue(PASSWORD);
+	expect(stored(mira).username).toBeNull();
+
+	await form.getByLabel('Username').fill(username);
+	await form.getByRole('button', { name: 'Set username and password' }).click();
+
+	// Saved: the form is gone at once, and the username is shown where the password is changed.
+	await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+	await expect(form).toHaveCount(0);
+	await expect(page.getByText(OFFER)).toHaveCount(0);
+	await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeFocused();
+	const shown = page.getByRole('region', { name: 'Password' }).getByLabel('Username');
+	await expect(shown).toHaveValue(username);
+	await expect(shown).toHaveAttribute('readonly');
+	expect(stored(mira).username).toBe(username);
+	// She is still signed in here, and the feed no longer offers.
+	await page.goto('/');
+	await expect(page.getByRole('heading', { name: 'Hi, Mira' })).toBeVisible();
+	await expect(page.getByText(OFFER)).toHaveCount(0);
+
+	const other = await browser.newContext();
+	const otherPage = await other.newPage();
+	await otherPage.goto('/welcome');
+	await hydrated(otherPage);
+	await signInWith(otherPage, username, PASSWORD);
+	await expect(otherPage.getByRole('heading', { name: 'Hi, Mira' })).toBeVisible();
+	await other.close();
+});
+
+test('somebody who has a username and password is offered nothing, on the feed or in Settings', async ({
+	page,
+	context
+}) => {
+	const username = uniqueUsername('teo');
+	const teo = seedUser({ displayName: 'Teo', username, password: FIXTURE_PASSWORD });
+	await signIn(context, teo);
+
+	await page.goto('/');
+	await expect(page.getByRole('heading', { name: 'Hi, Teo' })).toBeVisible();
+	await expect(page.getByText(OFFER)).toHaveCount(0);
+
+	await page.goto('/settings');
+	await expect(page.getByText(OFFER)).toHaveCount(0);
+	await expect(page.getByRole('region', { name: 'Password' }).getByLabel('Username')).toHaveValue(
+		username
+	);
+	// Nobody but the one person who may open it is told that People exists.
+	await expect(page.getByRole('heading', { name: 'People' })).toHaveCount(0);
+	expect(await page.content()).not.toContain('/settings/people');
+});
+
+test('changing the password keeps this browser signed in, signs the other one out, and the new password gets back in there', async ({
+	page,
+	context,
+	browser
+}) => {
+	const username = uniqueUsername('ana');
+	const ana = seedUser({ displayName: 'Ana', username, password: FIXTURE_PASSWORD });
+	await signIn(context, ana);
+	const other = await browser.newContext();
+	await signIn(other, ana);
+	const otherPage = await other.newPage();
+	await otherPage.goto('/');
+	await expect(otherPage.getByRole('heading', { name: 'Hi, Ana' })).toBeVisible();
+	const before = seedDb().select().from(passwords).where(eq(passwords.userId, ana.id)).get()!;
+
+	await page.goto('/settings');
+	await hydrated(page);
+	const part = page.getByRole('region', { name: 'Password' });
+	// Closed until asked for: the fields are not in the way of the rest of Settings.
+	await expect(part.getByLabel('Current password', { exact: true })).toBeHidden();
+	await part.getByText('Change password').click();
+	await expect(part.getByText('Signs you out on your other devices.')).toBeVisible();
+	const current = part.getByLabel('Current password', { exact: true });
+	const next = part.getByLabel('New password', { exact: true });
+	await expect(current).toHaveAttribute('autocomplete', 'current-password');
+	await expect(next).toHaveAttribute('autocomplete', 'new-password');
+	await current.fill(FIXTURE_PASSWORD);
+	await next.fill(PASSWORD);
+	await part.getByRole('button', { name: 'Change my password' }).click();
+
+	await expect(part.getByRole('status')).toHaveText('Password changed.');
+	// The fields are emptied and put away again.
+	await expect(current).toBeHidden();
+	await expect(current).toHaveValue('');
+	const after = seedDb().select().from(passwords).where(eq(passwords.userId, ana.id)).get()!;
+	expect(after.hash).not.toBe(before.hash);
+	// This browser is still Ana's; the other one is not.
+	await page.goto('/');
+	await expect(page.getByRole('heading', { name: 'Hi, Ana' })).toBeVisible();
+	await otherPage.goto('/');
+	await expect(otherPage).toHaveURL('/welcome');
+
+	await hydrated(otherPage);
+	await signInWith(otherPage, username, PASSWORD);
+	await expect(otherPage.getByRole('heading', { name: 'Hi, Ana' })).toBeVisible();
+	await other.close();
+});
+
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
 	test.use({ javaScriptEnabled: false });
 
@@ -327,6 +463,41 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Ana M');
 		await expect(page.getByLabel('Phone number')).toHaveValue('555 0100');
 		expect(stored(ana)).toMatchObject({ displayName: 'Ana M', phone: null });
+	});
+
+	test('choosing a username and password: the page that answers already shows them saved, and the offer is gone from the feed too', async ({
+		page,
+		context
+	}) => {
+		const mira = seedUser({ displayName: 'Mira' });
+		const username = uniqueUsername('mira');
+		await signIn(context, mira);
+		await page.goto('/');
+		await page.getByRole('link', { name: OFFER }).click();
+		const form = page.getByRole('form', { name: OFFER });
+
+		// Refused first: the username comes back in its field, the password does not.
+		await form.getByLabel('Username').fill(username);
+		await form.getByLabel('Password', { exact: true }).fill('too-shr');
+		await form.getByRole('button', { name: 'Set username and password' }).click();
+		await expect(page.locator('#password-error')).toHaveText('8 characters or more');
+		await expect(form.getByLabel('Username')).toHaveValue(username);
+		await expect(form.getByLabel('Password', { exact: true })).toHaveValue('');
+		expect(await page.content()).not.toContain('too-shr');
+
+		await form.getByLabel('Password', { exact: true }).fill(PASSWORD);
+		await form.getByRole('button', { name: 'Set username and password' }).click();
+
+		await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+		await expect(page.getByText(OFFER)).toHaveCount(0);
+		await expect(page.getByRole('region', { name: 'Password' }).getByLabel('Username')).toHaveValue(
+			username
+		);
+		expect(await page.content()).not.toContain(PASSWORD);
+		expect(stored(mira).username).toBe(username);
+		await page.goto('/');
+		await expect(page.getByRole('heading', { name: 'Hi, Mira' })).toBeVisible();
+		await expect(page.getByText(OFFER)).toHaveCount(0);
 	});
 
 	test('signing out warns first, then revokes the session', async ({ page, context }) => {

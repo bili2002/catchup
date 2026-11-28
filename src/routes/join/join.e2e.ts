@@ -27,7 +27,7 @@ test('open an invite link, type a name, username and password, land on the feed 
 	);
 	// A name, a username and a password, set up so that a phone offers to make and save one, and
 	// nothing else to fill in.
-	await expect(page.getByRole('textbox')).toHaveCount(2);
+	await expect(page.getByRole('textbox')).toHaveCount(3);
 	await expect(page.getByLabel('Username')).toHaveAttribute('autocomplete', 'username');
 	await expect(page.getByLabel('Username')).toHaveAttribute('autocapitalize', 'none');
 	await expect(page.getByLabel('Username')).toHaveAttribute('autocorrect', 'off');
@@ -115,11 +115,11 @@ test('a username somebody has says so under its field, with the way to sign in i
 	await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
 });
 
-test('a broken rule for the username or the password is said under that field, only then', async ({
+test('a broken rule for the username or the password is said under that field, only then; once put right, joining still goes where the link was going', async ({
 	page
 }) => {
 	const ana = seedUser({ displayName: 'Ana' });
-	await page.goto(`/join/${ana.inviteToken}`);
+	await page.goto(`/join/${ana.inviteToken}?next=%2Ffriends`);
 	await hydrated(page);
 
 	await fillJoinForm(page, 'Bob', 'bob b');
@@ -136,6 +136,12 @@ test('a broken rule for the username or the password is said under that field, o
 	await expect(page.getByLabel('Password', { exact: true })).toBeFocused();
 	await expect(page.locator('#username-error')).toHaveCount(0);
 	expect(listFriends(seedDb(), ana.id)).toEqual([]);
+
+	// The refusals were shown at the form's own address, which has no `?next=`: it is not lost.
+	await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
+	await page.getByRole('button', { name: 'Join' }).click();
+	await expect(page).toHaveURL('/friends');
+	expect(listFriends(seedDb(), ana.id)).toMatchObject([{ displayName: 'Bob' }]);
 });
 
 test('tapping Join twice creates one person', async ({ page }) => {
@@ -246,12 +252,12 @@ test('an unknown link says so, and posting to it is never answered with 403', as
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
 	test.use({ javaScriptEnabled: false });
 
-	test('a refused post comes back with the name and username still in their fields and the password field empty; sent again, it joins', async ({
+	test('a refused post comes back with the name and username still in their fields and the password field empty; sent again, it joins and goes where the link was going', async ({
 		page
 	}) => {
 		const ana = seedUser({ displayName: 'Ana' });
 		const username = uniqueUsername('teo');
-		await page.goto(`/join/${ana.inviteToken}`);
+		await page.goto(`/join/${ana.inviteToken}?next=%2Ffriends`);
 		// The Show control needs scripts: without them there is no button that does nothing.
 		await expect(page.getByRole('button', { name: 'Show password' })).toHaveCount(0);
 
@@ -270,8 +276,9 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
 		await page.getByRole('button', { name: 'Join' }).click();
 
-		await expect(page).toHaveURL('/');
-		await expect(page.getByRole('heading', { name: 'Hi, Teo' })).toBeVisible();
+		// Where the link was going, although the refusal was shown at the form's own address.
+		await expect(page).toHaveURL('/friends');
+		await expect(page.getByRole('heading', { name: 'Friends', level: 1 })).toBeVisible();
 		expect(await page.content()).not.toContain(PASSWORD);
 		expect(listFriends(seedDb(), ana.id)).toMatchObject([{ displayName: 'Teo', username }]);
 	});

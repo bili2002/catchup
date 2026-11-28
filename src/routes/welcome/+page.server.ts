@@ -22,14 +22,16 @@ export const load: PageServerLoad = ({ locals, url }) => {
 export const actions: Actions = {
 	/**
 	 * Signs this browser in with a username and password. Fields: `username`, `password`, `next`.
-	 * A refusal comes back as `{ username, message }`: the username as typed, never the password,
-	 * and one message whatever was wrong (see `verifySignIn`), or how long to wait once a limit
-	 * on wrong tries is used up.
+	 * A refusal comes back as `{ username, next, message }`: the username as typed, never the
+	 * password, and one message whatever was wrong (see `verifySignIn`), or how long to wait once
+	 * a limit on wrong tries is used up. `next` comes back too: the page that shows the refusal is
+	 * at the action's address, which has no `?next=` for the load to read.
 	 */
 	signIn: async (event) => {
 		const { request, locals, cookies } = event;
 		const form = await request.formData();
 		const username = text(form, 'username');
+		const next = safeNext(text(form, 'next'));
 		const db = getDb();
 		const now = Date.now();
 
@@ -42,22 +44,25 @@ export const actions: Actions = {
 		if (!verified.ok) {
 			return fail(verified.error.code === 'refused' ? 429 : 400, {
 				username: usernameAsTyped(username),
+				next,
 				message: verified.error.message
 			});
 		}
 		signInAs(db, cookies, locals, verified.value, now);
-		redirect(303, safeNext(text(form, 'next')));
+		redirect(303, next);
 	},
 
 	/**
 	 * Signs this browser in with a typed code (made on `/settings/install`). This is the only
 	 * place a typed code is accepted, and wrong tries are counted per address: see
-	 * `redeemSignInCode`. Fields: `code`, `next`. A refusal comes back as `{ typed, message }`.
+	 * `redeemSignInCode`. Fields: `code`, `next`. A refusal comes back as
+	 * `{ typed, next, message }`.
 	 */
 	code: async (event) => {
 		const { request, locals, cookies } = event;
 		const form = await request.formData();
 		const typed = text(form, 'code');
+		const next = safeNext(text(form, 'next'));
 		const db = getDb();
 		const now = Date.now();
 
@@ -65,10 +70,11 @@ export const actions: Actions = {
 		if (!redeemed.ok) {
 			return fail(redeemed.error.code === 'refused' ? 429 : 400, {
 				typed,
+				next,
 				message: redeemed.error.message
 			});
 		}
 		signInAs(db, cookies, locals, redeemed.value, now);
-		redirect(303, safeNext(text(form, 'next')));
+		redirect(303, next);
 	}
 };

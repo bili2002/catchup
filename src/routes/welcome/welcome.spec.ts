@@ -94,6 +94,7 @@ describe('/welcome ?/code', () => {
 			status: 400,
 			data: {
 				typed: 'abc',
+				next: '/',
 				message: 'A sign-in code is 8 letters and digits. Check it and type it again.'
 			}
 		});
@@ -179,11 +180,11 @@ describe('/welcome ?/signIn', () => {
 
 		expect(refusal(wrongPassword)).toEqual({
 			status: 400,
-			data: { username: 'ana.mistypes', message: WRONG }
+			data: { username: 'ana.mistypes', next: '/', message: WRONG }
 		});
 		expect(refusal(nobody)).toEqual({
 			status: 400,
-			data: { username: 'nobody.has-this', message: WRONG }
+			data: { username: 'nobody.has-this', next: '/', message: WRONG }
 		});
 		expect(wrongPassword.jar.has(SESSION_COOKIE)).toBe(false);
 		expect(nobody.jar.has(SESSION_COOKIE)).toBe(false);
@@ -203,6 +204,7 @@ describe('/welcome ?/signIn', () => {
 			status: 429,
 			data: {
 				username: 'ana.locked',
+				next: '/',
 				message: 'Too many wrong tries. Wait 10 minutes, then try again.'
 			}
 		});
@@ -212,7 +214,28 @@ describe('/welcome ?/signIn', () => {
 	it('does not send back text too long to be a username', async () => {
 		const refused = await send('signIn', { username: 'a'.repeat(300), password: PASSWORD });
 
-		expect(refusal(refused)).toEqual({ status: 400, data: { username: '', message: WRONG } });
+		expect(refusal(refused)).toEqual({
+			status: 400,
+			data: { username: '', next: '/', message: WRONG }
+		});
+	});
+
+	it('gives a refused post back where it was going, so that the next try still goes there', async () => {
+		const going = '/join/some-invite-token?next=%2Fslots%2Fabc';
+
+		const kept = await send('signIn', {
+			username: 'nobody.at-all',
+			password: PASSWORD,
+			next: going
+		});
+		const dropped = await send('signIn', {
+			username: 'nobody.at-all',
+			password: PASSWORD,
+			next: '//example.com'
+		});
+
+		expect(refusal(kept).data).toMatchObject({ next: going });
+		expect(refusal(dropped).data).toMatchObject({ next: '/' });
 	});
 });
 

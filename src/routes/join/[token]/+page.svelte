@@ -11,16 +11,22 @@
 
 	const asksWhoTheyAre = $derived(data.state === 'join' || data.state === 'setup');
 
+	// Where to go after joining. A refusal is shown at the action's address, which has no
+	// `?next=` for the load to read: the refusal brings it back.
+	const next = $derived(form?.next ?? data.next);
+
 	// A link to a slot is shared into a chat of people who mostly joined long ago. One of them who
 	// opens it where they are not signed in must read "Already joined?" before the name field, or
 	// they become a second person. It goes by the address alone, never by what became of the slot.
-	const alreadyJoinedFirst = $derived(data.state === 'join' && data.next.startsWith('/slots/'));
+	const alreadyJoinedFirst = $derived(data.state === 'join' && next.startsWith('/slots/'));
 
-	// For the address of the sign-in screen: set to come back to this link, and through it to its
-	// `next`.
-	const signInQuery = $derived(
-		data.signInNext ? `?next=${encodeURIComponent(data.signInNext)}` : ''
-	);
+	// For the address of the sign-in screen: set to come back to this link, and through it to
+	// where the link was going. A link that does not exist is not worth coming back to.
+	const signInQuery = $derived.by(() => {
+		if (data.state !== 'join') return '';
+		const here = page.url.pathname + (next === '/' ? '' : `?next=${encodeURIComponent(next)}`);
+		return `?next=${encodeURIComponent(here)}`;
+	});
 
 	// A refusal is about one field, and shown under it, or about none (a dead link, a busy
 	// server), and shown in the status line with a post that never reached the server.
@@ -95,7 +101,7 @@
 				ondone: focusFault
 			})}
 		>
-			<input type="hidden" name="next" value={data.next} />
+			<input type="hidden" name="next" value={next} />
 			<div class="field">
 				<label for="name">Your name</label>
 				<!-- No maxlength: browsers count an emoji as two, the server (the 40 limit) as one. -->
@@ -149,7 +155,7 @@
 		<h1 class="page-title">{data.inviterName} invited you</h1>
 		<p>Once you're connected, you see each other's free slots.</p>
 		<form method="POST" action="?/connect">
-			<input type="hidden" name="next" value={data.next} />
+			<input type="hidden" name="next" value={next} />
 			<button class="btn btn-primary btn-block" type="submit">
 				Connect with {data.inviterName}
 			</button>

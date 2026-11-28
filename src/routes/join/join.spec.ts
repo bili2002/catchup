@@ -173,6 +173,7 @@ describe("a friend's invite link", () => {
 				'field',
 				'message',
 				'name',
+				'next',
 				'username'
 			]);
 			expect(JSON.stringify(refused.data), code).not.toContain(fields.password);
@@ -180,6 +181,17 @@ describe("a friend's invite link", () => {
 
 		expect(everyone()).toHaveLength(1);
 		expect(getDb().select().from(passwords).all()).toEqual([]);
+	});
+
+	it('gives a refused post back where its link was going, when that is a path on this site', async () => {
+		const ana = insertUser(getDb(), { displayName: 'Ana' });
+		const fields = { name: 'Bob', username: 'bob.b', password: 'too-shr' };
+
+		const kept = refusal(await join(ana.inviteToken, { ...fields, next: '/slots/abc' }));
+		const dropped = refusal(await join(ana.inviteToken, { ...fields, next: '//example.com' }));
+
+		expect(kept.data).toMatchObject({ next: '/slots/abc', field: 'password' });
+		expect(dropped.data).toMatchObject({ next: '/', field: 'password' });
 	});
 
 	it('does not send back text too long to be a username', async () => {
@@ -208,28 +220,7 @@ describe("a friend's invite link", () => {
 	});
 });
 
-describe('where "Already joined? Sign in" comes back to', () => {
-	it('is this link with its `next`, for a signed-out visitor of a link that exists', async () => {
-		const ana = insertUser(getDb(), { displayName: 'Ana' });
-
-		expect(await open(ana.inviteToken)).toMatchObject({
-			state: 'join',
-			signInNext: `/join/${ana.inviteToken}`
-		});
-		expect(await open(ana.inviteToken, { next: '/slots/abc' })).toMatchObject({
-			state: 'join',
-			signInNext: `/join/${ana.inviteToken}?next=%2Fslots%2Fabc`
-		});
-		// A `next` that is not a path on this site is not carried along.
-		expect(await open(ana.inviteToken, { next: '//example.com' })).toMatchObject({
-			signInNext: `/join/${ana.inviteToken}`
-		});
-		expect(await open('no-such-invite-token')).toMatchObject({
-			state: 'invalid',
-			signInNext: null
-		});
-	});
-
+describe('a link opened by somebody who is signed in', () => {
 	it('sends a signed-in friend, and the link’s owner, on to `next`; without one they are told there is nothing to do', async () => {
 		const ana = insertUser(getDb(), { displayName: 'Ana' });
 		const teo = insertUser(getDb(), { displayName: 'Teo' });
@@ -254,8 +245,7 @@ describe('where "Already joined? Sign in" comes back to', () => {
 
 		expect(await open(ana.inviteToken, { me: mira, next: '/slots/abc' })).toMatchObject({
 			state: 'connect',
-			next: '/slots/abc',
-			signInNext: null
+			next: '/slots/abc'
 		});
 		expect(areFriends(getDb(), ana.id, mira.id)).toBe(false);
 	});
