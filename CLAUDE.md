@@ -113,7 +113,7 @@ Checked against the installed packages; trust these over memory.
 
 Each of these was a review finding at least once.
 
-- **`/join`, `/join/*`, `/device/*`, `/slots/*` and `/reset/*` are public to the route guard.**
+- **`/join`, `/join/*`, `/device/*`, `/slots/*`, `/reset/*` and `/@[username]` are public to the route guard.**
   Every load and action there checks `locals.user` itself.
 - **Never return `locals.user` whole from a load** (it carries the phone number and invite
   token). After an action changes the signed-in person's own row, write the change into
