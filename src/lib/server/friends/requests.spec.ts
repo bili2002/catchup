@@ -33,6 +33,17 @@ beforeEach(() => {
 	mira = insertUser(db, { displayName: 'Mira', username: 'mira' }, NOW);
 });
 
+/** The refusal's code, or null when it was not refused. */
+function codeOf(sent: ReturnType<typeof sendRequest>) {
+	return sent.ok ? null : sent.error.code;
+}
+
+/** What came of it; throws on a refusal. */
+function valueOf(sent: ReturnType<typeof sendRequest>) {
+	if (!sent.ok) throw new Error(sent.error.message);
+	return sent.value;
+}
+
 function rows() {
 	return db.select().from(friendRequests).all();
 }
@@ -109,7 +120,7 @@ describe('sendRequest', () => {
 		addFriendship(db, ana.id, mira.id, NOW);
 		const typed = ['nobody.here', 'ana', 'mira', 'teo.k', 'teo.k', 'a b'];
 		for (let i = 0; i < LOOKUP_LIMIT; i++) {
-			expect(sendRequest(db, ana.id, typed[i % typed.length], NOW).error?.code).not.toBe(
+			expect(codeOf(sendRequest(db, ana.id, typed[i % typed.length], NOW))).not.toBe(
 				'too_many_lookups'
 			);
 		}
@@ -120,9 +131,7 @@ describe('sendRequest', () => {
 		});
 		// Somebody else is not held up by Ana's count.
 		expect(sendRequest(db, teo.id, 'mira', NOW).ok).toBe(true);
-		expect(sendRequest(db, ana.id, 'nobody.here', NOW + LOOKUP_WINDOW_MS).error?.code).toBe(
-			'no_one'
-		);
+		expect(codeOf(sendRequest(db, ana.id, 'nobody.here', NOW + LOOKUP_WINDOW_MS))).toBe('no_one');
 	});
 
 	it(`allows ${OUTGOING_LIMIT} waiting requests, declined ones included; cancelling frees one`, () => {
@@ -139,7 +148,7 @@ describe('sendRequest', () => {
 		});
 		// A friend request the other had sent still goes through: it stores nothing.
 		sendRequest(db, teo.id, 'ana', NOW);
-		expect(sendRequest(db, ana.id, 'teo.k', NOW).value).toEqual({
+		expect(valueOf(sendRequest(db, ana.id, 'teo.k', NOW))).toEqual({
 			kind: 'friends',
 			withId: teo.id
 		});
@@ -152,7 +161,7 @@ describe('sendRequest', () => {
 		const senders = Array.from({ length: INCOMING_SHOWN + 1 }, (_, i) => someone(i));
 		for (const [i, sender] of senders.entries()) {
 			const sent = sendRequest(db, sender.id, 'teo.k', NOW + i);
-			expect(sent.value).toEqual({ kind: 'sent', toId: teo.id, notify: i < INCOMING_SHOWN });
+			expect(valueOf(sent)).toEqual({ kind: 'sent', toId: teo.id, notify: i < INCOMING_SHOWN });
 		}
 		const last = senders[INCOMING_SHOWN];
 		expect(rows()).toHaveLength(INCOMING_SHOWN + 1);
@@ -173,7 +182,7 @@ describe('sendRequest', () => {
 	it('a full list does not stop the recipient asking a sender back, which makes them friends', () => {
 		for (let i = 0; i < INCOMING_SHOWN; i++) sendRequest(db, someone(i).id, 'teo.k', NOW + i);
 		sendRequest(db, ana.id, 'teo.k', NOW + 100);
-		expect(sendRequest(db, teo.id, 'ana', NOW + 200).value).toEqual({
+		expect(valueOf(sendRequest(db, teo.id, 'ana', NOW + 200))).toEqual({
 			kind: 'friends',
 			withId: ana.id
 		});
@@ -185,7 +194,9 @@ describe('listRequests', () => {
 		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
 		sendRequest(db, ana.id, 'TEO.K', NOW);
 		// Bob joined before usernames: he can still ask.
-		db.insert(friendRequests).values({ fromId: bob.id, toId: teo.id, createdAt: NOW + 1 }).run();
+		db.insert(friendRequests)
+			.values({ fromId: bob.id, toId: teo.id, createdAt: NOW + 1 })
+			.run();
 
 		expect(listRequests(db, teo.id)).toEqual({
 			incoming: [
@@ -233,7 +244,7 @@ describe('declineRequest', () => {
 		expect(listRequests(db, teo.id).incoming).toEqual([]);
 		expect(listRequests(db, ana.id)).toEqual(before);
 		// Asking again shows the same and rings nobody.
-		expect(sendRequest(db, ana.id, 'teo.k', NOW + 10).value).toEqual({
+		expect(valueOf(sendRequest(db, ana.id, 'teo.k', NOW + 10))).toEqual({
 			kind: 'sent',
 			toId: teo.id,
 			notify: false
@@ -247,7 +258,7 @@ describe('declineRequest', () => {
 	it('the one who declined asking later makes the two friends at once', () => {
 		sendRequest(db, ana.id, 'teo.k', NOW);
 		declineRequest(db, teo.id, ana.id, NOW);
-		expect(sendRequest(db, teo.id, 'ana', NOW + 5).value).toEqual({
+		expect(valueOf(sendRequest(db, teo.id, 'ana', NOW + 5))).toEqual({
 			kind: 'friends',
 			withId: ana.id
 		});
