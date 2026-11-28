@@ -26,6 +26,7 @@ import { areFriends } from '#lib/server/friends/index.ts';
 import { allow, spent } from '#lib/server/rate-limit.ts';
 import { err, ok, type Result } from '#lib/server/result.ts';
 import { peopleOnCall, type Seat } from '#lib/server/slots/seats.ts';
+import { hasVisible } from '#lib/text.ts';
 
 const MINUTE_MS = 60 * 1000;
 
@@ -76,21 +77,12 @@ function tooLong() {
 	return err('too_long', `Keep it to ${MESSAGE_MAX_LENGTH} characters or fewer`);
 }
 
-/**
- * Something a person would see: not a space, not a control, format, private-use or unassigned
- * character, not a character that is drawn as nothing (zero-width joiners, variation selectors,
- * fillers, the braille blank U+2800, the object placeholder U+FFFC), and not a mark, which only
- * draws on the letter before it. Text in every script has letters, digits or symbols besides its
- * marks; an accent, a vowel sign or a keycap sent alone has not.
- */
-const VISIBLE = /[^\p{Z}\p{C}\p{M}\p{Default_Ignorable_Code_Point}\u2800\uFFFC]/u;
-
 /** What was typed as the message to keep (trimmed, otherwise untouched), or why it cannot be one. */
 function checkBody(typed: string): Result<string, 'empty' | 'too_long'> {
 	// Before anything is done with it: see `MESSAGE_MAX_TYPED`.
 	if (typed.length > MESSAGE_MAX_TYPED) return tooLong();
 	const body = typed.trim();
-	if (!VISIBLE.test(body)) return err('empty', 'Type a message');
+	if (!hasVisible(body)) return err('empty', 'Type a message');
 	if ([...body].length > MESSAGE_MAX_LENGTH) return tooLong();
 	return ok(body);
 }

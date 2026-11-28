@@ -143,9 +143,11 @@ Each of these was a review finding at least once.
   taps above the sticky bottom bar.
 - **Push:** `notify*` return at once and never throw; recipients are chosen through
   `getSlotForViewer` (chat: `listMessages`) at send time; endpoint URLs and keys are never logged
-  or returned. Text for a lock screen goes through `lockScreenText` (`push/messages.ts`); today
-  only the chat notification does, and other titles carry display names as stored until #42
-  lands. Pass any new text through it. Chat uses its own tag and topic, never the slot's.
+  or returned. Text for a lock screen goes through `lockScreenText` (`src/lib/text.ts`): every
+  title and body that carries a name uses `pushName` in `push/messages.ts` ("Someone" when nothing
+  visible is left). Names are cleaned at write by `checkName`, and sentences built in code rely on
+  that: a name from anywhere else must be cleaned or isolated. Pass any new text through it. Chat
+  uses its own tag and topic, never the slot's.
 - **Browser tests**
   - One server, one database and one in-memory rate limiter serve every test: never
     browser-test a limit. Wrong sign-ins (`e2e/accounts.ts`), dead invite links

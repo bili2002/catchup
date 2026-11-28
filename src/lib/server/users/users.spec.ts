@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createTestDb } from '#lib/server/db/open.ts';
+import { ORDINARY } from '#lib/server/users/ordinary-names.ts';
 import {
+	checkName,
 	createUser,
+	NAME_MAX_TYPED,
 	normalisePhone,
 	updateProfile,
 	updateTimeZone
@@ -63,6 +66,98 @@ describe('normalisePhone', () => {
 	});
 });
 
+describe('checkName', () => {
+	const stored = (typed: string) => {
+		const checked = checkName(typed);
+		if (!checked.ok) throw new Error(checked.error.message);
+		return checked.value;
+	};
+	const refusal = (typed: string) => {
+		const checked = checkName(typed);
+		return checked.ok ? null : checked.error;
+	};
+
+	it('keeps a name in any script, with its accents, vowel signs and emoji, as typed', () => {
+		const names = [
+			'Ana María',
+			'Ana Mari\u0301a',
+			'Ни\u0301ко',
+			'Μίρα',
+			'تيو',
+			'מ\u05B4יר\u05B8ה',
+			'می\u200Cرا',
+			'निको',
+			'മീര\u0D4D\u200D',
+			'ธ\u0E35โอ',
+			'美羅',
+			'미라',
+			'Bob \u{1F468}\u200D\u{1F469}\u200D\u{1F467}',
+			'Teo ❤\uFE0F',
+			'Niko \u{1F44D}\u{1F3FD} \u{1F1E7}\u{1F1EC}',
+			'Ana \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}',
+			'Bob 1\uFE0F\u20E3'
+		];
+		for (const name of names) expect(stored(name)).toBe(name);
+	});
+
+	it('stores every name of the review corpus byte for byte', () => {
+		for (const [label, name] of ORDINARY) {
+			expect(checkName(name), label).toEqual({ ok: true, value: name });
+		}
+	});
+
+	it('refuses a name of only the null notehead, which draws nothing', () => {
+		expect(refusal('\u{1D159}')?.code).toBe('name_empty');
+	});
+
+	it('cleans silently what cannot be seen or would break the line around the name', () => {
+		expect(stored('  Ana \t\n  Mira\u2028Bob\u2029Teo\u00A0\u00A0Niko  ')).toBe(
+			'Ana Mira Bob Teo Niko'
+		);
+		expect(stored('\u202EBob\u2066\u2069\u200E\u200B\u00AD\uFEFF\u2060\u034F')).toBe('Bob');
+		expect(stored('Ana\u3164\u3164Bob')).toBe('Ana Bob');
+		expect(stored('Mira\u20DD\u0007')).toBe('Mira');
+		expect(stored(`Teo${'\u0301'.repeat(30)}`)).toBe(`Teo${'\u0301'.repeat(4)}`);
+	});
+
+	it('refuses a name with nothing visible in it as empty', () => {
+		const blank = [
+			'',
+			'   \n\t',
+			'\u200D',
+			'\u200C\u200D',
+			'\u{E0067}\u{E007F}',
+			'\uFE0F',
+			'\u0301\u0302',
+			'\u2800',
+			'\u3164',
+			'\u202E',
+			'\u200B \n'
+		];
+		for (const name of blank) {
+			expect(refusal(name)).toEqual({ code: 'name_empty', message: 'Type a name' });
+		}
+	});
+
+	it('counts the 40 characters after cleaning, and looks at no more than it must', () => {
+		expect(refusal('a'.repeat(41))?.code).toBe('name_too_long');
+		expect(stored(`${'a'.repeat(40)}${'\u200B'.repeat(100)}  `)).toBe('a'.repeat(40));
+		expect(stored(` ${'🙂'.repeat(40)} `)).toBe('🙂'.repeat(40));
+		// Over the cap it is refused before any cleaning, even if what is left would be short.
+		expect(refusal(`Ana${' '.repeat(NAME_MAX_TYPED)}`)).toEqual({
+			code: 'name_too_long',
+			message: 'Keep your name to 40 characters or fewer'
+		});
+	});
+
+	it('gives a name that, checked again, stays as it is', () => {
+		for (const typed of ['\u202EAna\u2028 Bob', `x${'\u0301'.repeat(9)}`, ' 1\u200B\u20E3 ']) {
+			const once = stored(typed);
+			expect(stored(once)).toBe(once);
+		}
+	});
+});
+
 describe('createUser', () => {
 	it('creates a person with random id and invite token', () => {
 		const { db, user } = ana();
@@ -85,6 +180,8 @@ describe('createUser', () => {
 		const db = createTestDb();
 		const trimmed = createUser(db, { displayName: '  Mira  ' }, NOW);
 		expect(trimmed.ok && trimmed.value.displayName).toBe('Mira');
+		const cleaned = createUser(db, { displayName: 'Mira\u2028\u202EBob' }, NOW);
+		expect(cleaned.ok && cleaned.value.displayName).toBe('Mira Bob');
 		expect(createUser(db, { displayName: 'N' }, NOW).ok).toBe(true);
 		expect(createUser(db, { displayName: '🙂'.repeat(40) }, NOW).ok).toBe(true);
 	});
@@ -115,7 +212,7 @@ describe('updateProfile', () => {
 			reachNote: 'WhatsApp is best'
 		});
 
-		const name = updateProfile(db, user.id, { displayName: 'Ana B' });
+		const name = updateProfile(db, user.id, { displayName: ' Ana\u202E\nB ' });
 		expect(name.ok && name.value).toMatchObject({
 			displayName: 'Ana B',
 			phone: '+15550100',
@@ -145,6 +242,8 @@ describe('updateProfile', () => {
 		const { db, user } = ana();
 		const name = updateProfile(db, user.id, { displayName: '' });
 		expect(!name.ok && name.error.code).toBe('name_empty');
+		const invisible = updateProfile(db, user.id, { displayName: '\u200D\u200B' });
+		expect(!invisible.ok && invisible.error.code).toBe('name_empty');
 		expect(updateProfile(db, user.id, { reachNote: 'a'.repeat(80) }).ok).toBe(true);
 		const note = updateProfile(db, user.id, { reachNote: 'a'.repeat(81) });
 		expect(!note.ok && note.error.code).toBe('reach_note_too_long');

@@ -3,36 +3,58 @@ import type { Db } from '#lib/server/db/open.ts';
 import { users, type User } from '#lib/server/db/schema.ts';
 import { newId, newToken } from '#lib/server/ids.ts';
 import { err, ok, type Result } from '#lib/server/result.ts';
+import { hasVisible, lockScreenText } from '#lib/text.ts';
 import { isValidTimeZone } from '#lib/time.ts';
 import { normalisePhone, type PhoneErrorCode } from '#lib/server/users/phone.ts';
 
 export { normalisePhone, type PhoneErrorCode } from '#lib/server/users/phone.ts';
 
 export const NAME_MAX_LENGTH = 40;
+/**
+ * The most UTF-16 units of typed text that are looked at as a name at all: forty characters with
+ * marks, emoji and some stray spaces fit easily, and cleaning half a megabyte would hold up every
+ * other request.
+ */
+export const NAME_MAX_TYPED = 256;
 export const REACH_NOTE_MAX_LENGTH = 80;
 
 export type NameErrorCode = 'name_empty' | 'name_too_long';
 export type ProfileErrorCode =
 	NameErrorCode | PhoneErrorCode | 'reach_note_too_long' | 'user_not_found';
 
-/** Counts what a person sees as characters, so an emoji is one, not two. */
+/**
+ * Counts code points, not UTF-16 units: 😀 is one, not two. An emoji made of several code points
+ * (a family, a flag, a keycap) counts as several.
+ */
 function length(text: string): number {
 	return [...text].length;
 }
 
-/** The name as it would be stored (trimmed), or why it cannot be one: 1–40 characters. */
+function nameTooLong() {
+	return err('name_too_long', `Keep your name to ${NAME_MAX_LENGTH} characters or fewer`);
+}
+
+/**
+ * The name as it would be stored, or why it cannot be one. A name is shown next to other words
+ * (on the feed, on the slot's page, in a friend's notification), so it is stored on one line and
+ * cannot reorder or break the words around it: cleaned by `lockScreenText`, silently, since what
+ * it drops is invisible or exotic (line breaks and runs of spaces become one space; control,
+ * direction and invisible characters, enclosing marks other than the keycap emoji, and a fifth
+ * non-spacing mark on one letter go). Then it must have something visible in it ("Type a name")
+ * and at most 40 characters, counted in code points (`length`).
+ */
 export function checkName(input: string): Result<string, NameErrorCode> {
-	const name = input.trim();
-	if (name === '') return err('name_empty', 'Type a name');
-	if (length(name) > NAME_MAX_LENGTH) {
-		return err('name_too_long', `Keep your name to ${NAME_MAX_LENGTH} characters or fewer`);
-	}
+	// Before any cleaning: see `NAME_MAX_TYPED`.
+	if (input.length > NAME_MAX_TYPED) return nameTooLong();
+	const name = lockScreenText(input);
+	if (!hasVisible(name)) return err('name_empty', 'Type a name');
+	if (length(name) > NAME_MAX_LENGTH) return nameTooLong();
 	return ok(name);
 }
 
 /**
- * Creates a person with a fresh id and personal invite token. The name is trimmed and must be
- * 1–40 characters. A `tz` that is not an IANA zone is dropped rather than refused.
+ * Creates a person with a fresh id and personal invite token. The name is stored as `checkName`
+ * gives it. A `tz` that is not an IANA zone is dropped rather than refused.
  */
 export function createUser(
 	db: Db,

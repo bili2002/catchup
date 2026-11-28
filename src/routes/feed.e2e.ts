@@ -394,6 +394,37 @@ test.describe('on a phone-sized screen', () => {
 		}
 	});
 
+	test('a right-to-left name keeps the time after it on the card, as the page reads', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana' });
+		// Teo in Arabic letters and Mira in Hebrew ones.
+		const arabic = seedUser({ displayName: '\u062A\u064A\u0648' });
+		const hebrew = seedUser({ displayName: '\u05DE\u05D9\u05E8\u05D4' });
+		befriend(ana, arabic);
+		befriend(ana, hebrew);
+		const slots = [
+			seedSlot(arabic, { note: 'written right to left, in Arabic', startsAt: tomorrowAt(18) }),
+			seedSlot(hebrew, { note: 'written right to left, in Hebrew', startsAt: tomorrowAt(20) })
+		];
+		await signIn(context, ana);
+		await page.goto('/');
+
+		for (const [slot, owner] of [
+			[slots[0], arabic],
+			[slots[1], hebrew]
+		] as const) {
+			const link = card(page, slot.note!).getByRole('link');
+			await expect(link).toHaveText(`${owner.displayName} ${range(slot)}`);
+			const name = (await link.getByText(owner.displayName, { exact: true }).boundingBox())!;
+			const time = (await link.getByText(range(slot), { exact: true }).boundingBox())!;
+			// On one line, the time to the right of the name: the digits did not move before it.
+			expect(Math.abs(time.y - name.y)).toBeLessThan(name.height / 2);
+			expect(time.x).toBeGreaterThanOrEqual(name.x + name.width - 1);
+		}
+	});
+
 	test('a name that is one long word wraps inside its card, wherever the card says it, and in the greeting', async ({
 		page,
 		context,

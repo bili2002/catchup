@@ -1,4 +1,9 @@
+import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
+import { insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
+import { createTestDb } from '#lib/server/db/open.ts';
+import { users } from '#lib/server/db/schema.ts';
+import { addFriendship } from '#lib/server/friends/index.ts';
 import {
 	cancelledMessage,
 	cantMakeItMessage,
@@ -7,7 +12,6 @@ import {
 	claimedMessage,
 	joinableMessage,
 	joinedMessage,
-	lockScreenText,
 	openedMessage,
 	postedMessage,
 	promotedMessage,
@@ -16,6 +20,8 @@ import {
 	whoCalls,
 	type OnCall
 } from '#lib/server/push/messages.ts';
+import type { PushPayload } from '#lib/push/payload.ts';
+import { getSlotForViewer } from '#lib/server/slots/index.ts';
 import { describeWhen, headingFor } from '../../../routes/slots/[id]/slot-page.ts';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -271,55 +277,87 @@ describe('the notifications', () => {
 	});
 });
 
-describe('lockScreenText', () => {
-	it('leaves ordinary text alone, in any script', () => {
-		for (const text of ['Calling in 5', 'Ще звънна след 5', '5分後に電話します', 'ok 👍🏽']) {
-			expect(lockScreenText(text)).toBe(text);
-		}
+describe('a name stored before names were cleaned (#42)', () => {
+	/** A line break, a direction override and a zero-width space: a forged second line. */
+	const FORGED = 'Bob\u202E\u2028Ana had to cancel\u200B';
+	/** What is left of it on a locked screen. */
+	const ONE_LINE = 'Bob Ana had to cancel';
+	/** Nothing in it is drawn: a joiner, an override, a Hangul filler. */
+	const INVISIBLE = '\u200D\u202E\u3164';
+	const UNSAFE = /[\p{Cc}\u2028\u2029\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
+
+	/** The call as its owner sees it, with `claimerName` as the claimer's name. */
+	const ownerWith = (claimerName: string): OnCall => ({
+		...slot,
+		view: 'mine-claimed',
+		claimerName,
+		contact,
+		opened: true,
+		others: []
 	});
 
-	it('keeps the joiners and tags that some emoji and some words are made with', () => {
-		const kept = [
-			// A family: four people joined by U+200D.
-			'\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}',
-			// A thumbs-up with a skin tone, and the rainbow flag.
-			'\u{1F44D}\u{1F3FD}',
-			'\u{1F3F3}\uFE0F\u200D\u{1F308}',
-			// The flag of England: a black flag and tag characters.
-			'\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}',
-			// A Persian word with a zero-width non-joiner in it, and a Devanagari conjunct.
-			'\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645',
-			'\u0915\u094D\u200D\u0937',
-			// An Arabic number sign, a format character that is drawn.
-			'\u0600\u0661\u0662'
+	/** Every notification that carries a name, with `name` in each of its places. */
+	function everyNotification(name: string): PushPayload[] {
+		return [
+			postedMessage({ ...slot, ownerName: name }, 'UTC', NOW),
+			claimedMessage({ ...slot, claimerName: name }, 'UTC', NOW),
+			releasedMessage({ ...slot, releaserName: name }, 'UTC', NOW),
+			cancelledMessage({ ...slot, ownerName: name }, 'UTC', NOW),
+			openedMessage(slot, name, 'UTC', NOW),
+			joinableMessage({ ...slot, ownerName: name, claimerName: name }, 'UTC', NOW),
+			joinedMessage(ownerWith(name), name, 'UTC', NOW),
+			joinedMessage({ ...asClaimer(), ownerName: name }, 'Mira', 'UTC', NOW),
+			cantMakeItMessage({ ...asJoiner(), ownerName: name }, name, 'UTC', NOW),
+			promotedMessage({ ...slot, ownerName: name }, name, 'UTC', NOW)
 		];
-		for (const text of kept) expect(lockScreenText(text)).toBe(text);
-	});
+	}
 
-	it('makes one line of it: every run of whitespace, line breaks included, is one space', () => {
-		expect(
-			lockScreenText('  one\n\ntwo\r\nthree\t four\u2028five\u00a0\u00a0six\u2029seven  ')
-		).toBe('one two three four five six seven');
-	});
-
-	it('drops control and format characters, and leaves no double space where one stood', () => {
-		// A right-to-left override, a zero-width space between two spaces, a bell, a soft hyphen.
-		expect(lockScreenText('Bob\u202e says \u200b hi\u0007 the\u00adre')).toBe('Bob says hi there');
-		expect(lockScreenText('\u202e\u200b')).toBe('');
-		// Every direction control: marks, embeddings, overrides, isolates.
-		const bidi = '\u061C\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069';
-		expect(lockScreenText(`a${bidi}b`)).toBe('ab');
-		expect(lockScreenText('e\uFEFFf\u2060g')).toBe('efg');
-	});
-
-	it('treats a run of characters that draw as blank as one space', () => {
-		// The trick: "ok", then enough filler to wrap, then what looks like another notification.
-		const filler = '\u3164'.repeat(5) + '\u115F\u1160\uFFA0\u2800\uFFFC';
-		expect(lockScreenText(`ok${filler}Bob · 18:00–19:00 That call is off.`)).toBe(
-			'ok Bob · 18:00–19:00 That call is off.'
+	it('is put on one line, with nothing that reverses or breaks the words around it', () => {
+		for (const { title, body } of everyNotification(FORGED)) {
+			expect(`${title} | ${body}`).toContain(ONE_LINE);
+			expect(title).not.toMatch(UNSAFE);
+			expect(body).not.toMatch(UNSAFE);
+		}
+		expect(promotedMessage(slot, FORGED, 'UTC', NOW).body).toBe(
+			`${ONE_LINE} can't make it 16:00–17:00.`
 		);
-		expect(lockScreenText(`a ${filler} b`)).toBe('a b');
-		expect(lockScreenText(filler)).toBe('');
+		expect(whoCalls(ownerWith(FORGED))).toBe(`${ONE_LINE} will call you`);
+	});
+
+	it('is "Someone" in a sentence when nothing of it is visible', () => {
+		const said = everyNotification(INVISIBLE).map(({ title, body }) => `${title} | ${body}`);
+		expect(said).toEqual([
+			'Someone is free 16:00–17:00 | Tap to claim it.',
+			'Someone will call you 16:00–17:00 | Tap to open it.',
+			"Someone can't make it | Your slot 16:00–17:00 is open again.",
+			'Someone had to cancel 16:00–17:00 | That call is off.',
+			'Someone opened your catch-up 16:00–17:00 | Mutual friends can join.',
+			'Someone and Someone are catching up 16:00–17:00 | Tap to join them.',
+			'Someone is joining 16:00–17:00 | Someone will call you.',
+			"Mira is joining 16:00–17:00 | You're calling Someone.",
+			"Someone can't make it | Someone will call you 16:00–17:00.",
+			"You're calling Someone now | Someone can't make it 16:00–17:00."
+		]);
+		// The chat's title has no sentence to keep whole: it is the time alone.
+		expect(chatMessage(slot, '\u200D\u{E0067}', 'ok', 'UTC', NOW).title).toBe('16:00–17:00');
+	});
+
+	it('is cleaned when read from the database into a notification', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		addFriendship(db, ana.id, bob.id, NOW);
+		// Written past `checkName`, as a name saved before #42 could be.
+		db.update(users)
+			.set({ displayName: `Ana\u202E\u2028Teo is free 09:00` })
+			.where(eq(users.id, ana.id))
+			.run();
+		const posted = insertSlot(db, ana.id, { startsAt: slot.startsAt, endsAt: slot.endsAt }, NOW);
+		const seen = getSlotForViewer(db, posted.id, bob.id, NOW);
+		expect(seen?.view).toBe('open');
+		expect(postedMessage(seen!, 'Europe/Sofia', NOW).title).toBe(
+			'Ana Teo is free 09:00 is free 18:00–19:00'
+		);
 	});
 });
 

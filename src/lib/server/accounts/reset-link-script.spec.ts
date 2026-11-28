@@ -19,6 +19,7 @@ import { verifySignIn } from '#lib/server/accounts/verify-sign-in.ts';
 import { createSession, getUserBySessionToken } from '#lib/server/auth/sessions.ts';
 import { insertUser } from '#lib/server/db/fixtures.ts';
 import Database from 'better-sqlite3';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { migrateDb, type Db } from '#lib/server/db/open.ts';
 import * as schema from '#lib/server/db/schema.ts';
@@ -236,11 +237,16 @@ describe('scripts/reset-link.mjs', () => {
 	});
 
 	it('prints a name that holds line breaks or terminal codes as one harmless line', () => {
-		// 36 characters, which the name rules accept: a line break, "clear the screen", and then
-		// what would read as a second row with an id of its choosing.
+		// 36 characters, which the name rules accepted before #42 (they clean such a name now, so it
+		// is written past them): a line break, "clear the screen", and then what would read as a
+		// second row with an id of its choosing.
 		const hostile = 'M\n\u001b[2Jzzzzzzzzzzzzzzzzzzzz | - | Ana';
-		const mira = insertUser(db, { displayName: hostile }, NOW);
-		const teo = insertUser(db, { displayName: 'Te\u202eo\u2028\u0007', username: 'teo' }, NOW + 1);
+		const storedAsIs = (id: string, displayName: string) =>
+			db.update(schema.users).set({ displayName }).where(eq(schema.users.id, id)).run();
+		const mira = insertUser(db, { displayName: 'Mira' }, NOW);
+		storedAsIs(mira.id, hostile);
+		const teo = insertUser(db, { displayName: 'Teo', username: 'teo' }, NOW + 1);
+		storedAsIs(teo.id, 'Te\u202eo\u2028\u0007');
 
 		const listed = run([], { DATABASE_URL: file });
 		const linked = run([mira.id]);

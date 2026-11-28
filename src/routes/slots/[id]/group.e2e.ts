@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { Slot, User } from '#lib/server/db/schema.ts';
+import { eq } from 'drizzle-orm';
+import { users, type Slot, type User } from '#lib/server/db/schema.ts';
 import { removeFriendship } from '#lib/server/friends/index.ts';
 import {
 	claimSlot,
@@ -865,12 +866,16 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		context
 	}) => {
 		const ana = seedUser({ displayName: 'Ana' });
-		// No screen lets a name like this through; one stored some other way must still match. A
-		// browser posts the form's line break as CR LF, not as it stands in the page.
-		const bob = seedUser({ displayName: 'Bob\nwith a second line' });
+		// No screen lets a name like this through (#42 cleans it when it is saved); one stored some
+		// other way must still match. A browser posts the form's line break as CR LF, not as it
+		// stands in the page.
+		const bob = seedUser({ displayName: 'Bob' });
+		bob.displayName = 'Bob\nwith a second line';
+		seedDb().update(users).set({ displayName: bob.displayName }).where(eq(users.id, bob.id)).run();
 		befriend(ana, bob);
 		const slot = seedSlot(ana, { startsAt: tomorrowAt(18), claimedBy: bob.id });
-		expect(bob.displayName).toContain('\n');
+		const bobsRow = seedDb().select().from(users).where(eq(users.id, bob.id)).get();
+		expect(bobsRow?.displayName).toContain('\n');
 		await signIn(context, ana);
 		await page.goto(`/slots/${slot.id}`);
 

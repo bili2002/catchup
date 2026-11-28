@@ -5,6 +5,7 @@
 
 import type { PushPayload } from '#lib/push/payload.ts';
 import type { SlotCore, SlotDetail } from '#lib/server/slots/index.ts';
+import { hasVisible, lockScreenText } from '#lib/text.ts';
 import { dayLabel, formatTimeRange } from '#lib/time.ts';
 
 /**
@@ -29,40 +30,13 @@ export function whenText(startsAt: number, endsAt: number, tz: RecipientZone, no
 }
 
 /**
- * Every format character that changes nothing visible (direction overrides and isolates,
- * zero-width spaces, the soft hyphen, …), but not those that are part of how something is drawn
- * and can neither start a line nor reorder anything: the zero-width non-joiner and joiner (a
- * family emoji, a rainbow flag, Persian and Indic words), the tag characters (the flags of
- * England, Scotland and Wales) and the Arabic, Syriac and Kaithi marks that are drawn.
+ * A person's name as a notification says it: on one line, with nothing that could reorder or
+ * break the words around it (`lockScreenText`), or "Someone" when nothing visible is left. Names
+ * are stored that way since #42, but one stored before then may not be.
  */
-const DROPPED_FORMAT =
-	/(?!\u200C|\u200D|[\u{E0020}-\u{E007F}\u0600-\u0605\u06DD\u070F\u0890\u0891\u08E2\u{110BD}\u{110CD}])\p{Cf}/gu;
-/** Characters that draw as nothing and are not whitespace: Hangul and Braille blanks, U+FFFC. */
-const BLANK = /[\u115F\u1160\u3164\uFFA0\u2800\uFFFC]/gu;
-
-/**
- * Text a person typed (a chat message, a display name), made fit for one line of a locked screen:
- * every run of whitespace (line breaks and the characters that draw as blank included) is one
- * space, and control characters and the format characters that change nothing visible are
- * dropped (direction overrides and isolates, zero-width spaces). Without this a message could
- * draw what looks like a second line, or a second notification, under its own. The format
- * characters that are part of how something is drawn stay (`DROPPED_FORMAT`). Only the
- * notification is cleaned: the page shows the text as it was written.
- *
- * Used by the chat's notification only, so far: every other title carries names as they are
- * stored. Any of them can be passed through here.
- */
-export function lockScreenText(typed: string): string {
-	return (
-		typed
-			.replace(DROPPED_FORMAT, '')
-			.replace(BLANK, ' ')
-			// Line and paragraph separators are whitespace too: the words on each side stay apart.
-			.replace(/\s+/gu, ' ')
-			.replace(/\p{Cc}/gu, '')
-			.replace(/ {2,}/g, ' ')
-			.trim()
-	);
+function pushName(name: string): string {
+	const shown = lockScreenText(name);
+	return hasVisible(shown) ? shown : 'Someone';
 }
 
 /**
@@ -88,7 +62,7 @@ function forSlot(slot: SlotCore, title: string, body: string): PushPayload {
 export function postedMessage(slot: SlotCore, tz: RecipientZone, now: number): PushPayload {
 	return forSlot(
 		slot,
-		`${slot.ownerName} is free ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
+		`${pushName(slot.ownerName)} is free ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
 		slot.note ?? 'Tap to claim it.'
 	);
 }
@@ -101,7 +75,7 @@ export function claimedMessage(
 ): PushPayload {
 	return forSlot(
 		slot,
-		`${slot.claimerName} will call you ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
+		`${pushName(slot.claimerName)} will call you ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
 		'Tap to open it.'
 	);
 }
@@ -114,7 +88,7 @@ export function releasedMessage(
 ): PushPayload {
 	return forSlot(
 		slot,
-		`${slot.releaserName} can't make it`,
+		`${pushName(slot.releaserName)} can't make it`,
 		`Your slot ${whenText(slot.startsAt, slot.endsAt, tz, now)} is open again.`
 	);
 }
@@ -123,7 +97,7 @@ export function releasedMessage(
 export function cancelledMessage(slot: SlotCore, tz: RecipientZone, now: number): PushPayload {
 	return forSlot(
 		slot,
-		`${slot.ownerName} had to cancel ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
+		`${pushName(slot.ownerName)} had to cancel ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
 		'That call is off.'
 	);
 }
@@ -140,13 +114,15 @@ export type OnCall = Extract<SlotDetail, { view: 'mine-claimed' | 'claimed-by-me
 export function whoCalls(slot: OnCall): string {
 	switch (slot.view) {
 		case 'mine-claimed':
-			return slot.others.length > 0 ? 'You start the call' : `${slot.claimerName} will call you`;
+			return slot.others.length > 0
+				? 'You start the call'
+				: `${pushName(slot.claimerName)} will call you`;
 		case 'claimed-by-me':
 			return slot.others.length > 0
-				? `${slot.ownerName} will call you`
-				: `You're calling ${slot.ownerName}`;
+				? `${pushName(slot.ownerName)} will call you`
+				: `You're calling ${pushName(slot.ownerName)}`;
 		case 'joined':
-			return `${slot.ownerName} will call you`;
+			return `${pushName(slot.ownerName)} will call you`;
 	}
 }
 
@@ -162,7 +138,7 @@ export function openedMessage(
 ): PushPayload {
 	return forSlot(
 		slot,
-		`${openerName} opened your catch-up ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
+		`${pushName(openerName)} opened your catch-up ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
 		'Mutual friends can join.'
 	);
 }
@@ -178,7 +154,7 @@ export function joinableMessage(
 ): PushPayload {
 	return forSlot(
 		slot,
-		`${slot.ownerName} and ${slot.claimerName} are catching up ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
+		`${pushName(slot.ownerName)} and ${pushName(slot.claimerName)} are catching up ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
 		'Tap to join them.'
 	);
 }
@@ -192,7 +168,7 @@ export function joinedMessage(
 ): PushPayload {
 	return forSlot(
 		slot,
-		`${joinerName} is joining ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
+		`${pushName(joinerName)} is joining ${whenText(slot.startsAt, slot.endsAt, tz, now)}`,
 		`${whoCalls(slot)}.`
 	);
 }
@@ -209,7 +185,7 @@ export function cantMakeItMessage(
 ): PushPayload {
 	return forSlot(
 		slot,
-		`${leaverName} can't make it`,
+		`${pushName(leaverName)} can't make it`,
 		`${whoCalls(slot)} ${whenText(slot.startsAt, slot.endsAt, tz, now)}.`
 	);
 }
@@ -226,8 +202,8 @@ export function promotedMessage(
 ): PushPayload {
 	return forSlot(
 		slot,
-		`You're calling ${slot.ownerName} now`,
-		`${leaverName} can't make it ${whenText(slot.startsAt, slot.endsAt, tz, now)}.`
+		`You're calling ${pushName(slot.ownerName)} now`,
+		`${pushName(leaverName)} can't make it ${whenText(slot.startsAt, slot.endsAt, tz, now)}.`
 	);
 }
 
@@ -250,7 +226,7 @@ export function chatMessage(
 	return {
 		// A name with nothing visible in it gives no " · " standing alone before the time.
 		title: [lockScreenText(authorName), whenText(slot.startsAt, slot.endsAt, tz, now)]
-			.filter(Boolean)
+			.filter(hasVisible)
 			.join(' · '),
 		body: cut(lockScreenText(text), CHAT_PUSH_MAX_LENGTH),
 		tag: `chat-${slot.id}`,
