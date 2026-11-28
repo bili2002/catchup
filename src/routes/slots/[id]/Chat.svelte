@@ -133,6 +133,7 @@
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 	<div
 		class="log"
+		class:filled={items.length > 0}
 		role="log"
 		aria-label="Chat"
 		tabindex={items.length > 0 ? 0 : undefined}
@@ -200,14 +201,18 @@
 		max-height: 11rem;
 		overflow-y: auto;
 		overscroll-behavior: contain;
-		border-radius: var(--radius);
+	}
+
+	/* The gap to the field is outside the part that scrolls: a line cut off never touches it. */
+	.log.filled {
+		margin-bottom: var(--space-2);
 	}
 
 	ol {
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-1);
-		margin: 0 0 var(--space-2);
+		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
