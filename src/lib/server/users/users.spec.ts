@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createTestDb } from '#lib/server/db/open.ts';
+import { ORDINARY } from '#lib/server/users/ordinary-names.ts';
 import {
 	checkName,
 	createUser,
@@ -97,6 +98,16 @@ describe('checkName', () => {
 			'Bob 1\uFE0F\u20E3'
 		];
 		for (const name of names) expect(stored(name)).toBe(name);
+	});
+
+	it('stores every name of the review corpus byte for byte', () => {
+		for (const [label, name] of ORDINARY) {
+			expect(checkName(name), label).toEqual({ ok: true, value: name });
+		}
+	});
+
+	it('refuses a name of only the null notehead, which draws nothing', () => {
+		expect(refusal('\u{1D159}')?.code).toBe('name_empty');
 	});
 
 	it('cleans silently what cannot be seen or would break the line around the name', () => {

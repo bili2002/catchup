@@ -874,7 +874,8 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		seedDb().update(users).set({ displayName: bob.displayName }).where(eq(users.id, bob.id)).run();
 		befriend(ana, bob);
 		const slot = seedSlot(ana, { startsAt: tomorrowAt(18), claimedBy: bob.id });
-		expect(bob.displayName).toContain('\n');
+		const bobsRow = seedDb().select().from(users).where(eq(users.id, bob.id)).get();
+		expect(bobsRow?.displayName).toContain('\n');
 		await signIn(context, ana);
 		await page.goto(`/slots/${slot.id}`);
 

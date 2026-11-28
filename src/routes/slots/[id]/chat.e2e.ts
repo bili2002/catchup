@@ -686,6 +686,8 @@ test('a name ending in a direction override turns neither the time nor the words
 			.set({ displayName: person.displayName + '\u202e' })
 			.where(eq(users.id, person.id))
 			.run();
+		const stored = seedDb().select().from(users).where(eq(users.id, person.id)).get();
+		expect(stored?.displayName).toMatch(/\u202e$/u);
 	}
 	const slot = seedCall(ana, bob, { openedAt: Date.now() - MINUTE_MS });
 	const claimed = claimedAt(slot);

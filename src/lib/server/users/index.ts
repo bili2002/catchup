@@ -22,7 +22,10 @@ export type NameErrorCode = 'name_empty' | 'name_too_long';
 export type ProfileErrorCode =
 	NameErrorCode | PhoneErrorCode | 'reach_note_too_long' | 'user_not_found';
 
-/** Counts what a person sees as characters, so an emoji is one, not two. */
+/**
+ * Counts code points, not UTF-16 units: 😀 is one, not two. An emoji made of several code points
+ * (a family, a flag, a keycap) counts as several.
+ */
 function length(text: string): number {
 	return [...text].length;
 }
@@ -37,8 +40,8 @@ function nameTooLong() {
  * cannot reorder or break the words around it: cleaned by `lockScreenText`, silently, since what
  * it drops is invisible or exotic (line breaks and runs of spaces become one space; control,
  * direction and invisible characters, enclosing marks other than the keycap emoji, and a fifth
- * mark on one letter go). Then it must have something visible in it ("Type a name") and at most
- * 40 characters (an emoji counts as one).
+ * non-spacing mark on one letter go). Then it must have something visible in it ("Type a name")
+ * and at most 40 characters, counted in code points (`length`).
  */
 export function checkName(input: string): Result<string, NameErrorCode> {
 	// Before any cleaning: see `NAME_MAX_TYPED`.

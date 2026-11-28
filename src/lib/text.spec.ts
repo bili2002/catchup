@@ -123,6 +123,43 @@ describe('lockScreenText, on what is never drawn and on piled marks', () => {
 	});
 });
 
+describe('lockScreenText, after review (#42)', () => {
+	it('leaves spacing marks uncounted: scripts that write several beside one letter are unchanged', () => {
+		const kept = [
+			// Burmese "hmyaw": a letter with two medials, two vowel signs and an asat.
+			'\u1019\u103B\u103E\u1031\u102C\u103A',
+			// Sinhala with a joiner, Tamil, Malayalam, Khmer.
+			'\u0DC1\u0DCA\u200D\u0DBB\u0DD3\u0DBA\u0DCF\u0DB1\u0DD2',
+			'\u0B95\u0BBE\u0BB0\u0BCD\u0BA4\u0BCD\u0BA4\u0BBF\u0B95\u0BCD',
+			'\u0D2E\u0D40\u0D30',
+			'\u179F\u17D2\u179A\u17B8\u1796\u17C5'
+		];
+		for (const text of kept) expect(lockScreenText(text)).toBe(text);
+		// Non-spacing marks are still capped at four.
+		expect(lockScreenText(`\u1019${'\u1036'.repeat(9)}`)).toBe(`\u1019${'\u1036'.repeat(4)}`);
+	});
+
+	it('keeps the Mongolian vowel separator, which shapes the letter after it', () => {
+		const sara = '\u1830\u1820\u1837\u180E\u1820';
+		expect(lockScreenText(sara)).toBe(sara);
+	});
+
+	it('treats the null notehead, which draws nothing, as a blank', () => {
+		expect(lockScreenText('Ana\u{1D159}Bob')).toBe('Ana Bob');
+		expect(lockScreenText('\u{1D159}')).toBe('');
+	});
+
+	it('drops half a surrogate pair', () => {
+		expect(lockScreenText('Ana\uD800')).toBe('Ana');
+		expect(lockScreenText('\uDC00Bob \u{1F600}')).toBe('Bob \u{1F600}');
+	});
+
+	it('makes a space of the separators JavaScript does not call whitespace', () => {
+		expect(lockScreenText('Ana\u0085Bob')).toBe('Ana Bob');
+		expect(lockScreenText('Ana\u001CBob\u001D\u001ETeo\u001FMira')).toBe('Ana Bob Teo Mira');
+	});
+});
+
 describe('hasVisible', () => {
 	it('is true when a letter, digit, symbol or emoji is drawn', () => {
 		for (const text of ['a', '7', '·', '😀', '\u0600١', ' א ']) {
@@ -144,7 +181,8 @@ describe('hasVisible', () => {
 			'\u3164',
 			'\uFFFC',
 			'\u202E\u200B',
-			'\u{E000}'
+			'\u{E000}',
+			'\u{1D159}'
 		];
 		for (const text of blank) expect(hasVisible(text)).toBe(false);
 	});
