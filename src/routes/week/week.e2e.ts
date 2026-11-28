@@ -1069,6 +1069,16 @@ test.describe('where the week opens, on a 375 px phone', () => {
 		const bar = await boxOf(page.getByRole('navigation', { name: 'Main' }));
 		expect(line.y).toBeGreaterThan(PHONE.height / 4);
 		expect(line.y).toBeLessThan(bar.y);
+
+		// The same when the week is opened from another screen, which arrives at its top.
+		const nav = page.getByRole('navigation', { name: 'Main' });
+		await nav.getByRole('link', { name: 'Feed' }).click();
+		await expect(page).toHaveURL('/');
+		expect(await scrolledTo(page)).toBe(0);
+		await nav.getByRole('link', { name: 'Week' }).click();
+		await expect(page).toHaveURL('/week');
+		await expect.poll(() => scrolledTo(page)).toBeGreaterThan(300);
+		expect((await boxOf(page.locator('.now'))).y).toBeLessThan(bar.y);
 		await page.context().close();
 	});
 
