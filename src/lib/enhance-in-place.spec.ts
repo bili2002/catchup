@@ -264,4 +264,94 @@ describe('enhanceInPlace', () => {
 
 		expect(update).toHaveBeenCalledWith(undefined);
 	});
+
+	describe('prepare', () => {
+		type Input = Parameters<ReturnType<typeof enhanceInPlace>>[0];
+		const input = (formData = new FormData()) => {
+			const cancel = vi.fn();
+			return { cancel, formData, input: { cancel, formData } as unknown as Input };
+		};
+
+		it('without it, answers the post at once, not through a promise: nothing changed', () => {
+			vi.stubGlobal('navigator', { onLine: true });
+			const submit = enhanceInPlace({ onfailure: () => {} });
+
+			const answered = submit(input().input);
+
+			expect(answered).toBeTypeOf('function');
+			expect(answered).not.toBeInstanceOf(Promise);
+		});
+
+		it('sends the post once it is done, with what it added', async () => {
+			vi.stubGlobal('navigator', { onLine: true });
+			const calls: string[] = [];
+			let finish!: (refusal: string | null) => void;
+			const submit = enhanceInPlace({
+				onfailure: (message) => calls.push(`failure:${message}`),
+				onsending: (now) => calls.push(`sending:${now}`),
+				prepare: (formData) => {
+					calls.push('prepare');
+					formData.set('altcha', 'the answer');
+					return new Promise((resolve) => (finish = resolve));
+				}
+			});
+			const first = input();
+
+			const pending = submit(first.input);
+			// Under way already: a second tap meanwhile is dropped.
+			const second = input();
+			expect(await submit(second.input)).toBeUndefined();
+			expect(second.cancel).toHaveBeenCalledOnce();
+
+			finish(null);
+			expect(await pending).toBeTypeOf('function');
+			expect(first.cancel).not.toHaveBeenCalled();
+			expect(first.formData.get('altcha')).toBe('the answer');
+			expect(calls).toEqual(['sending:true', 'failure:', 'prepare']);
+		});
+
+		it('sends nothing and says why when it answers a reason, and takes the next post', async () => {
+			vi.stubGlobal('navigator', { onLine: true });
+			const calls: string[] = [];
+			let refusal: string | null = "Couldn't check this browser. Try again.";
+			const submit = enhanceInPlace({
+				onfailure: (message) => calls.push(`failure:${message}`),
+				onsending: (now) => calls.push(`sending:${now}`),
+				prepare: () => Promise.resolve(refusal)
+			});
+			const first = input();
+
+			expect(await submit(first.input)).toBeUndefined();
+			expect(first.cancel).toHaveBeenCalledOnce();
+			expect(calls).toEqual([
+				'sending:true',
+				'failure:',
+				'sending:false',
+				"failure:Couldn't check this browser. Try again."
+			]);
+
+			refusal = null;
+			const next = input();
+			expect(await submit(next.input)).toBeTypeOf('function');
+			expect(next.cancel).not.toHaveBeenCalled();
+		});
+
+		it('lets the button go again when it throws, and passes the error on', async () => {
+			vi.stubGlobal('navigator', { onLine: true });
+			const cause = new Error('the widget broke');
+			const sending: boolean[] = [];
+			let broken = true;
+			const submit = enhanceInPlace({
+				onfailure: () => {},
+				onsending: (now) => sending.push(now),
+				prepare: () => (broken ? Promise.reject(cause) : Promise.resolve(null))
+			});
+
+			await expect(submit(input().input)).rejects.toBe(cause);
+			expect(sending).toEqual([true, false]);
+
+			broken = false;
+			expect(await submit(input().input)).toBeTypeOf('function');
+		});
+	});
 });

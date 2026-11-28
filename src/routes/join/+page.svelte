@@ -119,10 +119,17 @@
 		<p class="error-text" role="status">{SIGN_UP_LIMIT_MESSAGE}</p>
 	{:else}
 		<noscript><p class="error-text">Creating an account needs JavaScript.</p></noscript>
+		<!--
+			`novalidate`: while the widget is working, it holds a hidden required checkbox of its own,
+			and the browser would refuse a tap on Join over a control nobody can see. With it, a tap
+			made meanwhile waits for the answer (`withProof`), and the reason for an empty field comes
+			from the server, under that field.
+		-->
 		<form
 			class="stack"
 			method="POST"
 			action="?/signUp"
+			novalidate
 			use:enhance={enhanceInPlace({
 				onfailure: (message) => (undelivered = message),
 				onsending: (now) => (sending = now),

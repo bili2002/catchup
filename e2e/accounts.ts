@@ -10,6 +10,14 @@
 // password after a reset), each against a username of its own.
 // Before adding another, count; never browser-test a limit (the unit tests are
 // `verify-sign-in.spec.ts` and `welcome.spec.ts`), and do not use `--repeat-each` on those tests.
+//
+// THE SIGN-UP BUDGET. The sign-up page (`/join`) takes 3 sign-ups per address an hour and 20 from
+// everyone a day (`signUp`), counted in the same memory and from the same one address. A run signs
+// up 2 people today, both in `src/routes/join/sign-up.e2e.ts`; a post refused at the bot check
+// (no scripts) counts nothing. A third would leave no room; never browser-test the limit (the unit
+// tests are `friends/sign-up.spec.ts` and `routes/join/sign-up.spec.ts`), and do not use
+// `--repeat-each` on that file. A person a test needs is seeded, or made with `signUp` itself from
+// the test process (its own memory), as `share.e2e.ts` does.
 
 import { randomBytes } from 'node:crypto';
 import type { Locator, Page } from '@playwright/test';
