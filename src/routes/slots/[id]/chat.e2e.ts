@@ -1,7 +1,8 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { listMessages } from '#lib/server/chat/index.ts';
 import { insertSlot } from '#lib/server/db/fixtures.ts';
-import type { Slot, User } from '#lib/server/db/schema.ts';
+import { eq } from 'drizzle-orm';
+import { users, type Slot, type User } from '#lib/server/db/schema.ts';
 import { claimSlot, joinSlot, releaseSlot } from '#lib/server/slots/index.ts';
 import { formatTime } from '#lib/time.ts';
 import { hydrated } from '../../../../e2e/hydration.ts';
@@ -675,9 +676,17 @@ test('a name ending in a direction override turns neither the time nor the words
 	context
 }) => {
 	const ana = seedUser({ displayName: 'Ana', phone: '+15550100' });
-	const bob = seedUser({ displayName: 'Bob\u202e', phone: '+15550101' });
+	const bob = seedUser({ displayName: 'Bob', phone: '+15550101' });
 	befriend(ana, bob);
-	const mira = mutualFriend(ana, bob, 'Mira\u202e');
+	const mira = mutualFriend(ana, bob, 'Mira');
+	// Names stored before #42, which cleans them when they are saved now: written past it.
+	for (const person of [bob, mira]) {
+		seedDb()
+			.update(users)
+			.set({ displayName: person.displayName + '\u202e' })
+			.where(eq(users.id, person.id))
+			.run();
+	}
 	const slot = seedCall(ana, bob, { openedAt: Date.now() - MINUTE_MS });
 	const claimed = claimedAt(slot);
 	seedMessage(slot, bob, { body: 'see you soon', at: claimed + 1000 });
