@@ -60,15 +60,17 @@ export function checkCredentials(
 ): Result<Credentials, CredentialsErrorCode> {
 	const username = checkUsername(typed.username);
 	if (!username.ok) return username;
-	const holder = db
-		.select({ id: users.id })
-		.from(users)
-		.where(eq(users.username, username.value))
-		.get();
-	if (holder) return usernameTaken();
+	if (usernameIsTaken(db, username.value)) return usernameTaken();
 	const password = checkPassword(typed.password, { username: username.value, displayName });
 	if (!password.ok) return password;
 	return ok({ username: username.value, password: password.value });
+}
+
+/** Whether somebody has `username` (as `checkUsername` returns it) right now. */
+export function usernameIsTaken(db: Db, username: string): boolean {
+	return (
+		db.select({ id: users.id }).from(users).where(eq(users.username, username)).get() !== undefined
+	);
 }
 
 /**

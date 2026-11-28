@@ -10,6 +10,11 @@ export const variables = defineEnvVars({
 		schema: optional,
 		description: 'Opening /join/<SETUP_TOKEN> creates the first account, while no user exists.'
 	},
+	ALTCHA_HMAC_KEY: {
+		schema: optional,
+		description:
+			'Signs the bot check on the sign-up page (/join), at least 32 characters. Unset: sign-up is closed.'
+	},
 	VAPID_PUBLIC_KEY: { schema: optional, description: 'Web Push (VAPID) public key.' },
 	VAPID_PRIVATE_KEY: { schema: optional, description: 'Web Push (VAPID) private key.' },
 	VAPID_SUBJECT: {

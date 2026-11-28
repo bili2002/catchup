@@ -11,7 +11,10 @@ test('a signed-out visitor lands on the sign-in screen', async ({ page }) => {
 	await expect(page).toHaveURL('/welcome');
 	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sign in');
 	await expect(page.getByLabel('Username')).toBeVisible();
-	await expect(page.getByText('New here? Ask a friend for their invite link.')).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Create an account' })).toHaveAttribute(
+		'href',
+		'/join'
+	);
 	await expect(page.getByRole('navigation')).toHaveCount(0);
 	await expect(page.getByRole('link', { name: "I'm free" })).toHaveCount(0);
 });

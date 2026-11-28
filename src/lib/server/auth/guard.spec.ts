@@ -6,7 +6,9 @@ describe('isPublicRoute', () => {
 		'/welcome',
 		'/health',
 		'/manifest.webmanifest',
+		'/join',
 		'/join/[token]',
+		'/join/challenge',
 		'/device/[token]',
 		'/slots/[id]',
 		'/reset/[token]'
@@ -22,6 +24,7 @@ describe('isPublicRoute', () => {
 		'/settings/install',
 		'/api/push/subscribe',
 		'/joined',
+		'/joinx',
 		'/welcome-back',
 		'/reset',
 		'/resets/[token]'

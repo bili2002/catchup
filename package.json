@@ -35,6 +35,8 @@
 		"@types/better-sqlite3": "^9.6.0",
 		"@types/node": "^22",
 		"@types/web-push": "^3.6.4",
+		"altcha": "3.6.0",
+		"altcha-lib": "2.8.0",
 		"drizzle-kit": "^0.31.11",
 		"drizzle-orm": "^0.45.4",
 		"eslint": "^10.15.0",

@@ -30,6 +30,13 @@ export type InPlaceOptions = {
 	 * Default `enhance`'s own (the form reset and the data reloaded after a success only).
 	 */
 	update?: { reset?: boolean; refreshAll?: boolean };
+	/**
+	 * Work to finish before the post is sent, once it counts as on its way (a second tap is
+	 * dropped meanwhile): it may add to the `FormData` sent. It answers `null` to send the post,
+	 * or why not, which is then the failure, and nothing is sent. Without it the post is sent at
+	 * once, exactly as before it existed.
+	 */
+	prepare?: (formData: FormData) => Promise<string | null>;
 };
 
 /**
@@ -104,7 +111,7 @@ export function enhanceInPlace(options: InPlaceOptions): SubmitFunction {
 			throw thrown;
 		}
 		underWay = true;
-		return async ({ result, update }) => {
+		const answer: ReturnType<SubmitFunction> = async ({ result, update }) => {
 			try {
 				// `status` is there only on a result the action produced. Without it, no action ran.
 				if (result.type === 'error' && result.status === undefined) {
@@ -118,5 +125,23 @@ export function enhanceInPlace(options: InPlaceOptions): SubmitFunction {
 				options.onsending?.(false);
 			}
 		};
+		if (!options.prepare) return answer;
+		const stop = () => {
+			underWay = false;
+			options.onsending?.(false);
+		};
+		return options.prepare(formData).then(
+			(refusal) => {
+				if (refusal === null) return answer;
+				cancel();
+				stop();
+				options.onfailure(refusal);
+				return undefined;
+			},
+			(thrown: unknown) => {
+				stop();
+				throw thrown;
+			}
+		);
 	};
 }
