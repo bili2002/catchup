@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "8a66428f-48fa-437b-9667-38fa125ae2a1",
+  "id": "1d7a7dcf-4c13-4e2d-8c23-6a322bcbd38b",
   "prevId": "effdd6e7-d933-4471-a2df-c1e247f5779c",
   "tables": {
     "device_links": {
@@ -131,6 +131,13 @@
         },
         "declined_at": {
           "name": "declined_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "cancelled_at": {
+          "name": "cancelled_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,

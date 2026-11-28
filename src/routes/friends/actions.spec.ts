@@ -23,7 +23,7 @@ const hooks = vi.hoisted(() => ({
 }));
 vi.mock('#lib/server/notify.ts', () => ({ ...hooks, pushSetup: () => null }));
 
-type Action = 'add' | 'accept' | 'decline' | 'cancel';
+type Action = 'add' | 'accept' | 'decline' | 'cancel' | 'remove';
 type ActionEvent = Parameters<(typeof actions)[Action]>[0];
 
 /** `user` posts `form` to `?/<action>`: where it redirected, or what it answered. */
@@ -143,14 +143,23 @@ describe('?/accept, ?/decline, ?/cancel', () => {
 	it('accept makes friends, tells the one who asked, and goes back to Friends', async () => {
 		await post('add', ana, { username: teo.username! });
 		called();
-		expect(await post('accept', teo, { userId: ana.id })).toBe('/friends');
+		expect(await post('accept', teo, { userId: ana.id })).toBe('/friends?connected=1');
 		expect(called()).toEqual([['notifyRequestAccepted', teo.id, ana.id]]);
 		expect(areFriends(getDb(), ana.id, teo.id)).toBe(true);
 
-		// Again, or with nothing waiting: nothing happens, nobody is told.
+		// Again, or with nothing waiting: nothing happens, nobody is told, nothing is said.
 		expect(await post('accept', teo, { userId: ana.id })).toBe('/friends');
 		expect(await post('accept', teo, {})).toBe('/friends');
 		expect(called()).toEqual([]);
+	});
+
+	it('accepting a request taken back meanwhile connects nobody and says nothing', async () => {
+		await post('add', ana, { username: teo.username! });
+		await post('cancel', ana, { username: teo.username! });
+		called();
+		expect(await post('accept', teo, { userId: ana.id })).toBe('/friends');
+		expect(called()).toEqual([]);
+		expect(areFriends(getDb(), ana.id, teo.id)).toBe(false);
 	});
 
 	it('decline takes it off the recipient’s list only, and tells nobody', async () => {
@@ -168,6 +177,13 @@ describe('?/accept, ?/decline, ?/cancel', () => {
 		expect(await post('cancel', ana, { username: teo.username! })).toBe('/friends');
 		expect(called()).toEqual([]);
 		expect(listRequests(getDb(), teo.id).incoming).toEqual([]);
+	});
+
+	it('a remove posted for somebody who is not a friend leaves their request as it was', async () => {
+		await post('add', ana, { username: teo.username! });
+		await post('remove', teo, { friendId: ana.id });
+		expect(listRequests(getDb(), ana.id).outgoing).toEqual([{ username: teo.username }]);
+		expect(listRequests(getDb(), teo.id).incoming).toHaveLength(1);
 	});
 
 	it('send somebody signed out to sign in, and change nothing', async () => {

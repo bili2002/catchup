@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { enhance } from '$app/forms';
+	import { page } from '$app/state';
 	import ConfirmDetails from '#lib/components/ConfirmDetails.svelte';
 	import ShareButton from '#lib/components/ShareButton.svelte';
 	import SubmitButton from '#lib/components/SubmitButton.svelte';
@@ -22,8 +23,16 @@
 	const INVITE_TEXT = 'Join me on Catchup, so we can tell each other when we are free for a call:';
 
 	let heading = $state<HTMLHeadingElement>();
-	/** Said in the status line after a removal made with scripts running. */
-	let removed = $state('');
+	/** `?/accept` made two people friends: it says so in the address it sends the page to. */
+	const connected = (url: { searchParams: { has(name: string): boolean } }) =>
+		url.searchParams.has('connected');
+	const NOW_FRIENDS = "You're now friends";
+
+	/**
+	 * Said in the status line after a removal or an Accept made with scripts running, or, without
+	 * them, an Accept that connected.
+	 */
+	let removed = $state(untrack(() => (connected(page.url) ? NOW_FRIENDS : '')));
 
 	// The row that had focus is gone: put focus on the heading and say what happened.
 	function afterRemoving(name: string): void {
@@ -31,9 +40,9 @@
 		heading?.focus();
 	}
 
-	// A request's row is gone too. Accepting is said; declining and cancelling are not.
-	function afterRequest(action: string): void {
-		removed = action === '?/accept' ? "You're now friends" : '';
+	// A request's row is gone too. An Accept that connected is said; nothing else is.
+	function afterRequest(location: string): void {
+		removed = connected(new URL(location, page.url.href)) ? NOW_FRIENDS : '';
 		heading?.focus();
 	}
 </script>

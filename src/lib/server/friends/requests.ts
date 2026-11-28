@@ -6,7 +6,7 @@
 // row keeps a `declined_at` and leaves only the recipient's list), and a recipient with more
 // requests than they are shown still has every one stored.
 
-import { and, asc, count, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, count, eq, isNull, sql } from 'drizzle-orm';
 import {
 	isUsernameShaped,
 	normaliseUsername,
@@ -57,10 +57,6 @@ function between(fromId: string, toId: string) {
 	return and(eq(friendRequests.fromId, fromId), eq(friendRequests.toId, toId));
 }
 
-function eitherWay(a: string, b: string) {
-	return or(between(a, b), between(b, a));
-}
-
 /** The id of the person whose username this is, from what was typed, or null. */
 function findByUsername(db: Db, typed: string): string | null {
 	if (typed.length > USERNAME_MAX_TYPED) return null;
@@ -91,15 +87,31 @@ function waitingFor(db: Db, toId: string): number {
 		.get()!.n;
 }
 
+/** `fromId`'s request to `toId`, if there is one: when it was declined and when cancelled. */
+function requestOf(db: Db, fromId: string, toId: string) {
+	return db
+		.select({ declinedAt: friendRequests.declinedAt, cancelledAt: friendRequests.cancelledAt })
+		.from(friendRequests)
+		.where(between(fromId, toId))
+		.get();
+}
+
+/** What `fromId` sees as "Requested": every request of theirs they have not cancelled. */
+function sentBy(fromId: string) {
+	return and(eq(friendRequests.fromId, fromId), isNull(friendRequests.cancelledAt));
+}
+
 /**
  * `fromId` asks to be friends with whoever has the username in `typed`. In order:
  * - nothing typed → `no_one`, not counted;
  * - more than `LOOKUP_LIMIT` lookups in the window → `too_many_lookups` (every other Add counts);
  * - nobody has it (or it cannot be a username) → `no_one`; their own → `self`;
  * - already friends → `already_friends`;
- * - they had asked first (declined by `fromId` or not) → both requests go and the two are friends;
- * - asked before → `sent` again, nothing changes;
- * - `OUTGOING_LIMIT` waiting already → `too_many_pending`;
+ * - they had asked first and not taken it back (declined by `fromId` or not) → the two are
+ *   friends, through `addFriendship`, which clears both requests;
+ * - asked before → `sent` again and nothing rings; one they had cancelled after it was declined
+ *   shows as "Requested" again, still declined;
+ * - `OUTGOING_LIMIT` showing as "Requested" already → `too_many_pending`;
  * - else stored → `sent`.
  * One `immediate` transaction from the lookup on: two people asking each other at the same moment
  * end as friends, never as two requests.
@@ -115,41 +127,33 @@ export function sendRequest(
 		return err('too_many_lookups', 'Too many tries. Try again later');
 	}
 	return db.transaction(
-		(): Result<SendOutcome, SendErrorCode> => {
-			const toId = findByUsername(db, typed);
+		(tx): Result<SendOutcome, SendErrorCode> => {
+			const toId = findByUsername(tx, typed);
 			if (toId === null) return noOne();
 			if (toId === fromId) return err('self', "That's you");
-			if (areFriends(db, fromId, toId)) return err('already_friends', "You're already friends");
+			if (areFriends(tx, fromId, toId)) return err('already_friends', "You're already friends");
 
-			const theirs = db
-				.select({ found: sql<number>`1` })
-				.from(friendRequests)
-				.where(between(toId, fromId))
-				.get();
-			if (theirs) {
-				db.delete(friendRequests).where(eitherWay(fromId, toId)).run();
-				addFriendship(db, fromId, toId, now);
+			const theirs = requestOf(tx, toId, fromId);
+			if (theirs && theirs.cancelledAt === null) {
+				addFriendship(tx, fromId, toId, now);
 				return ok({ kind: 'friends', withId: toId });
 			}
 
-			const mine = db
-				.select({ found: sql<number>`1` })
-				.from(friendRequests)
-				.where(between(fromId, toId))
-				.get();
-			if (mine) return ok({ kind: 'sent', toId, notify: false });
+			const mine = requestOf(tx, fromId, toId);
+			if (mine && mine.cancelledAt === null) return ok({ kind: 'sent', toId, notify: false });
 
-			const waiting = db
-				.select({ n: count() })
-				.from(friendRequests)
-				.where(eq(friendRequests.fromId, fromId))
-				.get()!.n;
+			const waiting = tx.select({ n: count() }).from(friendRequests).where(sentBy(fromId)).get()!.n;
 			if (waiting >= OUTGOING_LIMIT) {
 				return err('too_many_pending', 'Cancel a request to send another');
 			}
 
-			const shown = waitingFor(db, toId) < INCOMING_SHOWN;
-			db.insert(friendRequests).values({ fromId, toId, createdAt: now }).run();
+			if (mine) {
+				// Declined, then cancelled: back as it was, and the one who declined is not asked again.
+				tx.update(friendRequests).set({ cancelledAt: null }).where(between(fromId, toId)).run();
+				return ok({ kind: 'sent', toId, notify: false });
+			}
+			const shown = waitingFor(tx, toId) < INCOMING_SHOWN;
+			tx.insert(friendRequests).values({ fromId, toId, createdAt: now }).run();
 			return ok({ kind: 'sent', toId, notify: shown });
 		},
 		{ behavior: 'immediate' }
@@ -158,8 +162,8 @@ export function sendRequest(
 
 /**
  * What a person sees of requests: those they are asked (`incoming`, as `shownIncoming`) with each
- * sender's name and username, and those they sent (`outgoing`, declined ones included, oldest
- * first) as the username they typed. Never an id of somebody they asked.
+ * sender's name and username, and those they sent (`outgoing`, declined ones included, cancelled
+ * ones not, oldest first) as the username they typed. Never an id of somebody they asked.
  */
 export function listRequests(
 	db: Db,
@@ -170,7 +174,7 @@ export function listRequests(
 		.select({ username: users.username })
 		.from(friendRequests)
 		.innerJoin(users, eq(users.id, friendRequests.toId))
-		.where(eq(friendRequests.fromId, userId))
+		.where(sentBy(userId))
 		.orderBy(asc(friendRequests.createdAt), sql`${friendRequests}.rowid`)
 		.all()
 		// Found by username, which never changes: always there.
@@ -184,20 +188,19 @@ export function isRequestShown(db: Db, fromId: string, toId: string): boolean {
 }
 
 /**
- * `userId` accepts `fromId`'s request: both directions go and the two become friends through
- * `addFriendship`, the function an invite link uses. True if this made them friends; false when
- * there was no such request waiting (cancelled, declined, or accepted already).
+ * `userId` accepts `fromId`'s request: the two become friends through `addFriendship`, the function
+ * an invite link uses, which clears the request both ways. True if this made them friends; false
+ * when there was no such request waiting (cancelled, declined, or accepted already).
  */
 export function acceptRequest(db: Db, userId: string, fromId: string, now: number): boolean {
 	return db.transaction(
-		() => {
-			const taken = db
-				.delete(friendRequests)
+		(tx) => {
+			const waiting = tx
+				.select({ found: sql<number>`1` })
+				.from(friendRequests)
 				.where(and(between(fromId, userId), isNull(friendRequests.declinedAt)))
-				.run().changes;
-			if (taken !== 1) return false;
-			db.delete(friendRequests).where(between(userId, fromId)).run();
-			return addFriendship(db, userId, fromId, now);
+				.get();
+			return waiting !== undefined && addFriendship(tx, userId, fromId, now);
 		},
 		{ behavior: 'immediate' }
 	);
@@ -214,8 +217,24 @@ export function declineRequest(db: Db, userId: string, fromId: string, now: numb
 		.run();
 }
 
-/** `userId` takes back their request to the person with `username`. Nothing if there is none. */
-export function cancelRequest(db: Db, userId: string, username: string): void {
+/**
+ * `userId` takes back their request to the person with `username`: it is no longer "Requested".
+ * A request that was declined stays stored, cancelled (see `sendRequest`), so that asking again
+ * never puts it back on the list of the person who declined it. Nothing if there is none.
+ */
+export function cancelRequest(db: Db, userId: string, username: string, now: number): void {
 	const toId = findByUsername(db, username);
-	if (toId !== null) db.delete(friendRequests).where(between(userId, toId)).run();
+	if (toId === null) return;
+	db.transaction(
+		(tx) => {
+			const mine = requestOf(tx, userId, toId);
+			if (!mine) return;
+			if (mine.declinedAt === null) {
+				tx.delete(friendRequests).where(between(userId, toId)).run();
+			} else if (mine.cancelledAt === null) {
+				tx.update(friendRequests).set({ cancelledAt: now }).where(between(userId, toId)).run();
+			}
+		},
+		{ behavior: 'immediate' }
+	);
 }

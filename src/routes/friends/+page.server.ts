@@ -46,6 +46,9 @@ export const load: PageServerLoad = ({ locals, url }) => {
 	};
 };
 
+/** In the address after an Accept that made two people friends. */
+const CONNECTED = 'connected=1';
+
 const REFUSAL_STATUS: Record<SendErrorCode, number> = {
 	no_one: 404,
 	self: 400,
@@ -76,13 +79,17 @@ export const actions: Actions = {
 		return { add: { outcome: 'sent' as const, message: REQUEST_SENT } };
 	},
 
-	/** Accepts the request from `userId`. One that is no longer waiting changes nothing. */
+	/**
+	 * Accepts the request from `userId`: back to Friends with `?connected=1`, which says "You're
+	 * now friends". One that is no longer waiting changes nothing and says nothing.
+	 */
 	accept: async ({ locals, request }) => {
 		const me = locals.user;
 		if (!me) redirect(303, '/welcome');
 		const fromId = text(await request.formData(), 'userId');
 		if (fromId && acceptRequest(getDb(), me.id, fromId, Date.now())) {
 			notifyRequestAccepted(me.id, fromId);
+			redirect(303, `/friends?${CONNECTED}`);
 		}
 		redirect(303, '/friends');
 	},
@@ -101,7 +108,7 @@ export const actions: Actions = {
 		const me = locals.user;
 		if (!me) redirect(303, '/welcome');
 		const username = text(await request.formData(), 'username');
-		if (username) cancelRequest(getDb(), me.id, username);
+		if (username) cancelRequest(getDb(), me.id, username, Date.now());
 		redirect(303, '/friends');
 	},
 

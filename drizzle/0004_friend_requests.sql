@@ -3,6 +3,7 @@ CREATE TABLE `friend_requests` (
 	`to_id` text NOT NULL,
 	`created_at` integer NOT NULL,
 	`declined_at` integer,
+	`cancelled_at` integer,
 	PRIMARY KEY(`from_id`, `to_id`),
 	FOREIGN KEY (`from_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`to_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade,

@@ -57,7 +57,9 @@ describe('sendRequest', () => {
 	it('stores a request to whoever has the typed username, however it was typed', () => {
 		const sent = sendRequest(db, ana.id, '  ＴＥＯ.K ', NOW);
 		expect(sent).toEqual({ ok: true, value: { kind: 'sent', toId: teo.id, notify: true } });
-		expect(rows()).toEqual([{ fromId: ana.id, toId: teo.id, createdAt: NOW, declinedAt: null }]);
+		expect(rows()).toEqual([
+			{ fromId: ana.id, toId: teo.id, createdAt: NOW, declinedAt: null, cancelledAt: null }
+		]);
 		expect(areFriends(db, ana.id, teo.id)).toBe(false);
 	});
 
@@ -91,7 +93,9 @@ describe('sendRequest', () => {
 			ok: true,
 			value: { kind: 'sent', toId: teo.id, notify: false }
 		});
-		expect(rows()).toEqual([{ fromId: ana.id, toId: teo.id, createdAt: NOW, declinedAt: null }]);
+		expect(rows()).toEqual([
+			{ fromId: ana.id, toId: teo.id, createdAt: NOW, declinedAt: null, cancelledAt: null }
+		]);
 	});
 
 	it('makes the two friends at once when the other had asked first, with no request left', () => {
@@ -153,7 +157,7 @@ describe('sendRequest', () => {
 			withId: teo.id
 		});
 
-		cancelRequest(db, ana.id, asked[0].username!);
+		cancelRequest(db, ana.id, asked[0].username!, NOW);
 		expect(sendRequest(db, ana.id, asked[OUTGOING_LIMIT].username!, NOW).ok).toBe(true);
 	});
 
@@ -177,6 +181,16 @@ describe('sendRequest', () => {
 		declineRequest(db, teo.id, senders[0].id, NOW);
 		expect(isRequestShown(db, last.id, teo.id)).toBe(true);
 		expect(listRequests(db, teo.id).incoming.at(-1)?.fromId).toBe(last.id);
+
+		// Declined ones do not count: with two declined, a new request is shown, and rings.
+		declineRequest(db, teo.id, senders[1].id, NOW);
+		const later = someone(INCOMING_SHOWN + 1);
+		expect(valueOf(sendRequest(db, later.id, 'teo.k', NOW + 100))).toEqual({
+			kind: 'sent',
+			toId: teo.id,
+			notify: true
+		});
+		expect(isRequestShown(db, later.id, teo.id)).toBe(true);
 	});
 
 	it('a full list does not stop the recipient asking a sender back, which makes them friends', () => {
@@ -229,7 +243,7 @@ describe('acceptRequest', () => {
 		expect(acceptRequest(db, ana.id, teo.id, NOW)).toBe(false);
 		declineRequest(db, teo.id, ana.id, NOW);
 		expect(acceptRequest(db, teo.id, ana.id, NOW)).toBe(false);
-		cancelRequest(db, ana.id, 'teo.k');
+		cancelRequest(db, ana.id, 'teo.k', NOW);
 		expect(acceptRequest(db, teo.id, ana.id, NOW)).toBe(false);
 		expect(areFriends(db, ana.id, teo.id)).toBe(false);
 	});
@@ -267,21 +281,108 @@ describe('declineRequest', () => {
 });
 
 describe('cancelRequest', () => {
-	it('takes back my request, whatever its state, and nobody else’s', () => {
+	it('takes back my request, and nobody else’s', () => {
 		sendRequest(db, ana.id, 'teo.k', NOW);
 		sendRequest(db, mira.id, 'teo.k', NOW);
-		declineRequest(db, teo.id, ana.id, NOW);
-		cancelRequest(db, teo.id, 'mira');
-		cancelRequest(db, ana.id, 'nobody.here');
+		cancelRequest(db, teo.id, 'mira', NOW);
+		cancelRequest(db, ana.id, 'nobody.here', NOW);
 		expect(rows()).toHaveLength(2);
 
-		cancelRequest(db, ana.id, 'teo.k');
+		cancelRequest(db, ana.id, 'teo.k', NOW);
 		expect(rows().map((row) => row.fromId)).toEqual([mira.id]);
 		expect(listRequests(db, ana.id).outgoing).toEqual([]);
+		// Asked again, it is a new request, which rings.
+		expect(valueOf(sendRequest(db, ana.id, 'teo.k', NOW + 5))).toMatchObject({ notify: true });
+	});
+
+	it('a declined request taken back stays hidden from both; asked again, it is still declined and rings nobody', () => {
+		sendRequest(db, ana.id, 'teo.k', NOW);
+		declineRequest(db, teo.id, ana.id, NOW + 1);
+		cancelRequest(db, ana.id, 'teo.k', NOW + 2);
+		expect(listRequests(db, ana.id).outgoing).toEqual([]);
+		expect(listRequests(db, teo.id).incoming).toEqual([]);
+		expect(rows()).toEqual([
+			{ fromId: ana.id, toId: teo.id, createdAt: NOW, declinedAt: NOW + 1, cancelledAt: NOW + 2 }
+		]);
+		// Cancelling twice keeps the first time.
+		cancelRequest(db, ana.id, 'teo.k', NOW + 3);
+		expect(rows()[0].cancelledAt).toBe(NOW + 2);
+
+		for (let round = 0; round < 3; round++) {
+			expect(valueOf(sendRequest(db, ana.id, 'teo.k', NOW + 10))).toEqual({
+				kind: 'sent',
+				toId: teo.id,
+				notify: false
+			});
+			expect(listRequests(db, ana.id).outgoing).toEqual([{ username: 'teo.k' }]);
+			expect(listRequests(db, teo.id).incoming).toEqual([]);
+			expect(isRequestShown(db, ana.id, teo.id)).toBe(false);
+			cancelRequest(db, ana.id, 'teo.k', NOW + 20);
+		}
+		expect(rows()).toHaveLength(1);
+		expect(rows()[0]).toMatchObject({ declinedAt: NOW + 1, createdAt: NOW });
+	});
+
+	it('a declined request taken back counts no more toward the sender’s limit, and asking again is refused when full', () => {
+		const asked = Array.from({ length: OUTGOING_LIMIT }, (_, i) => someone(i));
+		resetRateLimits();
+		sendRequest(db, ana.id, 'teo.k', NOW);
+		declineRequest(db, teo.id, ana.id, NOW);
+		cancelRequest(db, ana.id, 'teo.k', NOW);
+		for (const person of asked) {
+			resetRateLimits();
+			expect(sendRequest(db, ana.id, person.username!, NOW).ok).toBe(true);
+		}
+		resetRateLimits();
+		expect(codeOf(sendRequest(db, ana.id, 'teo.k', NOW))).toBe('too_many_pending');
+		expect(listRequests(db, ana.id).outgoing).toHaveLength(OUTGOING_LIMIT);
+	});
+
+	it('a request taken back after it was declined does not make friends of a decliner who asks later', () => {
+		sendRequest(db, ana.id, 'teo.k', NOW);
+		declineRequest(db, teo.id, ana.id, NOW);
+		cancelRequest(db, ana.id, 'teo.k', NOW);
+		// Teo's own request is a new one: Ana took hers back.
+		expect(valueOf(sendRequest(db, teo.id, 'ana', NOW + 5))).toEqual({
+			kind: 'sent',
+			toId: ana.id,
+			notify: true
+		});
+		expect(areFriends(db, ana.id, teo.id)).toBe(false);
+		expect(listRequests(db, ana.id).incoming.map((r) => r.fromId)).toEqual([teo.id]);
+		// Ana accepting it makes them friends and leaves nothing behind.
+		expect(acceptRequest(db, ana.id, teo.id, NOW + 10)).toBe(true);
+		expect(rows()).toEqual([]);
 	});
 });
 
 describe('requests and the people in them', () => {
+	it('becoming friends any way at all clears every request between the two', () => {
+		for (const [from, to, declined] of [
+			[ana, teo, false],
+			[teo, ana, false],
+			[ana, teo, true],
+			[teo, ana, true]
+		] as const) {
+			db.insert(friendRequests)
+				.values([
+					{ fromId: from.id, toId: to.id, createdAt: NOW, declinedAt: declined ? NOW : null },
+					{ fromId: mira.id, toId: to.id, createdAt: NOW }
+				])
+				.run();
+			// As an invite link, a shared slot or a sign-up through a link do.
+			expect(addFriendship(db, to.id, from.id, NOW)).toBe(true);
+			for (const person of [ana, teo]) {
+				const seen = listRequests(db, person.id);
+				expect(seen.outgoing).toEqual([]);
+				expect(seen.incoming.filter((r) => r.fromId !== mira.id)).toEqual([]);
+			}
+			expect(rows().map((row) => row.fromId)).toEqual([mira.id]);
+			removeFriendship(db, ana.id, teo.id, NOW);
+			db.delete(friendRequests).run();
+		}
+	});
+
 	it('unfriending clears any request between the two, either way', () => {
 		addFriendship(db, ana.id, teo.id, NOW);
 		db.insert(friendRequests)
@@ -293,6 +394,13 @@ describe('requests and the people in them', () => {
 			.run();
 		removeFriendship(db, teo.id, ana.id, NOW);
 		expect(rows().map((row) => row.fromId)).toEqual([mira.id]);
+	});
+
+	it('removing somebody who is not a friend leaves their request as it was', () => {
+		sendRequest(db, ana.id, 'teo.k', NOW);
+		expect(removeFriendship(db, teo.id, ana.id, NOW)).toBe(false);
+		expect(listRequests(db, ana.id).outgoing).toEqual([{ username: 'teo.k' }]);
+		expect(listRequests(db, teo.id).incoming.map((r) => r.fromId)).toEqual([ana.id]);
 	});
 
 	it('go with a person who is deleted, sender or recipient', () => {

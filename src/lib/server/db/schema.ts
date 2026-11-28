@@ -137,7 +137,12 @@ export const friendRequests = sqliteTable(
 		 * When the recipient declined. The row stays so that the sender, who is never told, still
 		 * sees "Requested"; it is gone from the recipient's list.
 		 */
-		declinedAt: integer('declined_at')
+		declinedAt: integer('declined_at'),
+		/**
+		 * When the sender took back a request that had been declined. The row stays, out of both
+		 * lists, so that asking again restores it as it was: declined, and rung about no more.
+		 */
+		cancelledAt: integer('cancelled_at')
 	},
 	(t) => [
 		primaryKey({ columns: [t.fromId, t.toId] }),

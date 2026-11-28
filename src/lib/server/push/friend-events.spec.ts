@@ -91,12 +91,12 @@ describe('announceRequested', () => {
 		await announceRequested(db, sender, teo.id, ana.id, NOW);
 		await announceRequested(db, sender, ana.id, ana.id, NOW);
 		// Cancelled, declined, accepted already.
-		cancelRequest(db, ana.id, 'teo.k');
+		cancelRequest(db, ana.id, 'teo.k', NOW);
 		await announceRequested(db, sender, ana.id, teo.id, NOW);
 		anaAsksTeo();
 		declineRequest(db, teo.id, ana.id, NOW);
 		await announceRequested(db, sender, ana.id, teo.id, NOW);
-		cancelRequest(db, ana.id, 'teo.k');
+		cancelRequest(db, ana.id, 'teo.k', NOW);
 		anaAsksTeo();
 		acceptRequest(db, teo.id, ana.id, NOW);
 		await announceRequested(db, sender, ana.id, teo.id, NOW);
@@ -124,7 +124,7 @@ describe('announceRequested', () => {
 		insertSubscription(db, teo, {}, NOW);
 
 		await announceRequested(db, sender, ana.id, teo.id, NOW);
-		cancelRequest(db, ana.id, 'teo.k');
+		cancelRequest(db, ana.id, 'teo.k', NOW);
 		anaAsksTeo(NOW + 1000);
 		await announceRequested(db, sender, ana.id, teo.id, NOW + 1000);
 		expect(sent).toHaveLength(1);
@@ -135,8 +135,14 @@ describe('announceRequested', () => {
 		await announceRequested(db, sender, mira.id, teo.id, NOW);
 		expect(sent).toHaveLength(2);
 
-		await announceRequested(db, sender, ana.id, teo.id, NOW + REQUEST_PUSH_WINDOW_MS);
+		// Ana asking somebody else rings them: the count is per recipient.
+		insertSubscription(db, mira, {}, NOW);
+		sendRequest(db, ana.id, 'mira', NOW);
+		await announceRequested(db, sender, ana.id, mira.id, NOW);
 		expect(sent).toHaveLength(3);
+
+		await announceRequested(db, sender, ana.id, teo.id, NOW + REQUEST_PUSH_WINDOW_MS);
+		expect(sent).toHaveLength(4);
 	});
 
 	it('cleans the name for a locked screen', async () => {

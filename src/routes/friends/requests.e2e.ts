@@ -180,8 +180,57 @@ test('without scripts, a request is sent and accepted all the same', async ({ br
 
 	const teos = await friendsPage(browser, teo, { javaScriptEnabled: false });
 	await requests(teos.page).getByRole('button', { name: 'Accept Ana' }).click();
-	await expect(teos.page).toHaveURL(/\/friends$/);
+	await expect(teos.page).toHaveURL(/\/friends\?connected=1$/);
+	await expect(teos.page.getByText("You're now friends", { exact: true })).toBeVisible();
 	await expect(friendRows(teos.page)).toContainText(['Ana']);
+	await anas.context.close();
+	await teos.context.close();
+});
+
+test('connecting through an invite link instead leaves no request on either Friends page', async ({
+	browser
+}) => {
+	const ana = person('Ana');
+	const teo = person('Teo');
+	const anas = await friendsPage(browser, ana);
+	await add(anas.page, teo.username!);
+	await expect(anas.page.getByText('Request sent', { exact: true })).toBeVisible();
+
+	const teos = await friendsPage(browser, teo);
+	await teos.page.goto(`/join/${ana.inviteToken}`);
+	await hydrated(teos.page);
+	await teos.page.getByRole('button', { name: 'Connect with Ana' }).click();
+	await teos.page.waitForURL((url) => !url.pathname.startsWith('/join'));
+
+	await teos.page.goto('/friends');
+	await expect(friendRows(teos.page)).toContainText(['Ana']);
+	await expect(requests(teos.page)).toHaveCount(0);
+	await anas.page.reload();
+	await expect(friendRows(anas.page)).toContainText(['Teo']);
+	await expect(anas.page.getByText('Requested', { exact: true })).toHaveCount(0);
+	await anas.context.close();
+	await teos.context.close();
+});
+
+test('accepting a request taken back meanwhile connects nobody and says nothing', async ({
+	browser
+}) => {
+	const ana = person('Ana');
+	const teo = person('Teo');
+	const anas = await friendsPage(browser, ana);
+	await add(anas.page, teo.username!);
+	const teos = await friendsPage(browser, teo);
+	await expect(requests(teos.page)).toHaveCount(1);
+
+	await anas.page.getByRole('button', { name: `Cancel ${teo.username}` }).click();
+	await expect(anas.page.getByText('Requested', { exact: true })).toHaveCount(0);
+
+	await requests(teos.page).getByRole('button', { name: 'Accept Ana' }).click();
+	await expect(requests(teos.page)).toHaveCount(0);
+	await expect(teos.page.getByRole('heading', { name: 'Friends', level: 1 })).toBeFocused();
+	await expect(teos.page.getByText("You're now friends")).toHaveCount(0);
+	await expect(friendRows(teos.page)).toHaveCount(0);
+	expect(areFriends(seedDb(), ana.id, teo.id)).toBe(false);
 	await anas.context.close();
 	await teos.context.close();
 });

@@ -132,8 +132,8 @@ const SWITCH = {
 	accepted: 'notifyActivity'
 } as const satisfies Record<string, 'notifyNewSlots' | 'notifyActivity'>;
 
-export type Kind = keyof typeof SWITCH;
-export type Target = { row: PushSubscription; payload: PushPayload };
+type Kind = keyof typeof SWITCH;
+type Target = { row: PushSubscription; payload: PushPayload };
 
 function isOnCall(seen: SlotDetail | null): seen is OnCall {
 	return seen?.view === 'mine-claimed' || seen?.view === 'claimed-by-me' || seen?.view === 'joined';

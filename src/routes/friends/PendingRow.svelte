@@ -10,7 +10,8 @@
 	- `buttons` — `{ action, label, spoken, primary? }`: the action (`?/accept`), the button's
 	  text, and what a screen reader hears after it (the person's name), since every row has the
 	  same buttons.
-	- `ondone` — called with the action after its post was made with scripts and the page reloaded.
+	- `ondone` — called with the address the action sent the page to, after a post made with
+	  scripts and the page reloaded.
 	- `children` — who the request is about.
 -->
 <script lang="ts">
@@ -23,7 +24,7 @@
 	type Props = {
 		fields: Record<string, string>;
 		buttons: Button[];
-		ondone: (action: string) => void;
+		ondone: (location: string) => void;
 		children: Snippet;
 	};
 
@@ -46,7 +47,7 @@
 					onfailure: (message) => (failure = message),
 					onsending: (now) => (sending[button.action] = now),
 					ondone: (result) => {
-						if (result.type === 'redirect') ondone(button.action);
+						if (result.type === 'redirect') ondone(result.location);
 					}
 				})}
 			>
