@@ -100,8 +100,8 @@ describe('postMessage', () => {
 			'<b>not</b> <script>alert(1)</script> & "quoted"',
 			'two\nlines\tand a tab',
 			'a\u0000b',
-			'‮reversed‬',
-			'👨‍👩‍👧 see you',
+			'\u202Ereversed\u202C',
+			'👨\u200D👩\u200D👧 see you',
 			"Robert'); DROP TABLE slot_messages;--"
 		];
 
@@ -163,13 +163,26 @@ describe('postMessage', () => {
 			'',
 			'   ',
 			'\n\t\r',
-			'  ',
+			'\u00A0\u2003',
 			'\u0000\u0001\u007F',
-			'​‍⁠',
-			'﻿',
-			'ㅤ',
-			'️',
-			' ​ \u0000 '
+			'\u200B\u200D\u2060',
+			'\uFEFF',
+			'\u3164',
+			'\uFE0F',
+			' \u200B \u0000 ',
+			// A format, a private-use and an unassigned character that are none of the above.
+			'\uFFF9',
+			'\uE000',
+			'\u0378',
+			// Drawn as a blank: the braille blank and the object placeholder.
+			'\u2800',
+			'\uFFFC',
+			// Marks with no letter to sit on: an accent, a keycap, a vowel sign.
+			'\u0301',
+			'\u20E3',
+			'\u0489',
+			'\u093E',
+			' \u0301\u2800\u200B '
 		];
 
 		for (const body of nothing) {
@@ -180,8 +193,68 @@ describe('postMessage', () => {
 		}
 		expect(storedCount(db, slot.id)).toBe(0);
 		// One visible character among them is a message, kept with the rest as written.
-		say(db, slot, bob, '​.​', NOW + MINUTE);
-		expect(read(db, slot, bob, NOW + MINUTE)).toEqual(['me: ​.​']);
+		say(db, slot, bob, '\u200B.\u200B', NOW + MINUTE);
+		expect(read(db, slot, bob, NOW + MINUTE)).toEqual(['me: \u200B.\u200B']);
+	});
+
+	it('takes ordinary text in any script, marks and all, and emoji', () => {
+		const db = createTestDb();
+		const { ana, bob, slot } = openedCall(db);
+		const written = [
+			'ok',
+			'?',
+			'7',
+			'Zdravo, zvoni\u0161',
+			// Typed decomposed: each accent is a mark of its own after its letter.
+			'Vie\u0323\u0302t Nam, to\u0302i go\u0323i nhe\u0301',
+			'e\u0301',
+			'\u0417\u0434\u0440\u0430\u0432\u0435\u0439',
+			'\u0928\u092E\u0938\u094D\u0924\u0947',
+			'\u0E2A\u0E27\u0E31\u0E2A\u0E14\u0E35',
+			'\u0645\u0631\u062D\u0628\u064B\u0627',
+			'\u05E9\u05C1\u05B8\u05DC\u05D5\u05B9\u05DD',
+			'\u4F60\u597D',
+			'\uC548\uB155',
+			'\u{1F44D}',
+			'\u{1F468}\u200D\u{1F469}\u200D\u{1F467}',
+			'1\uFE0F\u20E3',
+			'\u{1F1E7}\u{1F1EC}',
+			'\u2764\uFE0F',
+			'\u2800.'
+		];
+
+		const ids = written.map((body, i) =>
+			say(db, slot, i % 2 ? ana : bob, body, NOW + MINUTE + i * 4 * SECOND)
+		);
+
+		expect(ids).toHaveLength(written.length);
+		expect(
+			db
+				.all<{ body: string }>(sql`select body from slot_messages order by created_at`)
+				.map((row) => row.body)
+		).toEqual(written);
+	});
+
+	it('does not count a message that could not be written toward the minute', () => {
+		const db = createTestDb();
+		const { bob, slot } = openedCall(db);
+		const start = NOW + MINUTE;
+		// The table refuses every row, as a full disk would: the write fails and is rolled back.
+		db.run(
+			sql`create trigger refuse_messages before insert on slot_messages begin select raise(abort, 'no room'); end`
+		);
+		for (let i = 0; i < 30; i++) {
+			expect(() => postMessage(db, slot.id, bob.id, 'lost', start)).toThrow('no room');
+		}
+		db.run(sql`drop trigger refuse_messages`);
+		expect(storedCount(db, slot.id)).toBe(0);
+
+		// All 20 of the minute are still Bob's, and the 21st is not.
+		for (let i = 0; i < 20; i++) say(db, slot, bob, `message ${i}`, start + i);
+		expect(postMessage(db, slot.id, bob.id, 'one more', start + 20)).toMatchObject({
+			error: { code: 'too_fast' }
+		});
+		expect(storedCount(db, slot.id)).toBe(20);
 	});
 
 	it('lets one person send 20 in a minute, over all their catch-ups', () => {
@@ -338,6 +411,21 @@ describe('who has the chat', () => {
 		expect(storedCount(db, slot.id)).toBe(1);
 		cleanUp(db, slot.endsAt);
 		expect(storedCount(db, slot.id)).toBe(0);
+	});
+
+	it('is nobody when the time given is not a time', () => {
+		const db = createTestDb();
+		const { ana, bob, slot } = openedCall(db);
+		say(db, slot, ana, 'hello', NOW + MINUTE);
+
+		for (const now of [NaN, undefined as unknown as number, null as unknown as number]) {
+			expect(listMessages(db, slot.id, ana.id, now)).toBeNull();
+			expect(listMessages(db, slot.id, bob.id, now)).toBeNull();
+			expect(postMessage(db, slot.id, bob.id, 'when?', now)).toEqual(
+				postMessage(db, 'no-such-slot', bob.id, 'when?', now)
+			);
+		}
+		expect(storedCount(db, slot.id)).toBe(1);
 	});
 
 	it('is nobody for a seat the rules would not have given', () => {
@@ -547,6 +635,42 @@ describe('what each person reads', () => {
 			'Mira: three'
 		]);
 		expect(read(db, slot, mira, NOW + MINUTE)).toEqual(['me: three']);
+	});
+
+	it('puts the joined lines in the order people came on, whatever their seats', () => {
+		const db = createTestDb();
+		const { ana, bob, mira, niko, slot } = openedCall(db);
+		done(joinSlot(db, slot.id, niko.id, NOW + 5 * SECOND));
+		done(joinSlot(db, slot.id, mira.id, NOW + 5 * SECOND));
+		// As a clock set back would leave it: the claimer's seat is later than the joiners', who
+		// came on in the same millisecond as each other.
+		db.update(slots)
+			.set({ claimedAt: NOW + 9 * SECOND })
+			.where(eq(slots.id, slot.id))
+			.run();
+		for (const seconds of [3, 7, 12]) {
+			insertMessage(
+				db,
+				slot.id,
+				ana.id,
+				{ body: `at ${seconds}`, at: NOW + seconds * SECOND },
+				NOW
+			);
+		}
+		const joiners = peopleOnCall(db, slot.id).slice(2);
+		expect(joiners.map((seat) => seat.since)).toEqual([NOW + 5 * SECOND, NOW + 5 * SECOND]);
+		// Seat order is owner, claimer, joiners (those two by id): not the order of the lines.
+		const tied = joiners.map((seat) => `[${seat.userId === mira.id ? 'Mira' : 'Niko'} joined]`);
+
+		expect(read(db, slot, ana, NOW + MINUTE)).toEqual([
+			'me: at 3',
+			...tied,
+			'me: at 7',
+			'[Bob joined]',
+			'me: at 12'
+		]);
+		expect(read(db, slot, mira, NOW + MINUTE)).toEqual(['Ana: at 7', '[Bob joined]', 'Ana: at 12']);
+		expect(read(db, slot, bob, NOW + MINUTE)).toEqual(['Ana: at 12']);
 	});
 
 	it('starts over for someone who leaves and joins again', () => {
@@ -915,7 +1039,10 @@ describe('a chat never outlives its call', () => {
 			const counts = { posted: 0, read: 0, erased: 0, step: 0 };
 
 			/** Each rule with how often it is tried, by a person and on a slot picked at random. */
-			const weighted: [number, (slot: Slot, who: User, other: User) => void][] = [
+			type Rule = (slot: Slot, who: User, other: User) => void;
+			/** A rule that can change other slots than the one it was tried on. */
+			const ANY_SLOT = true;
+			const weighted: [times: number, rule: Rule, anySlot?: boolean][] = [
 				[10, (slot, who) => void claimSlot(db, slot.id, who.id, now)],
 				[5, (slot, who) => void openToMutuals(db, slot.id, who.id, now)],
 				[1, (slot, who) => void closeToMutuals(db, slot.id, who.id, now)],
@@ -923,8 +1050,8 @@ describe('a chat never outlives its call', () => {
 				[2, (slot, who) => void leaveSlot(db, slot.id, who.id, now)],
 				[1, (slot, who) => void releaseSlot(db, slot.id, who.id, now)],
 				[1, (slot, who) => void (cancelSlot(db, slot.id, who.id, now).ok && replace(slot))],
-				[1, (_, who, other) => void removeFriendship(db, who.id, other.id, now)],
-				[5, (_, who, other) => void addFriendship(db, who.id, other.id, now)],
+				[1, (_, who, other) => void removeFriendship(db, who.id, other.id, now), ANY_SLOT],
+				[5, (_, who, other) => void addFriendship(db, who.id, other.id, now), ANY_SLOT],
 				// The three that end a call, by the people they work for, so that calls end often:
 				// the claimer gives back, the owner cancels, the owner drops someone on the call.
 				[1, (slot) => void releaseSlot(db, slot.id, row(slot.id)?.claimedBy ?? '', now)],
@@ -934,7 +1061,8 @@ describe('a chat never outlives its call', () => {
 					(slot) => {
 						const seated = peopleOnCall(db, slot.id).slice(1);
 						if (seated.length > 0) removeFriendship(db, slot.ownerId, pick(seated).userId, now);
-					}
+					},
+					ANY_SLOT
 				],
 				[
 					1,
@@ -944,10 +1072,14 @@ describe('a chat never outlives its call', () => {
 						for (const slot of [...live, ...retired]) {
 							if (slot.endsAt <= now) expect(storedCount(db, slot.id)).toBe(0);
 						}
-					}
+					},
+					ANY_SLOT
 				]
 			];
-			const rules = weighted.flatMap(([times, rule]) => Array.from({ length: times }, () => rule));
+			const rules = weighted.flatMap(([times, rule, anySlot = false]) =>
+				Array.from({ length: times }, () => ({ rule, anySlot }))
+			);
+			const ON_A_CALL = ['mine-claimed', 'claimed-by-me', 'joined'];
 			const write = (slot: Slot, who: User) => {
 				const onCall = peopleOnCall(db, slot.id).map((seat) => seat.userId);
 				const before = storedCount(db, slot.id);
@@ -975,6 +1107,13 @@ describe('a chat never outlives its call', () => {
 				const seats = peopleOnCall(db, slot.id);
 				for (const person of people) {
 					const chat = listMessages(db, slot.id, person.id, now);
+					// The chat is there exactly when the slot's page shows this person a call. The
+					// chat module makes views.ts's friendship tests itself; this is what holds the
+					// two together.
+					const view = getSlotForViewer(db, slot.id, person.id, now)?.view ?? 'none';
+					expect(chat !== null, `step ${counts.step}: ${person.displayName} sees ${view}`).toBe(
+						ON_A_CALL.includes(view)
+					);
 					if (!chat) continue;
 					counts.read += 1;
 					// 2. Nobody who has a chat lacks a seat, or has it after the end.
@@ -1002,7 +1141,8 @@ describe('a chat never outlives its call', () => {
 				for (const slot of [...live]) {
 					if (slot.endsAt <= now) replace(slot);
 				}
-				const slot = pick(live);
+				const index = Math.floor(random() * live.length);
+				const slot = live[index];
 				const who = pick(people);
 				const other = pick(people.filter((person) => person !== who));
 				const before = stored();
@@ -1011,15 +1151,24 @@ describe('a chat never outlives its call', () => {
 				const seated = peopleOnCall(db, slot.id).map((seat) => seat.userId);
 				const chosen = seated.length > 0 && random() < 0.7 ? pick(seated) : who.id;
 				const writer = people.find((person) => person.id === chosen) ?? who;
-				if (random() < 0.35) write(slot, writer);
-				else pick(rules)(slot, who, other);
+				let anySlot = false;
+				if (random() < 0.35) {
+					write(slot, writer);
+				} else {
+					const tried = pick(rules);
+					tried.rule(slot, who, other);
+					anySlot = tried.anySlot;
+				}
 				if (stored() < before) counts.erased += 1;
 
-				for (const each of live) check(each);
-				// What is cancelled or over cannot change any more: looked at now and then.
-				if (counts.step % 25 === 0) for (const each of retired) check(each);
+				// The slot the step was tried on, every step (and its replacement, if it was
+				// cancelled); every live slot after a rule that can reach any of them, and every
+				// tenth step besides. What is cancelled or over cannot change: now and then.
+				if (anySlot || counts.step % 10 === 0) live.forEach(check);
+				else new Set([slot, live[index]]).forEach(check);
+				if (counts.step % 50 === 0) retired.forEach(check);
 			}
-			for (const each of retired) check(each);
+			[...live, ...retired].forEach(check);
 
 			// The run did what it is here for: chats were written, read and lost many times over.
 			expect(counts).toMatchObject({ step: 400 });

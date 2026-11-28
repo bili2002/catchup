@@ -23,7 +23,7 @@ import { storeMessage } from '#lib/server/chat/store.ts';
 import type { Db } from '#lib/server/db/open.ts';
 import { slotMessages, slots, users } from '#lib/server/db/schema.ts';
 import { areFriends } from '#lib/server/friends/index.ts';
-import { allow } from '#lib/server/rate-limit.ts';
+import { allow, spent } from '#lib/server/rate-limit.ts';
 import { err, ok, type Result } from '#lib/server/result.ts';
 import { peopleOnCall, type Seat } from '#lib/server/slots/seats.ts';
 
@@ -77,10 +77,13 @@ function tooLong() {
 }
 
 /**
- * Something a person would see: not a space, not a control or format character, not a character
- * that is drawn as nothing (zero-width joiners, variation selectors, fillers).
+ * Something a person would see: not a space, not a control, format, private-use or unassigned
+ * character, not a character that is drawn as nothing (zero-width joiners, variation selectors,
+ * fillers, the braille blank U+2800, the object placeholder U+FFFC), and not a mark, which only
+ * draws on the letter before it. Text in every script has letters, digits or symbols besides its
+ * marks; an accent, a vowel sign or a keycap sent alone has not.
  */
-const VISIBLE = /[^\p{Z}\p{C}\p{Default_Ignorable_Code_Point}]/u;
+const VISIBLE = /[^\p{Z}\p{C}\p{M}\p{Default_Ignorable_Code_Point}\u2800\uFFFC]/u;
 
 /** What was typed as the message to keep (trimmed, otherwise untouched), or why it cannot be one. */
 function checkBody(typed: string): Result<string, 'empty' | 'too_long'> {
@@ -108,7 +111,9 @@ function peopleWithChat(tx: Db, slotId: string, now: number): Seat[] {
 	const claimer = people.find((person) => person.role === 'claimer');
 	if (!owner || !claimer) return [];
 	const slot = tx.select({ endsAt: slots.endsAt }).from(slots).where(eq(slots.id, slotId)).get();
-	if (!slot || slot.endsAt <= now) return [];
+	// Written so that a `now` that is not a time (NaN, or no number at all) ends the chat, as it
+	// ends everything the slot rules test in SQL, where `ends_at > NULL` is never true.
+	if (!slot || typeof now !== 'number' || !(slot.endsAt > now)) return [];
 	if (!areFriends(tx, owner.userId, claimer.userId)) return [];
 	return people.filter(
 		(person) => person.role !== 'joiner' || areFriends(tx, person.userId, owner.userId)
@@ -126,7 +131,9 @@ function peopleWithChat(tx: Db, slotId: string, now: number): Seat[] {
  * - `empty`, `too_long`: the text;
  * - `chat_full`: the chat holds its 200 messages (all of them, also ones this person cannot read);
  * - `too_fast`: this person has sent 20 in the current minute.
- * Only a message that is stored counts toward the minute's 20.
+ * Only a message that was written counts toward the minute's 20: not a refused one, and not one
+ * whose write failed. (The count is in memory, so a message that a caller's own transaction rolls
+ * back afterwards has still been counted.)
  *
  * One `immediate` transaction: call it at top level or inside an `immediate` transaction.
  */
@@ -152,10 +159,14 @@ export function postMessage(
 			if ((written?.n ?? 0) >= MESSAGES_PER_CATCHUP) {
 				return err('chat_full', 'This chat is full. Say the rest on the call');
 			}
-			if (!allow(`chat:${authorId}`, MESSAGES_PER_MINUTE, MINUTE_MS, now)) {
+			const limitKey = `chat:${authorId}`;
+			if (spent(limitKey, MESSAGES_PER_MINUTE, now)) {
 				return err('too_fast', 'Too many messages at once. Try again in a minute');
 			}
-			return ok({ id: storeMessage(tx, { slotId, authorId, body: text.value, at: now }) });
+			const id = storeMessage(tx, { slotId, authorId, body: text.value, at: now });
+			// Counted only now that the row is written: a post that fails uses up nothing.
+			allow(limitKey, MESSAGES_PER_MINUTE, MINUTE_MS, now);
+			return ok({ id });
 		},
 		{ behavior: 'immediate' }
 	);
