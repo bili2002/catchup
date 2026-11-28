@@ -9,19 +9,19 @@
  * England, Scotland and Wales) and the Arabic, Syriac and Kaithi marks that are drawn.
  */
 const DROPPED_FORMAT =
-	/(?!‌|‍|[\u{E0020}-\u{E007F}؀-؅۝܏࢐࢑࣢\u{110BD}\u{110CD}])\p{Cf}/gu;
+	/(?!\u200C|\u200D|[\u{E0020}-\u{E007F}\u0600-\u0605\u06DD\u070F\u0890\u0891\u08E2\u{110BD}\u{110CD}])\p{Cf}/gu;
 /** Characters that draw as nothing and are not whitespace: Hangul and Braille blanks, U+FFFC. */
-const BLANK = /[ᅟᅠㅤﾠ⠀￼]/gu;
+const BLANK = /[\u115F\u1160\u3164\uFFA0\u2800\uFFFC]/gu;
 /**
  * The rest of what is never drawn and is not a format character (the combining grapheme joiner,
  * two Khmer vowels Unicode advises against, code points not yet assigned that will be invisible),
  * and every enclosing mark, which draws a circle, square or keycap over the character before it
  * and can be stacked over its neighbours. Kept: the variation selectors (what makes ❤ the red
  * emoji, and some Mongolian and Han letters what they are), the joiners and tags kept above, and
- * the keycap after a digit, # or *, which is the emoji 1️⃣.
+ * the keycap after a digit, # or * (the keycap emoji).
  */
 const DROPPED_INVISIBLE =
-	/(?<![0-9#*]️?)⃣|(?![‌‍᠋-᠍᠏︀-️\u{E0020}-\u{E007F}\u{E0100}-\u{E01EF}⃣])[\p{Default_Ignorable_Code_Point}\p{Me}]/gu;
+	/(?<![0-9#*]\uFE0F?)\u20E3|(?![\u200C\u200D\u180B-\u180D\u180F\uFE00-\uFE0F\u{E0020}-\u{E007F}\u{E0100}-\u{E01EF}\u20E3])[\p{Default_Ignorable_Code_Point}\p{Me}]/gu;
 /** A run of combining marks, with the joiners and tags that may stand between them. */
 const MARK_RUN = /[\p{M}\p{Cf}]{5,}/gu;
 /** No script puts more on one letter: Hebrew with a vowel, a dagesh and cantillation has four. */
@@ -31,7 +31,7 @@ const MARKS_PER_LETTER = 4;
 function capMarks(run: string): string {
 	let marks = 0;
 	return run.replace(/\p{M}/gu, (mark) =>
-		mark === '⃣' || ++marks <= MARKS_PER_LETTER ? mark : ''
+		mark === '\u20E3' || ++marks <= MARKS_PER_LETTER ? mark : ''
 	);
 }
 
@@ -71,7 +71,7 @@ export function lockScreenText(typed: string): string {
  * draws on the letter before it. Text in every script has letters, digits or symbols besides its
  * marks; an accent, a vowel sign or a keycap sent alone has not.
  */
-const VISIBLE = /[^\p{Z}\p{C}\p{M}\p{Default_Ignorable_Code_Point}⠀￼]/u;
+const VISIBLE = /[^\p{Z}\p{C}\p{M}\p{Default_Ignorable_Code_Point}\u2800\uFFFC]/u;
 
 /** Whether `text` has at least one character that is drawn as something (`VISIBLE`). */
 export function hasVisible(text: string): boolean {

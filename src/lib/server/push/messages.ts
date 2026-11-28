@@ -114,7 +114,9 @@ export type OnCall = Extract<SlotDetail, { view: 'mine-claimed' | 'claimed-by-me
 export function whoCalls(slot: OnCall): string {
 	switch (slot.view) {
 		case 'mine-claimed':
-			return slot.others.length > 0 ? 'You start the call' : `${pushName(slot.claimerName)} will call you`;
+			return slot.others.length > 0
+				? 'You start the call'
+				: `${pushName(slot.claimerName)} will call you`;
 		case 'claimed-by-me':
 			return slot.others.length > 0
 				? `${pushName(slot.ownerName)} will call you`

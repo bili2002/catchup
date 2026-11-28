@@ -1,4 +1,9 @@
+import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
+import { insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
+import { createTestDb } from '#lib/server/db/open.ts';
+import { users } from '#lib/server/db/schema.ts';
+import { addFriendship } from '#lib/server/friends/index.ts';
 import {
 	cancelledMessage,
 	cantMakeItMessage,
@@ -15,6 +20,8 @@ import {
 	whoCalls,
 	type OnCall
 } from '#lib/server/push/messages.ts';
+import type { PushPayload } from '#lib/push/payload.ts';
+import { getSlotForViewer } from '#lib/server/slots/index.ts';
 import { describeWhen, headingFor } from '../../../routes/slots/[id]/slot-page.ts';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -267,6 +274,80 @@ describe('the notifications', () => {
 		].map((message) => message.tag);
 		expect(new Set(tags)).toEqual(new Set(['slot-slot1']));
 		expect(postedMessage({ ...slot, id: 'slot2' }, 'UTC', NOW).tag).toBe('slot-slot2');
+	});
+});
+
+describe('a name stored before names were cleaned (#42)', () => {
+	/** A line break, a direction override and a zero-width space: a forged second line. */
+	const FORGED = 'Bob\u202E\u2028Ana had to cancel\u200B';
+	/** What is left of it on a locked screen. */
+	const ONE_LINE = 'Bob Ana had to cancel';
+	/** Nothing in it is drawn: a joiner, an override, a Hangul filler. */
+	const INVISIBLE = '\u200D\u202E\u3164';
+	const UNSAFE = /[\p{Cc}\u2028\u2029\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
+
+	/** Every notification that carries a name, with `name` in each of its places. */
+	function everyNotification(name: string): PushPayload[] {
+		return [
+			postedMessage({ ...slot, ownerName: name }, 'UTC', NOW),
+			claimedMessage({ ...slot, claimerName: name }, 'UTC', NOW),
+			releasedMessage({ ...slot, releaserName: name }, 'UTC', NOW),
+			cancelledMessage({ ...slot, ownerName: name }, 'UTC', NOW),
+			openedMessage(slot, name, 'UTC', NOW),
+			joinableMessage({ ...slot, ownerName: name, claimerName: name }, 'UTC', NOW),
+			joinedMessage({ ...asOwner(), claimerName: name }, name, 'UTC', NOW),
+			joinedMessage({ ...asClaimer(), ownerName: name }, 'Mira', 'UTC', NOW),
+			cantMakeItMessage({ ...asJoiner(), ownerName: name }, name, 'UTC', NOW),
+			promotedMessage({ ...slot, ownerName: name }, name, 'UTC', NOW)
+		];
+	}
+
+	it('is put on one line, with nothing that reverses or breaks the words around it', () => {
+		for (const { title, body } of everyNotification(FORGED)) {
+			expect(`${title} | ${body}`).toContain(ONE_LINE);
+			expect(title).not.toMatch(UNSAFE);
+			expect(body).not.toMatch(UNSAFE);
+		}
+		expect(promotedMessage(slot, FORGED, 'UTC', NOW).body).toBe(
+			`${ONE_LINE} can't make it 16:00–17:00.`
+		);
+		expect(whoCalls({ ...asOwner(), claimerName: FORGED })).toBe(`${ONE_LINE} will call you`);
+	});
+
+	it('is "Someone" in a sentence when nothing of it is visible', () => {
+		const said = everyNotification(INVISIBLE).map(({ title, body }) => `${title} | ${body}`);
+		expect(said).toEqual([
+			'Someone is free 16:00–17:00 | Tap to claim it.',
+			'Someone will call you 16:00–17:00 | Tap to open it.',
+			"Someone can't make it | Your slot 16:00–17:00 is open again.",
+			'Someone had to cancel 16:00–17:00 | That call is off.',
+			'Someone opened your catch-up 16:00–17:00 | Mutual friends can join.',
+			'Someone and Someone are catching up 16:00–17:00 | Tap to join them.',
+			'Someone is joining 16:00–17:00 | Someone will call you.',
+			"Mira is joining 16:00–17:00 | You're calling Someone.",
+			"Someone can't make it | Someone will call you 16:00–17:00.",
+			"You're calling Someone now | Someone can't make it 16:00–17:00."
+		]);
+		// The chat's title has no sentence to keep whole: it is the time alone.
+		expect(chatMessage(slot, '\u200D\u{E0067}', 'ok', 'UTC', NOW).title).toBe('16:00–17:00');
+	});
+
+	it('is cleaned when read from the database into a notification', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		addFriendship(db, ana.id, bob.id, NOW);
+		// Written past `checkName`, as a name saved before #42 could be.
+		db.update(users)
+			.set({ displayName: `Ana\u202E\u2028Teo is free 09:00` })
+			.where(eq(users.id, ana.id))
+			.run();
+		const posted = insertSlot(db, ana.id, { startsAt: slot.startsAt, endsAt: slot.endsAt }, NOW);
+		const seen = getSlotForViewer(db, posted.id, bob.id, NOW);
+		expect(seen?.view).toBe('open');
+		expect(postedMessage(seen!, 'Europe/Sofia', NOW).title).toBe(
+			'Ana Teo is free 09:00 is free 18:00–19:00'
+		);
 	});
 });
 

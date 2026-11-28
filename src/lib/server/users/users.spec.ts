@@ -79,49 +79,49 @@ describe('checkName', () => {
 	it('keeps a name in any script, with its accents, vowel signs and emoji, as typed', () => {
 		const names = [
 			'Ana María',
-			'Ana María',
-			'Ни́ко',
+			'Ana Mari\u0301a',
+			'Ни\u0301ко',
 			'Μίρα',
 			'تيو',
-			'מִירָה',
-			'می‌را',
+			'מ\u05B4יר\u05B8ה',
+			'می\u200Cرا',
 			'निको',
-			'മീര്‍',
-			'ธีโอ',
+			'മീര\u0D4D\u200D',
+			'ธ\u0E35โอ',
 			'美羅',
 			'미라',
-			'Bob \u{1F468}‍\u{1F469}‍\u{1F467}',
-			'Teo ❤️',
+			'Bob \u{1F468}\u200D\u{1F469}\u200D\u{1F467}',
+			'Teo ❤\uFE0F',
 			'Niko \u{1F44D}\u{1F3FD} \u{1F1E7}\u{1F1EC}',
 			'Ana \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}',
-			'Bob 1️⃣'
+			'Bob 1\uFE0F\u20E3'
 		];
 		for (const name of names) expect(stored(name)).toBe(name);
 	});
 
 	it('cleans silently what cannot be seen or would break the line around the name', () => {
-		expect(stored('  Ana \t\n  Mira Bob Teo  Niko  ')).toBe(
+		expect(stored('  Ana \t\n  Mira\u2028Bob\u2029Teo\u00A0\u00A0Niko  ')).toBe(
 			'Ana Mira Bob Teo Niko'
 		);
-		expect(stored('‮Bob⁦⁩‎​­﻿⁠͏')).toBe('Bob');
-		expect(stored('AnaㅤㅤBob')).toBe('Ana Bob');
-		expect(stored('Mira⃝\u0007')).toBe('Mira');
-		expect(stored(`Teo${'́'.repeat(30)}`)).toBe(`Teo${'́'.repeat(4)}`);
+		expect(stored('\u202EBob\u2066\u2069\u200E\u200B\u00AD\uFEFF\u2060\u034F')).toBe('Bob');
+		expect(stored('Ana\u3164\u3164Bob')).toBe('Ana Bob');
+		expect(stored('Mira\u20DD\u0007')).toBe('Mira');
+		expect(stored(`Teo${'\u0301'.repeat(30)}`)).toBe(`Teo${'\u0301'.repeat(4)}`);
 	});
 
 	it('refuses a name with nothing visible in it as empty', () => {
 		const blank = [
 			'',
 			'   \n\t',
-			'‍',
-			'‌‍',
+			'\u200D',
+			'\u200C\u200D',
 			'\u{E0067}\u{E007F}',
-			'️',
-			'́̂',
-			'⠀',
-			'ㅤ',
-			'‮',
-			'​ \n'
+			'\uFE0F',
+			'\u0301\u0302',
+			'\u2800',
+			'\u3164',
+			'\u202E',
+			'\u200B \n'
 		];
 		for (const name of blank) {
 			expect(refusal(name)).toEqual({ code: 'name_empty', message: 'Type a name' });
@@ -130,7 +130,7 @@ describe('checkName', () => {
 
 	it('counts the 40 characters after cleaning, and looks at no more than it must', () => {
 		expect(refusal('a'.repeat(41))?.code).toBe('name_too_long');
-		expect(stored(`${'a'.repeat(40)}${'​'.repeat(100)}  `)).toBe('a'.repeat(40));
+		expect(stored(`${'a'.repeat(40)}${'\u200B'.repeat(100)}  `)).toBe('a'.repeat(40));
 		expect(stored(` ${'🙂'.repeat(40)} `)).toBe('🙂'.repeat(40));
 		// Over the cap it is refused before any cleaning, even if what is left would be short.
 		expect(refusal(`Ana${' '.repeat(NAME_MAX_TYPED)}`)).toEqual({
@@ -140,7 +140,7 @@ describe('checkName', () => {
 	});
 
 	it('gives a name that, checked again, stays as it is', () => {
-		for (const typed of ['‮Ana  Bob', `x${'́'.repeat(9)}`, ' 1​⃣ ']) {
+		for (const typed of ['\u202EAna\u2028 Bob', `x${'\u0301'.repeat(9)}`, ' 1\u200B\u20E3 ']) {
 			const once = stored(typed);
 			expect(stored(once)).toBe(once);
 		}
