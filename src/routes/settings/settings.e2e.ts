@@ -456,7 +456,15 @@ test('with no signal, a tap on either password form keeps the page: the fields s
 	await hydrated(page);
 	const form = page.getByRole('form', { name: OFFER });
 	const set = form.getByRole('button', { name: 'Set username and password' });
+	// A name typed in "About you" and not saved: on a page that was loaded as this one (not
+	// arrived at from the feed), a refusal of this form must not write that field again.
+	const name = page.getByLabel('Name', { exact: true });
+	await name.fill('Mira typed');
 	await form.getByLabel('Username').fill('mira.typed');
+	await form.getByLabel('Password', { exact: true }).fill('too-shr');
+	await set.click();
+	await expect(page.locator('#password-error')).toHaveText('8 characters or more');
+	await expect(name).toHaveValue('Mira typed');
 	await form.getByLabel('Password', { exact: true }).fill(PASSWORD);
 
 	await context.setOffline(true);

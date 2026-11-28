@@ -19,10 +19,13 @@
 	// picked), the field is not written again, and something typed in it and not yet saved stays.
 	const shownName = $derived(form?.typed?.displayName ?? data.profile.displayName);
 	const shownPhone = $derived(form?.typed?.phone ?? data.profile.phone);
-	const errors = $derived(form?.errors ?? {});
 	// Everything the fields of "About you" are drawn from is worked out here, never read from
-	// `form` in the markup: the page has five forms and one `form`, and the answer to another of
-	// them must not make the page write these fields again, over a name typed and not yet saved.
+	// `form` in the markup, and stays the very same value while it has not changed (one object
+	// for "no errors", not a new one each time): the page has five forms and one `form`, and the
+	// answer to another of them must not make the page write these fields again, over a name
+	// typed and not yet saved.
+	const NO_ERRORS: Partial<Record<'displayName' | 'phone', string>> = {};
+	const errors = $derived(form?.errors ?? NO_ERRORS);
 	const saveRefused = $derived(!!form?.errors);
 	const saveStatus = $derived(
 		form?.saved
