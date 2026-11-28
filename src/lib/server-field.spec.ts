@@ -115,6 +115,7 @@ describe('fieldsAnswer', () => {
 				{
 					type: 'success',
 					status: 200,
+					location: '/settings',
 					data: { saved: true, profile: { displayName: 'Ana', phone: '' } }
 				},
 				keys
@@ -128,6 +129,7 @@ describe('fieldsAnswer', () => {
 				{
 					type: 'failure',
 					status: 400,
+					location: '/settings',
 					data: {
 						typed: { phone: '555 0100' },
 						errors: { phone: 'Add your country code, e.g. +44' },
@@ -142,15 +144,25 @@ describe('fieldsAnswer', () => {
 	it('leaves out what is not a string, and reads nothing from other answers', () => {
 		expect(
 			fieldsAnswer(
-				{ type: 'success', status: 200, data: { profile: { displayName: 7, phone: null } } },
+				{
+					type: 'success',
+					status: 200,
+					location: '/settings',
+					data: { profile: { displayName: 7, phone: null } }
+				},
 				keys
 			)
 		).toEqual({ stored: {}, refused: {} });
-		expect(fieldsAnswer({ type: 'success', status: 200 }, keys)).toEqual({
+		expect(fieldsAnswer({ type: 'success', status: 200, location: '/settings' }, keys)).toEqual({
 			stored: {},
 			refused: {}
 		});
-		expect(fieldsAnswer({ type: 'success', status: 200, data: { profile: 'Ana' } }, keys)).toEqual({
+		expect(
+			fieldsAnswer(
+				{ type: 'success', status: 200, location: '/settings', data: { profile: 'Ana' } },
+				keys
+			)
+		).toEqual({
 			stored: {},
 			refused: {}
 		});
@@ -159,7 +171,7 @@ describe('fieldsAnswer', () => {
 			refused: {}
 		});
 		expect(
-			fieldsAnswer({ type: 'error', status: 500, error: { message: 'Broken' } }, keys)
+			fieldsAnswer({ type: 'error', status: 500, error: { status: 500, message: 'Broken' } }, keys)
 		).toEqual({ stored: {}, refused: {} });
 	});
 });

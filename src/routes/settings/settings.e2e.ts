@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { eq } from 'drizzle-orm';
 import { ACCENT_COOKIE, findAccent } from '#lib/accent.ts';
 import { deviceLinks, passwords, sessions, users, type User } from '#lib/server/db/schema.ts';
@@ -683,6 +683,164 @@ test('what was typed and opened before the page’s scripts started is still the
 	await expect(warning).toBeVisible();
 	// Nothing was sent.
 	expect(stored(teo)).toMatchObject({ displayName: 'Teo', phone: null });
+});
+
+/** What "About you" shows and what is stored, in the same shape, for comparing the two. */
+async function aboutYou(page: Page) {
+	return {
+		name: await page.getByLabel('Name', { exact: true }).inputValue(),
+		phone: await page.getByLabel('Phone number').inputValue()
+	};
+}
+function storedAboutYou(user: User) {
+	const row = stored(user);
+	return { name: row.displayName, phone: row.phone ?? '' };
+}
+
+/** Counts the posts of "About you" the page sends from now on. */
+function countProfilePosts(page: Page): () => number {
+	let sent = 0;
+	page.on('request', (request) => {
+		if (request.method() === 'POST' && request.url().includes('?/profile')) sent++;
+	});
+	return () => sent;
+}
+
+/**
+ * Waits until the page has done with every post and refresh it started (the busy look is gone
+ * from Save and nothing is on the network), so that what the fields show is what they keep.
+ */
+async function settled(page: Page) {
+	await expect(page.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled');
+	await page.waitForLoadState('networkidle');
+}
+
+test('Save tapped twice while its post is on its way sends once; the fields show what is stored, and a Save with nothing edited keeps it', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana', phone: '+15550100' });
+	await signIn(context, ana);
+	await page.goto('/settings');
+	await hydrated(page);
+	const posts = countProfilePosts(page);
+	await page.getByLabel('Name', { exact: true }).fill('Ana Renamed');
+	await page.getByLabel('Phone number').fill('+1 555 0177');
+	const save = page.getByRole('button', { name: 'Save' });
+
+	const release = await holdPosts(page, '?/profile');
+	await save.dblclick();
+	await expect(save).toHaveAttribute('aria-disabled', 'true');
+	release();
+	await expect(page.getByText('Saved.')).toBeVisible();
+	await settled(page);
+
+	expect(posts()).toBe(1);
+	expect(storedAboutYou(ana)).toEqual({ name: 'Ana Renamed', phone: '+15550177' });
+	expect(await aboutYou(page)).toEqual(storedAboutYou(ana));
+
+	// Saved again, nothing edited: what is stored stays.
+	await tapAndWait(page, save);
+	await settled(page);
+	expect(storedAboutYou(ana)).toEqual({ name: 'Ana Renamed', phone: '+15550177' });
+	expect(await aboutYou(page)).toEqual(storedAboutYou(ana));
+});
+
+test('a colour tapped while Save is on its way: the fields show what is stored, and a Save with nothing edited keeps it', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana', phone: '+15550100' });
+	await signIn(context, ana);
+	await page.goto('/settings');
+	await hydrated(page);
+	await page.getByLabel('Name', { exact: true }).fill('Ana Renamed');
+	await page.getByLabel('Phone number').fill('+1 555 0177');
+	const save = page.getByRole('button', { name: 'Save' });
+	const blue = page.getByRole('button', { name: 'Blue', exact: true });
+
+	const release = await holdPosts(page);
+	await save.click();
+	await blue.click();
+	release();
+	await expect(blue).toHaveAttribute('aria-pressed', 'true');
+	await expect(page.getByText('Saved.')).toBeVisible();
+	await settled(page);
+
+	expect(storedAboutYou(ana)).toEqual({ name: 'Ana Renamed', phone: '+15550177' });
+	expect(await aboutYou(page)).toEqual(storedAboutYou(ana));
+
+	await tapAndWait(page, save);
+	await settled(page);
+	expect(storedAboutYou(ana)).toEqual({ name: 'Ana Renamed', phone: '+15550177' });
+	expect(await aboutYou(page)).toEqual(storedAboutYou(ana));
+});
+
+test('Save with no signal keeps the page and what was typed, and says so; with the signal back it saves', async ({
+	page,
+	context
+}) => {
+	const niko = seedUser({ displayName: 'Niko', phone: '+15550100' });
+	await signIn(context, niko);
+	await page.goto('/settings');
+	await hydrated(page);
+	const name = page.getByLabel('Name', { exact: true });
+	const phone = page.getByLabel('Phone number');
+	const save = page.getByRole('button', { name: 'Save' });
+	await name.fill('Niko typed');
+	await phone.fill('+1 555 0177');
+
+	await context.setOffline(true);
+	await save.click();
+
+	const offline = page.getByText("You're offline, so nothing was saved. Tap again in a moment.");
+	await expect(offline).toBeVisible();
+	await expect(page).toHaveURL(/\/settings$/);
+	await expect(page.getByRole('heading', { name: 'About you' })).toBeVisible();
+	await expect(name).toHaveValue('Niko typed');
+	await expect(phone).toHaveValue('+1 555 0177');
+	await expect(save).toBeFocused();
+	expect(storedAboutYou(niko)).toEqual({ name: 'Niko', phone: '+15550100' });
+
+	await context.setOffline(false);
+	await save.click();
+	await expect(page.getByText('Saved.')).toBeVisible();
+	await expect(offline).toHaveCount(0);
+	await expect(phone).toHaveValue('+15550177');
+	expect(storedAboutYou(niko)).toEqual({ name: 'Niko typed', phone: '+15550177' });
+});
+
+test('a name stored elsewhere shows up, when the page’s data is refreshed, in a field left alone, but never in one being typed in', async ({
+	page,
+	context
+}) => {
+	const mira = seedUser({ displayName: 'Mira', phone: '+15550100' });
+	await signIn(context, mira);
+	await page.goto('/settings');
+	await hydrated(page);
+	const name = page.getByLabel('Name', { exact: true });
+	const phone = page.getByLabel('Phone number');
+	const rename = (displayName: string, newPhone: string) =>
+		seedDb().update(users).set({ displayName, phone: newPhone }).where(eq(users.id, mira.id)).run();
+	// The number is being typed; the name is left alone.
+	await phone.fill('+1 555 01');
+
+	// Renamed on another device, then a colour picked here: its answer refreshes the page's data.
+	rename('Mira Elsewhere', '+15550188');
+	const blue = page.getByRole('button', { name: 'Blue', exact: true });
+	await blue.click();
+	await expect(blue).toHaveAttribute('aria-pressed', 'true');
+	await expect(name).toHaveValue('Mira Elsewhere');
+	await expect(phone).toHaveValue('+1 555 01');
+
+	// Now the name is being typed, and it is renamed elsewhere once more.
+	await name.fill('Mira typ');
+	rename('Mira Moved Again', '+15550188');
+	const teal = page.getByRole('button', { name: 'Teal', exact: true });
+	await teal.click();
+	await expect(teal).toHaveAttribute('aria-pressed', 'true');
+	await expect(name).toHaveValue('Mira typ');
+	await expect(phone).toHaveValue('+1 555 01');
 });
 
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {

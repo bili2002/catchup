@@ -260,7 +260,7 @@ describe('enhanceInPlace', () => {
 	});
 
 	it('applies the result as `enhance` does by itself when not asked otherwise', async () => {
-		const { update } = await post({ type: 'success', status: 200 });
+		const { update } = await post({ type: 'success', status: 200, location: '/settings' });
 
 		expect(update).toHaveBeenCalledWith(undefined);
 	});
