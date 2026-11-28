@@ -24,7 +24,7 @@
 
 	/** Why a form was refused, from the answer to its own post. */
 	function reasonIn(result: ActionResult): string {
-		const reason = result.type === 'failure' ? result.data?.message : undefined;
+		const reason: unknown = result.type === 'failure' ? result.data?.message : undefined;
 		return typeof reason === 'string' ? reason : '';
 	}
 
