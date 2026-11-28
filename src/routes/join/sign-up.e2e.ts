@@ -42,7 +42,7 @@ test('from the sign-in screen, create an account: signed in, nobody’s friend, 
 	await expect(page).toHaveURL('/', { timeout: HASH_TIMEOUT });
 	await expect(page.getByRole('heading', { name: 'Hi, Mira' })).toBeVisible();
 	// The feed of somebody with no friends yet: what it is for, and the way to change that.
-	await expect(page.getByRole('link', { name: 'Share your invite link' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Share your link', exact: true })).toBeVisible();
 	const mira = stored(username);
 	expect(mira).toMatchObject({ displayName: 'Mira', isAdmin: false });
 	expect(

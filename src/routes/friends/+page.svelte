@@ -132,11 +132,21 @@
 
 	{#if data.friends.length === 0}
 		<div class="card stack">
-			<p>
-				Nobody here yet. Only your friends see the times you post, and you see only theirs. Send a
-				friend your invite link to connect.
-			</p>
-			<ShareButton text={INVITE_TEXT} url={data.inviteUrl} label="Share your invite link" primary />
+			{#if data.shortUrl}
+				<p>Nobody here yet. Only your friends see the times you post, and you see only theirs.</p>
+				<ShareButton text={SHORT_LINK_TEXT} url={data.shortUrl} label="Share your link" primary />
+			{:else}
+				<p>
+					Nobody here yet. Only your friends see the times you post, and you see only theirs. Send a
+					friend your invite link to connect.
+				</p>
+				<ShareButton
+					text={INVITE_TEXT}
+					url={data.inviteUrl}
+					label="Share your invite link"
+					primary
+				/>
+			{/if}
 		</div>
 	{:else}
 		<ul class="friends">
@@ -153,8 +163,10 @@
 							{friend.displayName}
 							{#if friend.username}<span class="muted username">{friend.username}</span>{/if}
 						{/snippet}
-						Remove {friend.displayName}? You'll stop seeing each other's free slots. They can
-						connect again with your invite link unless you get a new one.
+						Remove {friend.displayName}? You'll stop seeing each other's free slots.
+						{#if !data.shortUrl}
+							They can connect again with your invite link unless you get a new one.
+						{/if}
 					</ConfirmDetails>
 				</li>
 			{/each}
@@ -162,35 +174,56 @@
 	{/if}
 
 	{#if data.shortUrl}
-		<!-- Not printed either. Opening it leads to a request; the invite link connects at once. -->
-		<section class="card stack" aria-labelledby="short-link-heading">
-			<h2 id="short-link-heading">Your short link</h2>
-			<ShareButton text={SHORT_LINK_TEXT} url={data.shortUrl} label="Share" />
+		<!--
+			The link is not printed: the Share button is the way to get it out. Opening it leads to a
+			request. Slots shared from here still carry the invite token (`?via=`), which connects at
+			once: stopping old slot links replaces it.
+		-->
+		<section class="card stack" aria-labelledby="link-heading">
+			<h2 id="link-heading">Your link</h2>
+			<p class="status new-link" class:idle={!form?.rotated} role="status">
+				{form?.rotated ? 'Old slot links have stopped working.' : ''}
+			</p>
+			<ShareButton
+				text={SHORT_LINK_TEXT}
+				url={data.shortUrl}
+				label="Share"
+				primary={data.friends.length > 0}
+			/>
+
+			<ConfirmDetails
+				label="Stop old slot links"
+				action="?/rotate"
+				confirmLabel="Yes, stop them"
+				ondone={() => (removed = '')}
+			>
+				Slot links you already shared will stop connecting people.
+			</ConfirmDetails>
+		</section>
+	{:else}
+		<section class="card stack" aria-labelledby="invite-heading">
+			<h2 id="invite-heading">Your invite link</h2>
+			<!-- The link is not printed: the Share button is the way to get it out. -->
+			<p class="status new-link" class:idle={!form?.rotated} role="status">
+				{form?.rotated ? 'You have a new link. The old one has stopped working.' : ''}
+			</p>
+			<ShareButton
+				text={INVITE_TEXT}
+				url={data.inviteUrl}
+				label="Share"
+				primary={data.friends.length > 0}
+			/>
+
+			<ConfirmDetails
+				label="Get a new link"
+				action="?/rotate"
+				confirmLabel="Yes, get a new link"
+				ondone={() => (removed = '')}
+			>
+				Links you already shared will stop working.
+			</ConfirmDetails>
 		</section>
 	{/if}
-
-	<section class="card stack" aria-labelledby="invite-heading">
-		<h2 id="invite-heading">Your invite link</h2>
-		<!-- The link is not printed: the Share button is the way to get it out. -->
-		<p class="status new-link" class:idle={!form?.rotated} role="status">
-			{form?.rotated ? 'You have a new link. The old one has stopped working.' : ''}
-		</p>
-		<ShareButton
-			text={INVITE_TEXT}
-			url={data.inviteUrl}
-			label="Share"
-			primary={data.friends.length > 0}
-		/>
-
-		<ConfirmDetails
-			label="Get a new link"
-			action="?/rotate"
-			confirmLabel="Yes, get a new link"
-			ondone={() => (removed = '')}
-		>
-			Links you already shared will stop working.
-		</ConfirmDetails>
-	</section>
 </section>
 
 <style>

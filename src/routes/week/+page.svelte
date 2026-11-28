@@ -142,9 +142,9 @@
 		<div class="card stack">
 			<p>
 				This is where you see when your friends are free for a call. Only friends see each other's
-				times, so start by sending a friend your invite link.
+				times, so start by sending a friend your link.
 			</p>
-			<p><a class="btn btn-primary" href={resolve('/friends')}>Share your invite link</a></p>
+			<p><a class="btn btn-primary" href={resolve('/friends')}>Share your link</a></p>
 		</div>
 	{:else if week.empty}
 		<div class="card stack">

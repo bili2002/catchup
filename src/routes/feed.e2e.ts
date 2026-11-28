@@ -186,7 +186,7 @@ test('slots under way come first under "Now", and later days under their own hea
 	await expect(section(page, 'Tomorrow').getByText('a day away', { exact: true })).toBeVisible();
 });
 
-test('with no friends yet, the feed explains and points to the invite link', async ({
+test('with no friends yet, the feed explains and points to Friends to share a link', async ({
 	page,
 	context
 }) => {
@@ -195,7 +195,8 @@ test('with no friends yet, the feed explains and points to the invite link', asy
 	await page.goto('/');
 
 	await expect(page.getByText(NO_FRIENDS)).toBeVisible();
-	await expect(page.getByRole('link', { name: 'Share your invite link' })).toHaveAttribute(
+	await expect(page.getByText('so start by sending a friend your link.')).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Share your link', exact: true })).toHaveAttribute(
 		'href',
 		'/friends'
 	);

@@ -366,7 +366,8 @@ test('someone with no friends yet is told how to start, above their own slots', 
 	await page.goto('/week');
 
 	await expect(page.getByText(NO_FRIENDS)).toBeVisible();
-	await expect(page.getByRole('link', { name: 'Share your invite link' })).toHaveAttribute(
+	await expect(page.getByText('so start by sending a friend your link.')).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Share your link', exact: true })).toHaveAttribute(
 		'href',
 		/^\.?\/friends$/
 	);
