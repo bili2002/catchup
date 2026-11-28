@@ -12,6 +12,7 @@ import { getDb } from '#lib/server/db/index.ts';
 import type { Db } from '#lib/server/db/open.ts';
 import {
 	announceCancelled,
+	announceChatMessage,
 	announceClaimed,
 	announceJoined,
 	announceLeft,
@@ -135,5 +136,12 @@ export function notifySlotLeft(slotId: string, leftId: string): void {
 	const at = Date.now();
 	later('left', (db, sender, now) =>
 		announceLeft(db, sender, slotId, { leftId, promotedId: null, at }, now)
+	);
+}
+
+/** `authorId` wrote message `messageId` in the chat of the call on this slot. */
+export function notifyChatMessage(slotId: string, authorId: string, messageId: string): void {
+	later('chat', (db, sender, now) =>
+		announceChatMessage(db, sender, slotId, authorId, messageId, now)
 	);
 }

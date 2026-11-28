@@ -1,6 +1,6 @@
 import { generateVAPIDKeys } from 'web-push';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
+import { insertMessage, insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
 import { getDb } from '#lib/server/db/index.ts';
 import { pushSubscriptions, type Slot, type User } from '#lib/server/db/schema.ts';
 import { addFriendship } from '#lib/server/friends/index.ts';
@@ -83,6 +83,8 @@ describe('the notify hooks', () => {
 	let joined: Slot;
 	/** Bob gave it back with Mira on it: she has his place. */
 	let promoted: Slot;
+	/** What Bob wrote in the chat of `joined`, after Mira had come on it. */
+	let said: string;
 	let rejections: unknown[];
 	const onRejection = (reason: unknown) => rejections.push(reason);
 
@@ -117,6 +119,7 @@ describe('the notify hooks', () => {
 		opened = call(8, { claimedBy: bob.id, openedAt: before });
 		joined = call(10, { claimedBy: bob.id, joiners: [mira.id] });
 		promoted = call(12, { claimedBy: mira.id, openedAt: before });
+		said = insertMessage(db, joined.id, bob.id);
 	});
 	afterEach(() => {
 		process.off('unhandledRejection', onRejection);
@@ -130,7 +133,8 @@ describe('the notify hooks', () => {
 	 * - posted to Bob and Mira; claimed, and released with the slot open again, to Ana;
 	 * - cancelled to Bob and Mira, who were on it;
 	 * - opened to Ana (Bob did it) and to Mira, who may join; joined to Ana and Bob;
-	 * - left to Ana and Bob; released with Mira in Bob's place to Ana and Mira.
+	 * - left to Ana and Bob; released with Mira in Bob's place to Ana and Mira;
+	 * - Bob's chat message to Ana and Mira.
 	 */
 	function callAll(hooks: Awaited<ReturnType<typeof freshHooks>>): unknown[] {
 		return [
@@ -141,11 +145,12 @@ describe('the notify hooks', () => {
 			hooks.notifySlotOpened(opened.id, bob.id),
 			hooks.notifySlotJoined(joined.id, mira.id),
 			hooks.notifySlotLeft(opened.id, mira.id),
-			hooks.notifySlotReleased(promoted.id, bob.id, mira.id)
+			hooks.notifySlotReleased(promoted.id, bob.id, mira.id),
+			hooks.notifyChatMessage(joined.id, bob.id, said)
 		];
 	}
-	const HOOKS = 8;
-	const SENDS = 14;
+	const HOOKS = 9;
+	const SENDS = 16;
 	const NOTHING = Array.from({ length: HOOKS }, () => undefined);
 
 	it('return nothing at once and send only after the caller has gone on', async () => {
@@ -213,6 +218,8 @@ describe('the notify hooks', () => {
 		expect(hooks.notifySlotOpened('missing', 'nobody')).toBeUndefined();
 		expect(hooks.notifySlotJoined('missing', 'nobody')).toBeUndefined();
 		expect(hooks.notifySlotLeft('missing', 'nobody')).toBeUndefined();
+		expect(hooks.notifyChatMessage('missing', 'nobody', 'no-message')).toBeUndefined();
+		expect(hooks.notifyChatMessage(joined.id, bob.id, 'no-message')).toBeUndefined();
 
 		await settled();
 		expect(send).not.toHaveBeenCalled();
@@ -262,7 +269,16 @@ describe('the notify hooks', () => {
 
 		expect(rejections).toEqual([]);
 		expect(log).toHaveBeenCalledTimes(HOOKS);
-		for (const what of ['posted', 'claimed', 'released', 'cancelled', 'opened', 'joined', 'left']) {
+		for (const what of [
+			'posted',
+			'claimed',
+			'released',
+			'cancelled',
+			'opened',
+			'joined',
+			'left',
+			'chat'
+		]) {
 			expect(log).toHaveBeenCalledWith(
 				`[push] ${what} notification failed:`,
 				expect.objectContaining({ message: 'SQLITE_CANTOPEN: unable to open database file' })

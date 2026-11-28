@@ -2,7 +2,8 @@ import { expect, test } from '@playwright/test';
 import { eq } from 'drizzle-orm';
 import { revokeSession } from '#lib/server/auth/index.ts';
 import { sessions, users } from '#lib/server/db/schema.ts';
-import { seedDb, seedUser, signIn } from '../../e2e/seed.ts';
+import { seedDb, seedSlot, seedUser, signIn } from '../../e2e/seed.ts';
+import { tomorrowAt } from './slots/[id]/slot-test-helpers.ts';
 
 test('a signed-out visitor lands on the sign-in screen', async ({ page }) => {
 	await page.goto('/');
@@ -30,6 +31,33 @@ test('a signed-in person sees the app shell', async ({ page, context }) => {
 	await expect(nav.getByRole('link', { name: 'Friends' })).toHaveAttribute('href', '/friends');
 	await expect(nav.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
 	await expect(page.getByRole('link', { name: "I'm free" })).toHaveAttribute('href', '/new');
+});
+
+test('"I\'m free" floats over every tab, and not over a catch-up\'s own page', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	const slot = seedSlot(ana, { startsAt: tomorrowAt(18) });
+	await signIn(context, ana);
+	const free = page.getByRole('link', { name: "I'm free", exact: true });
+	const nav = page.getByRole('navigation', { name: 'Main' });
+
+	for (const path of ['/', '/week', '/friends', '/settings']) {
+		await page.goto(path);
+		await expect(free, path).toBeVisible();
+	}
+	// On a catch-up's page, whatever it shows, the bar stays and the button does not: it would
+	// lie over the chat's field and Send. Nor is room kept for it under the page.
+	for (const path of [`/slots/${slot.id}`, '/slots/no-such-catch-up']) {
+		await page.goto(path);
+		await expect(nav.getByRole('link', { name: 'Feed' }), path).toBeVisible();
+		await expect(free, path).toHaveCount(0);
+		await expect(page.getByRole('main'), path).toHaveCSS('padding-bottom', '32px');
+	}
+	// Back on a tab through the bar, without a reload, it is there again.
+	await nav.getByRole('link', { name: 'Feed' }).click();
+	await expect(free).toBeVisible();
 });
 
 test('the layout reports the browser time zone and the server stores it', async ({ browser }) => {

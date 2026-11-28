@@ -1,7 +1,9 @@
-import { redirect } from '@sveltejs/kit';
+import { fail, redirect } from '@sveltejs/kit';
+import { listMessages, postMessage } from '#lib/server/chat/index.ts';
 import { getDb } from '#lib/server/db/index.ts';
 import { listFriends } from '#lib/server/friends/index.ts';
 import {
+	notifyChatMessage,
 	notifySlotCancelled,
 	notifySlotClaimed,
 	notifySlotJoined,
@@ -18,11 +20,13 @@ import {
 	joinSlot,
 	leaveSlot,
 	openToMutuals,
-	releaseSlot
+	releaseSlot,
+	type SlotDetail
 } from '#lib/server/slots/index.ts';
 import { connectByShare, resolveShare } from '#lib/server/slots/share.ts';
 import {
 	describeWhen,
+	keptText,
 	noticeFor,
 	onAnotherClock,
 	sameName,
@@ -40,6 +44,9 @@ import type { Actions, PageServerLoad } from './$types';
 //
 // An action that changed something calls its `notify*` hook and does not wait for it: the hook
 // returns at once and decides who is told after this request is answered. `close` has none.
+//
+// The one action that can answer with something else is `say`: a message the chat rules refuse
+// comes back with its text and the reason, for the person to mend and send again.
 //
 // A link shared into a chat is this page's address with `?via=<the sharer's invite token>`. What
 // that adds is decided by `resolveShare`; without a `via` that is somebody's current token, the
@@ -64,8 +71,13 @@ import type { Actions, PageServerLoad } from './$types';
  * (its claimer, and friends who joined), on a server that can send notifications: the page then
  * offers them the way to turn notifications on (see `wantsNudge`).
  *
- * None of the three keys is sent otherwise, so what everybody else gets is exactly `slot`, `when`
- * and `notice`, as before there were shared links or notifications.
+ * `chat` is in the data only for the people on a call (its owner, its claimer, friends who
+ * joined) until the slot ends: the messages this viewer may read, oldest first, with a line where
+ * someone joined, exactly as the chat rules give them (`listMessages`). The rules are not even
+ * asked on any other view.
+ *
+ * None of the four keys is sent otherwise, so what everybody else gets is exactly `slot`, `when`
+ * and `notice`, as before there were shared links, notifications or a chat.
  */
 export const load: PageServerLoad = ({ locals, params, url }) => {
 	const me = locals.user;
@@ -86,6 +98,11 @@ export const load: PageServerLoad = ({ locals, params, url }) => {
 	const plain = { slot, when, notice: noticeFor(url.searchParams, slot?.view ?? null) };
 	if (!slot || !when) return plain;
 	const page = wantsNudge(slot.view, pushSetup() !== null) ? { ...plain, pushReady: true } : plain;
+	if (onTheCall(slot)) {
+		const chat = listMessages(db, slot.id, me.id, now);
+		// Who else can read it is not sent: the page names the people on the call already.
+		return chat ? { ...page, chat: { items: chat.items } } : page;
+	}
 	if (slot.view !== 'mine-open' && slot.view !== 'mine-released') return page;
 
 	const myTime = onAnotherClock(
@@ -103,6 +120,11 @@ export const load: PageServerLoad = ({ locals, params, url }) => {
 		}
 	};
 };
+
+/** The three views of the people on a call, the only ones the chat rules are asked about. */
+function onTheCall(slot: SlotDetail | null): boolean {
+	return slot?.view === 'mine-claimed' || slot?.view === 'claimed-by-me' || slot?.view === 'joined';
+}
 
 export const actions: Actions = {
 	/** A friend takes the slot. Holding it already (a second tap) is the same as winning it. */
@@ -246,6 +268,38 @@ export const actions: Actions = {
 		if (!left.ok) redirect(303, url.pathname);
 		notifySlotLeft(params.id, me.id);
 		redirect(303, `${url.pathname}?left=1`);
+	},
+
+	/**
+	 * Someone on the call writes in its chat. Field: `body`, the message.
+	 *
+	 * Anyone who does not have the chat (not on the call, or the slot is open, cancelled, over or
+	 * never there) gets the redirect every other action gives, whatever they sent: the rules decide
+	 * that before they look at the text. Someone who has it and whose message the rules refuse
+	 * (empty, too long, too many at once, the chat is full) gets the page back with the reason and
+	 * what they typed, cut to `KEPT_TEXT_MAX` characters if it was far longer.
+	 */
+	say: async ({ locals, params, url, request }) => {
+		const me = locals.user;
+		if (!me) redirect(303, '/welcome');
+
+		// A missing field, or a file where the text should be, is an empty message, not a crash:
+		// the rules want a string.
+		const typed = (await request.formData()).get('body');
+		const body = typeof typed === 'string' ? typed : '';
+		// The time is taken here, after the last `await`: who reads a message is decided by
+		// comparing its time with the moment each person came on the call.
+		const now = Date.now();
+		const db = getDb();
+		// Off the call the chat rules are not even asked, as in the load: what a refused post
+		// costs is then what a page view costs, so its timing tells nothing about the call.
+		if (!onTheCall(getSlotForViewer(db, params.id, me.id, now))) redirect(303, url.pathname);
+		const said = postMessage(db, params.id, me.id, body, now);
+		if (said.ok) notifyChatMessage(params.id, me.id, said.value.id);
+		else if (said.error.code !== 'not_on_call') {
+			return fail(400, { say: { body: keptText(body), message: said.error.message } });
+		}
+		redirect(303, url.pathname);
 	},
 
 	/**

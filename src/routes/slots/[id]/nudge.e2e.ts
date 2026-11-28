@@ -90,7 +90,7 @@ test('the owner and the claimer are offered notifications, and nothing asks for 
 	const link = page.getByRole('link', { name: 'Turn on notifications' });
 	expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 	expect(await dataKeys(anas, open.id)).toEqual(['notice', 'pushReady', 'share', 'slot', 'when']);
-	expect(await dataKeys(anas, claimed.id)).toEqual(['notice', 'pushReady', 'slot', 'when']);
+	expect(await dataKeys(anas, claimed.id)).toEqual(['chat', 'notice', 'pushReady', 'slot', 'when']);
 
 	await link.click();
 	await expect(page).toHaveURL('/settings/notifications');
@@ -106,7 +106,7 @@ test('the owner and the claimer are offered notifications, and nothing asks for 
 	await bobsPage.goto(`/slots/${claimed.id}`);
 	await expect(bobsPage.getByRole('heading', { level: 1 })).toContainText("It's yours");
 	await expect(nudge(bobsPage)).toBeVisible();
-	expect(await dataKeys(bobs, claimed.id)).toEqual(['notice', 'pushReady', 'slot', 'when']);
+	expect(await dataKeys(bobs, claimed.id)).toEqual(['chat', 'notice', 'pushReady', 'slot', 'when']);
 	expect(await asked(bobsPage)).toBe(0);
 	await bobs.close();
 });
@@ -186,15 +186,16 @@ test('a friend who joined a call is offered notifications; one who only may join
 	await page.goto(`/slots/${joined.id}`);
 	await expect(page.getByRole('heading', { level: 1 })).toContainText("You're in");
 	await expect(nudge(page)).toBeVisible();
-	expect(await dataKeys(miras, joined.id)).toEqual(['notice', 'pushReady', 'slot', 'when']);
+	expect(await dataKeys(miras, joined.id)).toEqual(['chat', 'notice', 'pushReady', 'slot', 'when']);
 	expect(await asked(page)).toBe(0);
 	await miras.close();
 
-	// Its two people keep the line, and get no new key either, opened or joined.
+	// Its two people keep the line, and their keys are the same whether it is opened or joined:
+	// the chat, which only the people on a call are sent, and no key of the group screens.
 	const anas = await browser.newContext();
 	await signIn(anas, ana);
 	for (const slot of [toJoin, joined]) {
-		expect(await dataKeys(anas, slot.id)).toEqual(['notice', 'pushReady', 'slot', 'when']);
+		expect(await dataKeys(anas, slot.id)).toEqual(['chat', 'notice', 'pushReady', 'slot', 'when']);
 	}
 	await anas.close();
 });
