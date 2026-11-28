@@ -126,11 +126,14 @@ const SWITCH = {
 	opened: 'notifyActivity',
 	joined: 'notifyActivity',
 	left: 'notifyActivity',
-	chat: 'notifyActivity'
+	chat: 'notifyActivity',
+	// A friend request and its acceptance (`push/friend-events.ts`).
+	request: 'notifyActivity',
+	accepted: 'notifyActivity'
 } as const satisfies Record<string, 'notifyNewSlots' | 'notifyActivity'>;
 
-type Kind = keyof typeof SWITCH;
-type Target = { row: PushSubscription; payload: PushPayload };
+export type Kind = keyof typeof SWITCH;
+export type Target = { row: PushSubscription; payload: PushPayload };
 
 function isOnCall(seen: SlotDetail | null): seen is OnCall {
 	return seen?.view === 'mine-claimed' || seen?.view === 'claimed-by-me' || seen?.view === 'joined';
@@ -169,7 +172,7 @@ export function chatTopicFor(slotId: string): string {
  * is still signed in, written in the recipient's stored time zone (or marked as UTC when they
  * have none).
  */
-function targetsFor(
+export function targetsFor(
 	db: Db,
 	recipientId: string,
 	kind: Kind,
@@ -221,9 +224,31 @@ function gather(
 
 /**
  * Sends every message and waits for all of them. One browser's failure never stops the others;
- * `deliver` logs and records each. A message waits at the push service until the slot ends, and
- * replaces an earlier one with the same `topic` that is still waiting there: the slot's, unless
- * the caller gives another.
+ * `deliver` logs and records each. A message waits at the push service for `ttlSeconds`, and
+ * replaces an earlier one with the same `topic` that is still waiting there.
+ */
+export async function sendTo(
+	db: Db,
+	sender: Sender,
+	kind: Kind,
+	targets: Target[],
+	options: { ttlSeconds: number; topic: string },
+	now: number
+): Promise<void> {
+	const outcomes = await Promise.allSettled(
+		targets.map(({ row, payload }) =>
+			deliver(db, sender, row, payload, { label: kind, ...options }, now)
+		)
+	);
+	for (const outcome of outcomes) {
+		// A send that failed is a `Delivery`, already logged. This is something else breaking.
+		if (outcome.status === 'rejected') console.error(`[push] ${kind}:`, outcome.reason);
+	}
+}
+
+/**
+ * `sendTo` for news of a slot: the message waits at the push service until the slot ends, and
+ * replaces an earlier one with the same `topic`: the slot's, unless the caller gives another.
  */
 async function sendAll(
 	db: Db,
@@ -234,18 +259,8 @@ async function sendAll(
 	now: number,
 	topic: string = topicFor(slot.id)
 ): Promise<void> {
-	const options = {
-		label: kind,
-		ttlSeconds: Math.max(MIN_TTL_SECONDS, Math.ceil((slot.endsAt - now) / 1000)),
-		topic
-	};
-	const outcomes = await Promise.allSettled(
-		targets.map(({ row, payload }) => deliver(db, sender, row, payload, options, now))
-	);
-	for (const outcome of outcomes) {
-		// A send that failed is a `Delivery`, already logged. This is something else breaking.
-		if (outcome.status === 'rejected') console.error(`[push] ${kind}:`, outcome.reason);
-	}
+	const ttlSeconds = Math.max(MIN_TTL_SECONDS, Math.ceil((slot.endsAt - now) / 1000));
+	await sendTo(db, sender, kind, targets, { ttlSeconds, topic }, now);
 }
 
 /**

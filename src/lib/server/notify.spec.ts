@@ -2,7 +2,7 @@ import { generateVAPIDKeys } from 'web-push';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { insertMessage, insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
 import { getDb } from '#lib/server/db/index.ts';
-import { pushSubscriptions, type Slot, type User } from '#lib/server/db/schema.ts';
+import { friendRequests, pushSubscriptions, type Slot, type User } from '#lib/server/db/schema.ts';
 import { addFriendship } from '#lib/server/friends/index.ts';
 import { insertSubscription } from '#lib/server/push/fixtures.ts';
 import { resetRateLimits } from '#lib/server/rate-limit.ts';
@@ -85,6 +85,8 @@ describe('the notify hooks', () => {
 	let promoted: Slot;
 	/** What Bob wrote in the chat of `joined`, after Mira had come on it. */
 	let said: string;
+	/** A stranger who asked Ana to be friends. */
+	let niko: User;
 	let rejections: unknown[];
 	const onRejection = (reason: unknown) => rejections.push(reason);
 
@@ -120,6 +122,8 @@ describe('the notify hooks', () => {
 		joined = call(10, { claimedBy: bob.id, joiners: [mira.id] });
 		promoted = call(12, { claimedBy: mira.id, openedAt: before });
 		said = insertMessage(db, joined.id, bob.id);
+		niko = insertUser(db, { displayName: 'Niko' });
+		db.insert(friendRequests).values({ fromId: niko.id, toId: ana.id, createdAt: before }).run();
 	});
 	afterEach(() => {
 		process.off('unhandledRejection', onRejection);
@@ -134,7 +138,8 @@ describe('the notify hooks', () => {
 	 * - cancelled to Bob and Mira, who were on it;
 	 * - opened to Ana (Bob did it) and to Mira, who may join; joined to Ana and Bob;
 	 * - left to Ana and Bob; released with Mira in Bob's place to Ana and Mira;
-	 * - Bob's chat message to Ana and Mira.
+	 * - Bob's chat message to Ana and Mira;
+	 * - Niko's request to Ana; Bob accepting Ana's (they are friends) to Ana.
 	 */
 	function callAll(hooks: Awaited<ReturnType<typeof freshHooks>>): unknown[] {
 		return [
@@ -146,11 +151,13 @@ describe('the notify hooks', () => {
 			hooks.notifySlotJoined(joined.id, mira.id),
 			hooks.notifySlotLeft(opened.id, mira.id),
 			hooks.notifySlotReleased(promoted.id, bob.id, mira.id),
-			hooks.notifyChatMessage(joined.id, bob.id, said)
+			hooks.notifyChatMessage(joined.id, bob.id, said),
+			hooks.notifyFriendRequest(niko.id, ana.id),
+			hooks.notifyRequestAccepted(bob.id, ana.id)
 		];
 	}
-	const HOOKS = 9;
-	const SENDS = 16;
+	const HOOKS = 11;
+	const SENDS = 18;
 	const NOTHING = Array.from({ length: HOOKS }, () => undefined);
 
 	it('return nothing at once and send only after the caller has gone on', async () => {
