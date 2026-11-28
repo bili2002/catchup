@@ -4,17 +4,35 @@ import { insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb, type Db } from '#lib/server/db/open.ts';
 import { pushSubscriptions, sessions, slots, type User } from '#lib/server/db/schema.ts';
 import { addFriendship, removeFriendship } from '#lib/server/friends/index.ts';
-import { fakeSender, insertSubscription, refusal } from '#lib/server/push/fixtures.ts';
+import { fakeSender, insertSubscription, refusal, type Sent } from '#lib/server/push/fixtures.ts';
+import type { Sender } from '#lib/server/push/send.ts';
 import {
 	announceCancelled,
 	announceClaimed,
+	announceJoined,
+	announceLeft,
+	announceOpened,
 	announcePosted,
 	announceReleased,
+	OPENED_PAIR_PUSH_LIMIT,
+	OPENED_PUSH_WINDOW_MS,
 	POSTED_PUSH_LIMIT,
 	POSTED_PUSH_WINDOW_MS,
 	topicFor
 } from '#lib/server/push/slot-events.ts';
 import { resetRateLimits } from '#lib/server/rate-limit.ts';
+import {
+	cancelSlot,
+	claimSlot,
+	closeToMutuals,
+	getSlotForViewer,
+	joinSlot,
+	leaveSlot,
+	openToMutuals,
+	releaseSlot,
+	SLOT_MAX_AHEAD_MS,
+	SLOT_MAX_MS
+} from '#lib/server/slots/index.ts';
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -344,7 +362,7 @@ describe('announceCancelled', () => {
 		);
 		const { sender, sent } = fakeSender();
 
-		await announceCancelled(db, sender, slot.id, mira.id, NOW);
+		await announceCancelled(db, sender, slot.id, mira.id, [], NOW);
 
 		expect(sent.map(({ endpoint, payload }) => ({ endpoint, ...payload }))).toEqual([
 			{
@@ -369,13 +387,843 @@ describe('announceCancelled', () => {
 		const unclaimed = insertSlot(db, ana.id, { ...AT_FOUR, status: 'cancelled' }, NOW);
 		const { sender, sent } = fakeSender();
 
-		await announceCancelled(db, sender, claimed.id, bob.id, NOW);
-		await announceCancelled(db, sender, unclaimed.id, null, NOW);
-		// Someone who was not its claimer may not learn that it was cancelled.
-		await announceCancelled(db, sender, claimed.id, mira.id, NOW);
-		await announceCancelled(db, sender, 'no-such-slot', bob.id, NOW);
+		await announceCancelled(db, sender, claimed.id, bob.id, [], NOW);
+		await announceCancelled(db, sender, unclaimed.id, null, [], NOW);
+		// Someone who was not on its call may not learn that it was cancelled.
+		await announceCancelled(db, sender, claimed.id, mira.id, [mira.id, niko.id], NOW);
+		await announceCancelled(db, sender, 'no-such-slot', bob.id, [mira.id], NOW);
 
 		expect(sent).toEqual([]);
+	});
+});
+
+describe('a call opened to mutual friends', () => {
+	/** Like Mira a friend of both Ana and Bob, and no friend of Mira's. No stored zone. */
+	let teo: User;
+	/** Whose browser each subscription is. */
+	const phones = new Map<string, string>();
+
+	const at = (minutes: number) => NOW + minutes * MINUTE_MS;
+
+	function subscribe(...people: User[]): void {
+		for (const person of people) {
+			phones.set(insertSubscription(db, person, {}, NOW).endpoint, person.displayName);
+		}
+	}
+
+	/** Who was sent what, as "title | body" by name. Nobody may be sent two. */
+	function told(sent: Sent[]): Record<string, string> {
+		const byName: Record<string, string> = {};
+		for (const { endpoint, payload } of sent) {
+			const name = phones.get(endpoint)!;
+			expect(byName[name], `a second message to ${name}`).toBeUndefined();
+			byName[name] = `${payload.title} | ${payload.body}`;
+		}
+		return byName;
+	}
+
+	function friendOfBoth(person: User): void {
+		addFriendship(db, ana.id, person.id, NOW);
+		addFriendship(db, bob.id, person.id, NOW);
+	}
+
+	/** Ana's slot at four, claimed by Bob. */
+	function call(input: Parameters<typeof insertSlot>[2] = {}) {
+		return insertSlot(db, ana.id, { ...AT_FOUR, claimedBy: bob.id, ...input }, NOW);
+	}
+
+	function done(result: { ok: boolean }): void {
+		expect(result).toMatchObject({ ok: true });
+	}
+
+	beforeEach(() => {
+		phones.clear();
+		teo = insertUser(db, { displayName: 'Teo' });
+		friendOfBoth(mira);
+		friendOfBoth(teo);
+	});
+
+	describe('announceOpened', () => {
+		it('tells the other of the two who opened it, and the friends of both that they may join', async () => {
+			// A friend of Ana's who does not know Bob.
+			addFriendship(db, ana.id, niko.id, NOW);
+			subscribe(ana, bob, mira, teo, niko);
+			const slot = call();
+			expect(openToMutuals(db, slot.id, bob.id, NOW)).toEqual({
+				ok: true,
+				value: { firstTime: true }
+			});
+			const { sender, sent } = fakeSender();
+
+			await announceOpened(db, sender, slot.id, bob.id, NOW);
+
+			expect(told(sent)).toEqual({
+				Ana: 'Bob opened your catch-up 18:00–19:00 | Mutual friends can join.',
+				Mira: 'Ana and Bob are catching up tomorrow 01:00–02:00 | Tap to join them.',
+				Teo: 'Ana and Bob are catching up 16:00–17:00 UTC | Tap to join them.'
+			});
+			for (const one of sent) {
+				expect(one.payload).toMatchObject({ tag: `slot-${slot.id}`, url: `/slots/${slot.id}` });
+				expect(one.options).toEqual({ ttlSeconds: 5 * 60 * 60, topic: topicFor(slot.id) });
+			}
+		});
+
+		it('names the owner to the claimer when it was the owner who opened it', async () => {
+			// A friend of Bob's who does not know Ana.
+			addFriendship(db, bob.id, niko.id, NOW);
+			subscribe(ana, bob, mira, niko);
+			const slot = call();
+			done(openToMutuals(db, slot.id, ana.id, NOW));
+			const { sender, sent } = fakeSender();
+
+			await announceOpened(db, sender, slot.id, ana.id, NOW);
+
+			expect(told(sent)).toEqual({
+				Bob: 'Ana opened your catch-up 16:00–17:00 | Mutual friends can join.',
+				Mira: 'Ana and Bob are catching up tomorrow 01:00–02:00 | Tap to join them.'
+			});
+		});
+
+		it('goes by "Activity" for the other of the two and by "A friend is free" for their friends', async () => {
+			insertSubscription(db, ana, { notifyActivity: false, notifyNewSlots: true }, NOW);
+			const anas = insertSubscription(
+				db,
+				ana,
+				{ notifyActivity: true, notifyNewSlots: false },
+				NOW
+			);
+			insertSubscription(db, mira, { notifyNewSlots: false, notifyActivity: true }, NOW);
+			const miras = insertSubscription(
+				db,
+				mira,
+				{ notifyNewSlots: true, notifyActivity: false },
+				NOW
+			);
+			const slot = call();
+			done(openToMutuals(db, slot.id, bob.id, NOW));
+			const { sender, sent } = fakeSender();
+
+			await announceOpened(db, sender, slot.id, bob.id, NOW);
+
+			expect(new Map(sent.map((one) => [one.endpoint, one.payload.title]))).toEqual(
+				new Map([
+					[anas.endpoint, 'Bob opened your catch-up 18:00–19:00'],
+					[miras.endpoint, 'Ana and Bob are catching up tomorrow 01:00–02:00']
+				])
+			);
+		});
+
+		it('names only the two to a friend of both, whoever has joined by then', async () => {
+			subscribe(mira);
+			// As if the news of the opening went out late: Teo, whom Mira does not know, is on it.
+			const slot = call({ joiners: [teo.id] });
+			const { sender, sent } = fakeSender();
+
+			await announceOpened(db, sender, slot.id, bob.id, NOW);
+
+			expect(told(sent)).toEqual({
+				Mira: 'Ana and Bob are catching up tomorrow 01:00–02:00 | Tap to join them.'
+			});
+		});
+
+		describe('how often', () => {
+			/** Opens the call as Bob at `when` and announces it; closes it again first if need be. */
+			async function open(slotId: string, when: number, byUser = bob) {
+				done(closeToMutuals(db, slotId, byUser.id, when));
+				expect(openToMutuals(db, slotId, byUser.id, when)).toEqual({
+					ok: true,
+					value: { firstTime: true }
+				});
+				const { sender, sent } = fakeSender();
+				await announceOpened(db, sender, slotId, byUser.id, when);
+				return told(sent);
+			}
+
+			it('lasts as long as a slot can, from the day it is posted', () => {
+				expect(OPENED_PUSH_WINDOW_MS).toBe(SLOT_MAX_AHEAD_MS + SLOT_MAX_MS);
+				expect(OPENED_PAIR_PUSH_LIMIT).toBe(3);
+			});
+
+			it('tells the friends of both once, however often the call is closed and opened again', async () => {
+				subscribe(ana, mira);
+				// As far ahead and as long as a slot can be, opened the moment it was posted ...
+				const startsAt = NOW + SLOT_MAX_AHEAD_MS;
+				const slot = call({ startsAt, endsAt: startsAt + SLOT_MAX_MS });
+
+				expect(Object.keys(await open(slot.id, NOW))).toEqual(['Ana', 'Mira']);
+				expect(Object.keys(await open(slot.id, at(5)))).toEqual(['Ana']);
+				// ... and opened once more in its last minute.
+				expect(Object.keys(await open(slot.id, slot.endsAt - MINUTE_MS))).toEqual(['Ana']);
+			});
+
+			it('tells the other of the two three times at most', async () => {
+				subscribe(ana, bob, mira);
+				const slot = call();
+				const other = call();
+
+				const heard: string[] = [];
+				for (let i = 0; i < OPENED_PAIR_PUSH_LIMIT + 2; i++) {
+					heard.push(...Object.keys(await open(slot.id, at(i))));
+				}
+
+				expect(heard).toEqual(['Ana', 'Mira', 'Ana', 'Ana']);
+				// Whoever of the two opens it: the count is the call's, not the opener's.
+				expect(await open(slot.id, at(10), ana)).toEqual({});
+				// Another call of the same two has its own counts.
+				expect(Object.keys(await open(other.id, at(11)))).toEqual(['Ana', 'Mira']);
+			});
+
+			it('tells the friends of a later claimer of the same slot, once too', async () => {
+				// Teo and Mira know each other here: Mira is a friend of both, whoever of them has it.
+				addFriendship(db, teo.id, mira.id, NOW);
+				subscribe(ana, mira);
+				const slot = call();
+				expect(await open(slot.id, NOW)).toMatchObject({
+					Mira: 'Ana and Bob are catching up tomorrow 01:00–02:00 | Tap to join them.'
+				});
+
+				done(releaseSlot(db, slot.id, bob.id, at(1)));
+				done(claimSlot(db, slot.id, teo.id, at(2)));
+
+				expect(await open(slot.id, at(3), teo)).toEqual({
+					Ana: 'Teo opened your catch-up 18:00–19:00 | Mutual friends can join.',
+					Mira: 'Ana and Teo are catching up tomorrow 01:00–02:00 | Tap to join them.'
+				});
+				expect(Object.keys(await open(slot.id, at(4), teo))).toEqual(['Ana']);
+			});
+
+			it('is not spent on an opening that would ring nobody', async () => {
+				insertSubscription(db, mira, { notifyNewSlots: false }, NOW);
+				const slot = call();
+				expect(await open(slot.id, NOW)).toEqual({});
+				expect(await open(slot.id, at(1))).toEqual({});
+
+				subscribe(ana, mira);
+
+				for (let i = 0; i < OPENED_PAIR_PUSH_LIMIT; i++) {
+					expect(Object.keys(await open(slot.id, at(2 + i)))).toEqual(
+						i === 0 ? ['Ana', 'Mira'] : ['Ana']
+					);
+				}
+			});
+
+			it('is apart from the owner\'s cap on "a friend is free", both ways', async () => {
+				subscribe(mira);
+				const post = async () => {
+					const posted = insertSlot(db, ana.id, AT_FOUR, NOW);
+					const { sender, sent } = fakeSender();
+					await announcePosted(db, sender, posted.id, NOW);
+					return sent.length;
+				};
+
+				// Ana's cap is spent, and the friends of both still hear of an opened call.
+				for (let i = 0; i < POSTED_PUSH_LIMIT; i++) expect(await post()).toBe(1);
+				expect(await post()).toBe(0);
+				expect(Object.keys(await open(call().id, NOW))).toEqual(['Mira']);
+
+				// And hearing of opened calls takes nothing from the cap.
+				resetRateLimits();
+				expect(Object.keys(await open(call().id, NOW))).toEqual(['Mira']);
+				expect(Object.keys(await open(call().id, NOW))).toEqual(['Mira']);
+				for (let i = 0; i < POSTED_PUSH_LIMIT; i++) expect(await post()).toBe(1);
+			});
+		});
+
+		it('tells nobody when there is nothing to join: closed again, full, over, cancelled, gone', async () => {
+			subscribe(ana, bob, mira, teo);
+			const closedAgain = call({ openedAt: NOW });
+			done(closeToMutuals(db, closedAgain.id, bob.id, NOW));
+			const over = call({ startsAt: NOW - 2 * HOUR_MS, endsAt: NOW - HOUR_MS, openedAt: NOW });
+			const cancelled = call({ openedAt: NOW, status: 'cancelled' });
+			const noLongerFriends = call({ openedAt: NOW });
+			const { sender, sent } = fakeSender();
+
+			for (const slotId of ['no-such-slot', closedAgain.id, over.id, cancelled.id]) {
+				await announceOpened(db, sender, slotId, bob.id, NOW);
+			}
+			// Somebody who is neither of the two cannot have opened it.
+			await announceOpened(db, sender, call({ openedAt: NOW }).id, mira.id, NOW);
+			// Ana and Bob stopped being friends: the slot is open again, and nobody's call.
+			removeFriendship(db, ana.id, bob.id, NOW);
+			await announceOpened(db, sender, noLongerFriends.id, bob.id, NOW);
+
+			expect(sent).toEqual([]);
+		});
+
+		it('does not invite a friend of both to a call that is full', async () => {
+			const more = ['Mira Two', 'Teo Two'].map((displayName) => insertUser(db, { displayName }));
+			more.forEach(friendOfBoth);
+			friendOfBoth(niko);
+			subscribe(ana, niko);
+			const slot = call({ joiners: [mira.id, teo.id, ...more.map((one) => one.id)] });
+			const { sender, sent } = fakeSender();
+
+			await announceOpened(db, sender, slot.id, bob.id, NOW);
+
+			// Niko is a friend of both, and to him it is plainly taken.
+			expect(Object.keys(told(sent))).toEqual(['Ana']);
+		});
+	});
+
+	describe('announceJoined', () => {
+		it('tells everyone else on the call, and each who starts it now', async () => {
+			// A friend of both who is not on the call.
+			friendOfBoth(niko);
+			subscribe(ana, bob, mira, teo, niko);
+			const slot = call({ openedAt: NOW });
+			done(joinSlot(db, slot.id, teo.id, at(1)));
+			done(joinSlot(db, slot.id, mira.id, at(2)));
+			const { sender, sent } = fakeSender();
+
+			await announceJoined(db, sender, slot.id, mira.id, at(2));
+
+			// Teo does not know Mira, and reads her name on the call's page all the same.
+			expect(told(sent)).toEqual({
+				Ana: 'Mira is joining 18:00–19:00 | You start the call.',
+				Bob: 'Mira is joining 16:00–17:00 | Ana will call you.',
+				Teo: 'Mira is joining 16:00–17:00 UTC | Ana will call you.'
+			});
+			expect(sent[0].payload).toMatchObject({ tag: `slot-${slot.id}`, url: `/slots/${slot.id}` });
+			expect(sent[0].options.topic).toBe(topicFor(slot.id));
+		});
+
+		it('respects "Activity"', async () => {
+			insertSubscription(db, ana, { notifyActivity: false, notifyNewSlots: true }, NOW);
+			const bobs = insertSubscription(
+				db,
+				bob,
+				{ notifyActivity: true, notifyNewSlots: false },
+				NOW
+			);
+			const slot = call({ joiners: [mira.id] });
+			const { sender, sent } = fakeSender();
+
+			await announceJoined(db, sender, slot.id, mira.id, NOW);
+
+			expect(sent.map((one) => one.endpoint)).toEqual([bobs.endpoint]);
+		});
+
+		it('says nothing when they are not a joiner by now, or the call is off or over', async () => {
+			subscribe(ana, bob, mira, teo);
+			const leftAgain = call({ joiners: [mira.id, teo.id] });
+			done(leaveSlot(db, leftAgain.id, mira.id, at(1)));
+			const cancelled = call({ joiners: [mira.id, teo.id], status: 'cancelled' });
+			const over = call({
+				startsAt: NOW - 2 * HOUR_MS,
+				endsAt: NOW - HOUR_MS,
+				joiners: [mira.id, teo.id]
+			});
+			const { sender, sent } = fakeSender();
+
+			for (const slotId of ['no-such-slot', leftAgain.id, cancelled.id, over.id]) {
+				await announceJoined(db, sender, slotId, mira.id, at(1));
+			}
+			// Bob has the call; he did not join it.
+			await announceJoined(db, sender, leftAgain.id, bob.id, at(1));
+
+			expect(sent).toEqual([]);
+		});
+	});
+
+	describe('announceLeft', () => {
+		it('tells everyone still on the call who went, and each who starts it now', async () => {
+			friendOfBoth(niko);
+			subscribe(ana, bob, mira, teo, niko);
+			const slot = call({ joiners: [mira.id, teo.id] });
+			done(leaveSlot(db, slot.id, mira.id, at(1)));
+			const { sender, sent } = fakeSender();
+
+			await announceLeft(
+				db,
+				sender,
+				slot.id,
+				{ leftId: mira.id, promotedId: null, at: at(1) },
+				at(1)
+			);
+
+			expect(told(sent)).toEqual({
+				Ana: "Mira can't make it | You start the call 18:00–19:00.",
+				Bob: "Mira can't make it | Ana will call you 16:00–17:00.",
+				Teo: "Mira can't make it | Ana will call you 16:00–17:00 UTC."
+			});
+		});
+
+		it('says the claimer calls again when the last joiner has gone', async () => {
+			subscribe(ana, bob, mira);
+			const slot = call({ joiners: [mira.id] });
+			done(leaveSlot(db, slot.id, mira.id, at(1)));
+			const { sender, sent } = fakeSender();
+
+			await announceLeft(
+				db,
+				sender,
+				slot.id,
+				{ leftId: mira.id, promotedId: null, at: at(1) },
+				at(1)
+			);
+
+			expect(told(sent)).toEqual({
+				Ana: "Mira can't make it | Bob will call you 18:00–19:00.",
+				Bob: "Mira can't make it | You're calling Ana 16:00–17:00."
+			});
+			expect(sent[0].payload).toMatchObject({ tag: `slot-${slot.id}`, url: `/slots/${slot.id}` });
+		});
+
+		it('tells nobody who came on the call after they went: their page never named them', async () => {
+			subscribe(ana, bob, mira, teo);
+			const slot = call({ joiners: [mira.id] });
+			done(leaveSlot(db, slot.id, mira.id, at(1)));
+			// In the same millisecond, and so not provably before.
+			done(joinSlot(db, slot.id, teo.id, at(1)));
+			const { sender, sent } = fakeSender();
+
+			await announceLeft(
+				db,
+				sender,
+				slot.id,
+				{ leftId: mira.id, promotedId: null, at: at(1) },
+				at(2)
+			);
+
+			expect(Object.keys(told(sent))).toEqual(['Ana', 'Bob']);
+		});
+
+		it('respects "Activity"', async () => {
+			insertSubscription(db, ana, { notifyActivity: false, notifyNewSlots: true }, NOW);
+			const bobs = insertSubscription(
+				db,
+				bob,
+				{ notifyActivity: true, notifyNewSlots: false },
+				NOW
+			);
+			const slot = call({ openedAt: NOW });
+			const { sender, sent } = fakeSender();
+
+			await announceLeft(
+				db,
+				sender,
+				slot.id,
+				{ leftId: mira.id, promotedId: null, at: at(1) },
+				at(1)
+			);
+
+			expect(sent.map((one) => one.endpoint)).toEqual([bobs.endpoint]);
+		});
+
+		it('says nothing when they are back on the call, or the call is off or over', async () => {
+			subscribe(ana, bob, mira, teo);
+			const backOn = call({ joiners: [teo.id] });
+			done(joinSlot(db, backOn.id, mira.id, at(2)));
+			const cancelled = call({ joiners: [teo.id], status: 'cancelled' });
+			const over = call({ startsAt: NOW - 2 * HOUR_MS, endsAt: NOW - HOUR_MS, joiners: [teo.id] });
+			const { sender, sent } = fakeSender();
+
+			for (const slotId of ['no-such-slot', backOn.id, cancelled.id, over.id]) {
+				await announceLeft(
+					db,
+					sender,
+					slotId,
+					{ leftId: mira.id, promotedId: null, at: at(1) },
+					at(2)
+				);
+			}
+			// Nobody by that id.
+			await announceLeft(
+				db,
+				sender,
+				call({ joiners: [teo.id] }).id,
+				{ leftId: 'no-such-person', promotedId: null, at: at(1) },
+				at(2)
+			);
+
+			expect(sent).toEqual([]);
+		});
+
+		describe('when the claimer gave the slot back and a joiner has their place', () => {
+			it('with others still on it, the owner starts the call as before', async () => {
+				subscribe(ana, bob, mira, teo);
+				const slot = call({ joiners: [mira.id, teo.id] });
+				expect(releaseSlot(db, slot.id, bob.id, at(1))).toEqual({
+					ok: true,
+					value: { promotedId: mira.id }
+				});
+				const { sender, sent } = fakeSender();
+
+				// The owner is not told that the slot is open again: it is not.
+				await announceReleased(db, sender, slot.id, bob.id, at(1));
+				expect(sent).toEqual([]);
+
+				await announceLeft(
+					db,
+					sender,
+					slot.id,
+					{ leftId: bob.id, promotedId: mira.id, at: at(1) },
+					at(1)
+				);
+
+				expect(told(sent)).toEqual({
+					Ana: "Bob can't make it | You start the call 18:00–19:00.",
+					Mira: "Bob can't make it | Ana will call you tomorrow 01:00–02:00.",
+					Teo: "Bob can't make it | Ana will call you 16:00–17:00 UTC."
+				});
+			});
+
+			it('alone with the owner, the one who has the place is told the call is theirs to make', async () => {
+				subscribe(ana, bob, mira, teo);
+				const slot = call({ joiners: [mira.id] });
+				expect(releaseSlot(db, slot.id, bob.id, at(1))).toEqual({
+					ok: true,
+					value: { promotedId: mira.id }
+				});
+				const { sender, sent } = fakeSender();
+
+				await announceReleased(db, sender, slot.id, bob.id, at(1));
+				await announceLeft(
+					db,
+					sender,
+					slot.id,
+					{ leftId: bob.id, promotedId: mira.id, at: at(1) },
+					at(1)
+				);
+
+				// Teo, a friend of both and not on it, hears nothing of this.
+				expect(told(sent)).toEqual({
+					Ana: "Bob can't make it | Mira will call you 18:00–19:00.",
+					Mira: "You're calling Ana now | Bob can't make it tomorrow 01:00–02:00."
+				});
+			});
+
+			it('says nothing once the one who had the place has given it back too', async () => {
+				subscribe(ana, bob, mira, teo);
+				const passedOn = call({ joiners: [mira.id, teo.id] });
+				const openAgain = call({ joiners: [mira.id] });
+				for (const slot of [passedOn, openAgain]) {
+					done(releaseSlot(db, slot.id, bob.id, at(1)));
+					done(releaseSlot(db, slot.id, mira.id, at(2)));
+				}
+				const { sender, sent } = fakeSender();
+
+				for (const slot of [passedOn, openAgain]) {
+					await announceLeft(
+						db,
+						sender,
+						slot.id,
+						{ leftId: bob.id, promotedId: mira.id, at: at(1) },
+						at(2)
+					);
+				}
+
+				expect(sent).toEqual([]);
+			});
+		});
+	});
+
+	describe('announceCancelled, with friends who had joined', () => {
+		it('tells everyone it was cancelled on, each in their zone, and nobody else', async () => {
+			friendOfBoth(niko);
+			subscribe(ana, bob, mira, teo, niko);
+			const slot = call({ joiners: [mira.id, teo.id] });
+			const cancelled = cancelSlot(db, slot.id, ana.id, at(1));
+			expect(cancelled).toEqual({
+				ok: true,
+				value: { previousClaimerId: bob.id, joinerIds: [mira.id, teo.id] }
+			});
+			const { sender, sent } = fakeSender();
+
+			// Niko was not on it, whatever the caller says; and nobody is told twice.
+			await announceCancelled(
+				db,
+				sender,
+				slot.id,
+				bob.id,
+				[mira.id, teo.id, niko.id, ana.id, bob.id, mira.id],
+				at(1)
+			);
+
+			expect(told(sent)).toEqual({
+				Bob: 'Ana had to cancel 16:00–17:00 | That call is off.',
+				Mira: 'Ana had to cancel tomorrow 01:00–02:00 | That call is off.',
+				Teo: 'Ana had to cancel 16:00–17:00 UTC | That call is off.'
+			});
+		});
+
+		it('tells no joiner who is not the owner’s friend any more', async () => {
+			subscribe(bob, mira, teo);
+			const slot = call({ joiners: [mira.id, teo.id], status: 'cancelled' });
+			removeFriendship(db, ana.id, teo.id, at(1));
+			const { sender, sent } = fakeSender();
+
+			await announceCancelled(db, sender, slot.id, bob.id, [mira.id, teo.id], at(1));
+
+			expect(Object.keys(told(sent))).toEqual(['Bob', 'Mira']);
+		});
+	});
+});
+
+// Everyone who might be listening has notifications on, with both switches, and every event is
+// run for real. Two things are held for each: who was sent anything at all, and that no message
+// names a person its reader could not read on the slot's page just before or just after.
+describe('the whole fan-out, with every kind of bystander listening', () => {
+	it('reaches only the people each event is for, and names nobody its reader could not see', async () => {
+		const add = (displayName: string, tz?: string) => insertUser(db, { displayName, tz });
+		const owner = add('Ana Owns-It', 'Europe/Sofia');
+		const claimer = add('Bob Claims-It', 'Europe/London');
+		const first = add('Mira Joins-First', 'Asia/Tokyo');
+		const second = add('Teo Joins-Second');
+		const fourth = add('Teo Fills-It', 'Europe/London');
+		/** Joins, and then stops being the owner's friend. */
+		const ex = add('Niko Was-On-It', 'Europe/London');
+		const ofOwnerOnly = add('Niko Knows-Owner', 'Europe/London');
+		const ofClaimerOnly = add('Niko Knows-Claimer', 'Europe/London');
+		const ofAJoinerOnly = add('Teo Knows-Joiner', 'Europe/London');
+		/** A friend of both the owner and the claimer who never joins. */
+		const ofBoth = add('Mira Both-Friends', 'Europe/London');
+		const stranger = add('Teo Nobody', 'Europe/London');
+		const everyone = [
+			...[owner, claimer, first, second, fourth, ex],
+			...[ofOwnerOnly, ofClaimerOnly, ofAJoinerOnly, ofBoth, stranger]
+		];
+
+		addFriendship(db, owner.id, claimer.id, NOW);
+		for (const person of [first, second, fourth, ex, ofBoth]) {
+			addFriendship(db, owner.id, person.id, NOW);
+			addFriendship(db, claimer.id, person.id, NOW);
+		}
+		addFriendship(db, owner.id, ofOwnerOnly.id, NOW);
+		addFriendship(db, claimer.id, ofClaimerOnly.id, NOW);
+		addFriendship(db, first.id, ofAJoinerOnly.id, NOW);
+		const whose = new Map(
+			everyone.map((person) => [
+				insertSubscription(db, person, { notifyNewSlots: true, notifyActivity: true }, NOW)
+					.endpoint,
+				person
+			])
+		);
+
+		const at = (minutes: number) => NOW + minutes * MINUTE_MS;
+		/** Every name on `person`'s page of the slot at `when`. */
+		const namesOnPage = (slotId: string, person: User, when: number): string[] => {
+			const seen = getSlotForViewer(db, slotId, person.id, when);
+			if (!seen) return [];
+			return [
+				seen.ownerName,
+				...('claimerName' in seen ? [seen.claimerName] : []),
+				...('releaserName' in seen ? [seen.releaserName] : []),
+				...('others' in seen ? seen.others.map((other) => other.name) : [])
+			];
+		};
+		const pages = (slotId: string, when: number) =>
+			new Map(everyone.map((person) => [person.id, namesOnPage(slotId, person, when)]));
+
+		/** What each person heard of, in order. */
+		const heard = new Map<string, string[]>(everyone.map((person) => [person.id, []]));
+		let namesRuledOut = 0;
+
+		/**
+		 * One event at `when`: `change` is the rule that makes it, `announce` what the hook then
+		 * runs, `expected` everyone who may be sent anything.
+		 */
+		async function event(
+			what: string,
+			slotId: string,
+			when: number,
+			expected: User[],
+			change: () => void,
+			announce: (sender: Sender) => Promise<void>
+		): Promise<void> {
+			const before = pages(slotId, when);
+			change();
+			const after = pages(slotId, when);
+			const { sender, sent } = fakeSender();
+
+			await announce(sender);
+
+			const readers = sent.map((one) => whose.get(one.endpoint)!);
+			expect(readers.map((reader) => reader.displayName).sort(), what).toEqual(
+				expected.map((person) => person.displayName).sort()
+			);
+			for (const [index, { payload }] of sent.entries()) {
+				const reader = readers[index];
+				heard.get(reader.id)!.push(what);
+				const text = `${payload.title} ${payload.body}`;
+				const onTheirPage = new Set([...before.get(reader.id)!, ...after.get(reader.id)!]);
+				// It names somebody (so the check below is of something), and only from their page.
+				expect(
+					[...onTheirPage].some((name) => text.includes(name)),
+					`${what}, to ${reader.displayName}: ${text}`
+				).toBe(true);
+				for (const { displayName } of everyone) {
+					if (displayName === reader.displayName || onTheirPage.has(displayName)) continue;
+					expect(text, `${what}, to ${reader.displayName}`).not.toContain(displayName);
+					namesRuledOut++;
+				}
+			}
+		}
+
+		// A CALL THAT FILLS UP. Three have joined; the fourth takes the last seat.
+		const full = insertSlot(
+			db,
+			owner.id,
+			{ ...AT_FOUR, claimedBy: claimer.id, joiners: [first.id, second.id, ex.id] },
+			NOW
+		);
+		await event(
+			'joined (the last seat)',
+			full.id,
+			at(1),
+			[owner, claimer, first, second, ex],
+			() => expect(joinSlot(db, full.id, fourth.id, at(1))).toMatchObject({ ok: true }),
+			(sender) => announceJoined(db, sender, full.id, fourth.id, at(1))
+		);
+		// As if the news of its opening went out only now: to a friend of both it is plainly taken.
+		await event(
+			'opened (and full)',
+			full.id,
+			at(2),
+			[owner],
+			() => expect(getSlotForViewer(db, full.id, ofBoth.id, at(2))?.view).toBe('taken'),
+			(sender) => announceOpened(db, sender, full.id, claimer.id, at(2))
+		);
+		await event(
+			'left (it was full)',
+			full.id,
+			at(3),
+			[owner, claimer, first, second, ex],
+			() => expect(leaveSlot(db, full.id, fourth.id, at(3))).toMatchObject({ ok: true }),
+			(sender) =>
+				announceLeft(db, sender, full.id, { leftId: fourth.id, promotedId: null, at: at(3) }, at(3))
+		);
+		let off: ReturnType<typeof cancelSlot> | undefined;
+		await event(
+			'cancelled (three had joined)',
+			full.id,
+			at(4),
+			[claimer, first, second, ex],
+			() => (off = cancelSlot(db, full.id, owner.id, at(4))),
+			async (sender) => {
+				if (!off?.ok) throw new Error('not cancelled');
+				await announceCancelled(
+					db,
+					sender,
+					full.id,
+					off.value.previousClaimerId,
+					off.value.joinerIds,
+					at(4)
+				);
+			}
+		);
+
+		// A CALL FROM ITS OPENING TO ITS END.
+		const slot = insertSlot(db, owner.id, { ...AT_FOUR, claimedBy: claimer.id }, NOW);
+		await event(
+			'opened',
+			slot.id,
+			at(5),
+			[owner, first, second, fourth, ex, ofBoth],
+			() => expect(openToMutuals(db, slot.id, claimer.id, at(5))).toMatchObject({ ok: true }),
+			(sender) => announceOpened(db, sender, slot.id, claimer.id, at(5))
+		);
+		await event(
+			'joined (the first)',
+			slot.id,
+			at(6),
+			[owner, claimer],
+			() => expect(joinSlot(db, slot.id, ex.id, at(6))).toMatchObject({ ok: true }),
+			(sender) => announceJoined(db, sender, slot.id, ex.id, at(6))
+		);
+		await event(
+			'joined (a second)',
+			slot.id,
+			at(7),
+			[owner, claimer, ex],
+			() => expect(joinSlot(db, slot.id, first.id, at(7))).toMatchObject({ ok: true }),
+			(sender) => announceJoined(db, sender, slot.id, first.id, at(7))
+		);
+		// The owner and one who joined stop being friends: their seat goes, and there is no hook
+		// to call. From here on that person was on the call and hears nothing more of it.
+		expect(removeFriendship(db, owner.id, ex.id, at(8))).toBe(true);
+		const heardByEx = [...heard.get(ex.id)!];
+		await event(
+			'joined (after the unfriending)',
+			slot.id,
+			at(9),
+			[owner, claimer, first],
+			() => expect(joinSlot(db, slot.id, second.id, at(9))).toMatchObject({ ok: true }),
+			(sender) => announceJoined(db, sender, slot.id, second.id, at(9))
+		);
+		await event(
+			'left',
+			slot.id,
+			at(10),
+			[owner, claimer, first],
+			() => expect(leaveSlot(db, slot.id, second.id, at(10))).toMatchObject({ ok: true }),
+			(sender) =>
+				announceLeft(
+					db,
+					sender,
+					slot.id,
+					{ leftId: second.id, promotedId: null, at: at(10) },
+					at(10)
+				)
+		);
+		await event(
+			'joined (again)',
+			slot.id,
+			at(11),
+			[owner, claimer, first],
+			() => expect(joinSlot(db, slot.id, second.id, at(11))).toMatchObject({ ok: true }),
+			(sender) => announceJoined(db, sender, slot.id, second.id, at(11))
+		);
+		await event(
+			'release with promotion',
+			slot.id,
+			at(12),
+			[owner, first, second],
+			() =>
+				expect(releaseSlot(db, slot.id, claimer.id, at(12))).toEqual({
+					ok: true,
+					value: { promotedId: first.id }
+				}),
+			async (sender) => {
+				await announceReleased(db, sender, slot.id, claimer.id, at(12));
+				await announceLeft(
+					db,
+					sender,
+					slot.id,
+					{ leftId: claimer.id, promotedId: first.id, at: at(12) },
+					at(12)
+				);
+			}
+		);
+		await event(
+			'cancelled',
+			slot.id,
+			at(13),
+			[first, second],
+			() => (off = cancelSlot(db, slot.id, owner.id, at(13))),
+			async (sender) => {
+				if (!off?.ok) throw new Error('not cancelled');
+				await announceCancelled(
+					db,
+					sender,
+					slot.id,
+					off.value.previousClaimerId,
+					off.value.joinerIds,
+					at(13)
+				);
+			}
+		);
+
+		// The bystanders, over all of it.
+		for (const person of [ofOwnerOnly, ofClaimerOnly, ofAJoinerOnly, stranger]) {
+			expect(heard.get(person.id), person.displayName).toEqual([]);
+		}
+		// A friend of both who never joined: invited once, to the call that had a seat.
+		expect(heard.get(ofBoth.id)).toEqual(['opened']);
+		// Nothing after the unfriending.
+		expect(heard.get(ex.id)).toEqual(heardByEx);
+		expect(heardByEx).toContain('joined (a second)');
+		expect(namesRuledOut).toBeGreaterThan(200);
 	});
 });
 

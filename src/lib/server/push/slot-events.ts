@@ -293,29 +293,20 @@ export async function announceOpened(
 	const parties = partiesOf(db, slotId);
 	if (!parties || parties.claimedBy === null) return;
 	const { ownerId, claimedBy } = parties;
+	// Somebody who is neither of the two cannot have opened it: the call has changed hands since.
+	if (byUserId !== ownerId && byUserId !== claimedBy) return;
 	// Everything is decided before anything is sent: a send takes time, and the call can change.
 	const sends: Promise<void>[] = [];
 
-	const otherId = byUserId === ownerId ? claimedBy : byUserId === claimedBy ? ownerId : null;
-	const theirs = otherId === null ? null : getSlotForViewer(db, slotId, otherId, now);
-	if (
-		otherId !== null &&
-		(theirs?.view === 'mine-claimed' || theirs?.view === 'claimed-by-me') &&
-		theirs.opened
-	) {
+	const otherId = byUserId === ownerId ? claimedBy : ownerId;
+	const theirs = getSlotForViewer(db, slotId, otherId, now);
+	if ((theirs?.view === 'mine-claimed' || theirs?.view === 'claimed-by-me') && theirs.opened) {
 		const openerName = theirs.view === 'mine-claimed' ? theirs.claimerName : theirs.ownerName;
 		const targets = targetsFor(db, otherId, 'opened', (tz) =>
 			openedMessage(theirs, openerName, tz, now)
 		);
-		if (
-			targets.length > 0 &&
-			allow(
-				`push-opened-pair:${slotId}:${claimedBy}`,
-				OPENED_PAIR_PUSH_LIMIT,
-				OPENED_PUSH_WINDOW_MS,
-				now
-			)
-		) {
+		const pair = `push-opened-pair:${slotId}:${claimedBy}`;
+		if (targets.length > 0 && allow(pair, OPENED_PAIR_PUSH_LIMIT, OPENED_PUSH_WINDOW_MS, now)) {
 			sends.push(sendAll(db, sender, 'opened', theirs, targets, now));
 		}
 	}
