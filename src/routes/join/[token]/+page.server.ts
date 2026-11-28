@@ -102,12 +102,13 @@ export const actions: Actions = {
 
 		const joined = await joinByInvite(
 			db,
-			found.kind === 'friend' ? found.inviter.id : null,
+			found.kind === 'friend' ? found.inviter : null,
 			{
 				displayName: typed.name,
 				tz: event.cookies.get(TZ_COOKIE),
 				credentials: { username: typed.username, password: text(form, 'password') }
 			},
+			clientAddress(event),
 			now
 		);
 		if (!joined.ok) {

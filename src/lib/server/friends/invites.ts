@@ -1,13 +1,13 @@
 import { timingSafeEqual } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import {
-	checkCredentials,
 	isUsernameTaken,
 	usernameIsTaken,
 	writePassword,
 	type Credentials,
 	type CredentialsErrorCode
 } from '#lib/server/accounts/credentials.ts';
+import { busy } from '#lib/server/accounts/hash-gate.ts';
 import { hashPassword } from '#lib/server/accounts/hash.ts';
 import { checkPassword } from '#lib/server/accounts/password-rules.ts';
 import { checkUsername, usernameTaken } from '#lib/server/accounts/usernames.ts';
@@ -104,6 +104,67 @@ function inviteInvalid() {
 	return err('invite_invalid', INVITE_INVALID_MESSAGE);
 }
 
+/**
+ * The name, username and password rules: the typed text alone, telling nothing about anyone, so
+ * what they refuse is never counted against a limit. The username and password as they are kept.
+ */
+function checkTyped(
+	input: JoinInput & { credentials: Credentials }
+): Result<Credentials, NameErrorCode | CredentialsErrorCode> {
+	const name = checkName(input.displayName);
+	if (!name.ok) return name;
+	const username = checkUsername(input.credentials.username);
+	if (!username.ok) return username;
+	const password = checkPassword(input.credentials.password, {
+		username: username.value,
+		displayName: name.value
+	});
+	if (!password.ok) return password;
+	return ok({ username: username.value, password: password.value });
+}
+
+type Limit = { key: string; limit: number; windowMs: number };
+
+/** Whether any of `limits` is used up. Only looks: nothing is counted. */
+function anySpent(limits: Limit[], now: number): boolean {
+	return limits.some(({ key, limit }) => spent(key, limit, now));
+}
+
+/** Counts one try against every one of `limits`. */
+function countTry(limits: Limit[], now: number): void {
+	for (const { key, limit, windowMs } of limits) allow(key, limit, windowMs, now);
+}
+
+/**
+ * "Taken" answers one visitor (`addressBlock` of their address) may get through invite links in
+ * `INVITE_TAKEN_ADDRESS_WINDOW_MS`.
+ */
+export const INVITE_TAKEN_ADDRESS_LIMIT = 5;
+export const INVITE_TAKEN_ADDRESS_WINDOW_MS = 60 * 60 * 1000;
+/** "Taken" answers one invite link may give, to everyone together, in `INVITE_TAKEN_LINK_WINDOW_MS`. */
+export const INVITE_TAKEN_LINK_LIMIT = 10;
+export const INVITE_TAKEN_LINK_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The limits on "taken" answers for a join through `inviter`'s link (null: the setup link, which
+ * has no link of a person to count against) from `clientAddress`. Keyed on the link's token, so a
+ * new link starts with a fresh count.
+ */
+function takenLimits(inviter: Pick<User, 'inviteToken'> | null, clientAddress: string): Limit[] {
+	const visitor = {
+		key: `invite-taken:${addressBlock(clientAddress)}`,
+		limit: INVITE_TAKEN_ADDRESS_LIMIT,
+		windowMs: INVITE_TAKEN_ADDRESS_WINDOW_MS
+	};
+	if (!inviter) return [visitor];
+	const link = {
+		key: `invite-taken-link:${inviter.inviteToken}`,
+		limit: INVITE_TAKEN_LINK_LIMIT,
+		windowMs: INVITE_TAKEN_LINK_WINDOW_MS
+	};
+	return [visitor, link];
+}
+
 /** Sign-ups one visitor (`addressBlock` of their address) may try in `SIGN_UP_ADDRESS_WINDOW_MS`. */
 export const SIGN_UP_ADDRESS_LIMIT = 3;
 export const SIGN_UP_ADDRESS_WINDOW_MS = 60 * 60 * 1000;
@@ -191,27 +252,46 @@ async function createAccount(
 }
 
 /**
- * Creates the person who opened an invite link, with the username and password they chose. With
- * an `inviterId` the two become friends; with `null` (the setup link) this is the first account,
- * which is the owner, refused as `invite_invalid` if somebody exists by now. One transaction: a
- * failure leaves no person without the friendship or without their way to sign in.
+ * Creates the person who opened `inviter`'s invite link, with the username and password they
+ * chose, and makes the two friends. With `null` (the setup link) this is the first account, which
+ * is the owner, refused as `invite_invalid` if somebody exists by now. One transaction: a failure
+ * leaves no person without the friendship or without their way to sign in.
  *
- * Cheap checks first, then the hash, then that transaction: a refused name, username or
- * password, a username somebody else has, or `refused` (the server is hashing too much at once)
+ * In this order, so that "taken" cannot be asked about without end by anyone holding a link:
+ * 1. the setup link once somebody exists: `invite_invalid`;
+ * 2. the name, username and password rules (the typed text alone, not counted);
+ * 3. the limits on "taken" answers: `INVITE_TAKEN_ADDRESS_LIMIT` per visitor (`addressBlock` of
+ *    `clientAddress`) and, for a person's link, `INVITE_TAKEN_LINK_LIMIT` per link. Once either is
+ *    used up the answer is `busy()`, the same as when the server is hashing too much, before the
+ *    username is looked up or anything is hashed;
+ * 4. whether the username is taken, counted against both limits only when it is (somebody joining
+ *    with a free one never counts);
+ * 5. the hash, then the transaction.
+ *
+ * Steps 3 and 4 run with nothing awaited between them, so posts arriving together are counted one
+ * by one. A refused name, username or password, a username somebody else has, or `refused`
  * creates nobody.
  */
 export async function joinByInvite(
 	db: Db,
-	inviterId: string | null,
+	inviter: Pick<User, 'id' | 'inviteToken'> | null,
 	input: JoinInput & { credentials: Credentials },
+	clientAddress: string,
 	now: number
 ): Promise<Result<User, JoinErrorCode | CredentialsErrorCode | 'refused'>> {
-	const name = checkName(input.displayName);
-	if (!name.ok) return name;
-	if (inviterId === null && hasAnyUser(db)) return inviteInvalid();
-	const checked = checkCredentials(db, input.credentials, name.value);
+	if (inviter === null && hasAnyUser(db)) return inviteInvalid();
+	const checked = checkTyped(input);
 	if (!checked.ok) return checked;
-	const joining: Joining = inviterId === null ? { kind: 'setup' } : { kind: 'invite', inviterId };
+
+	const limits = takenLimits(inviter, clientAddress);
+	if (anySpent(limits, now)) return busy();
+	if (usernameIsTaken(db, checked.value.username)) {
+		countTry(limits, now);
+		return usernameTaken();
+	}
+
+	const joining: Joining =
+		inviter === null ? { kind: 'setup' } : { kind: 'invite', inviterId: inviter.id };
 	return createAccount(db, joining, input, checked.value, now);
 }
 
@@ -238,32 +318,25 @@ export async function signUp(
 	clientAddress: string,
 	now: number
 ): Promise<Result<User, NameErrorCode | CredentialsErrorCode | 'refused'>> {
-	const name = checkName(input.displayName);
-	if (!name.ok) return name;
-	const username = checkUsername(input.credentials.username);
-	if (!username.ok) return username;
-	const password = checkPassword(input.credentials.password, {
-		username: username.value,
-		displayName: name.value
-	});
-	if (!password.ok) return password;
+	const checked = checkTyped(input);
+	if (!checked.ok) return checked;
 	if (!hasAnyUser(db)) return signUpClosed();
 
 	// Looked at and counted with nothing awaited in between, so posts arriving together are
 	// counted one by one.
-	const visitor = `sign-up:${addressBlock(clientAddress)}`;
-	if (
-		spent(visitor, SIGN_UP_ADDRESS_LIMIT, now) ||
-		spent('sign-up-total', SIGN_UP_TOTAL_LIMIT, now)
-	) {
-		return signUpClosed();
-	}
-	allow(visitor, SIGN_UP_ADDRESS_LIMIT, SIGN_UP_ADDRESS_WINDOW_MS, now);
-	allow('sign-up-total', SIGN_UP_TOTAL_LIMIT, SIGN_UP_TOTAL_WINDOW_MS, now);
+	const limits = [
+		{
+			key: `sign-up:${addressBlock(clientAddress)}`,
+			limit: SIGN_UP_ADDRESS_LIMIT,
+			windowMs: SIGN_UP_ADDRESS_WINDOW_MS
+		},
+		{ key: 'sign-up-total', limit: SIGN_UP_TOTAL_LIMIT, windowMs: SIGN_UP_TOTAL_WINDOW_MS }
+	];
+	if (anySpent(limits, now)) return signUpClosed();
+	countTry(limits, now);
 
-	if (usernameIsTaken(db, username.value)) return usernameTaken();
-	const checked = { username: username.value, password: password.value };
-	const created = await createAccount(db, { kind: 'open' }, input, checked, now);
+	if (usernameIsTaken(db, checked.value.username)) return usernameTaken();
+	const created = await createAccount(db, { kind: 'open' }, input, checked.value, now);
 	if (created.ok) return created;
 	const { code, message } = created.error;
 	// Only a setup is refused that way.

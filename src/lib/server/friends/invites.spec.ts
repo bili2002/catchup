@@ -27,6 +27,7 @@ vi.mock('node:crypto', async (original) => {
 vi.setConfig({ testTimeout: 30_000 });
 
 const NOW = Date.UTC(2026, 10, 26, 12, 0);
+const ADDRESS = '203.0.113.7';
 const SETUP = 'setup-token-for-tests';
 const from = (clientAddress: string, setupToken: string | undefined = undefined) => ({
 	clientAddress,
@@ -148,7 +149,7 @@ describe('joinByInvite', () => {
 		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
 		const mira = insertUser(db, { displayName: 'Mira' }, NOW);
 
-		const joined = await joinByInvite(db, ana.id, { ...bob, tz: 'Europe/Sofia' }, NOW);
+		const joined = await joinByInvite(db, ana, { ...bob, tz: 'Europe/Sofia' }, ADDRESS, NOW);
 
 		expect(joined).toMatchObject({
 			ok: true,
@@ -181,11 +182,12 @@ describe('joinByInvite', () => {
 	it('makes the first account the owner, and only the first', async () => {
 		const db = createTestDb();
 
-		const first = await joinByInvite(db, null, bob, NOW);
+		const first = await joinByInvite(db, null, bob, ADDRESS, NOW);
 		const second = await joinByInvite(
 			db,
 			null,
 			{ displayName: 'Mira', credentials: { username: 'mira', password: PASSWORD } },
+			ADDRESS,
 			NOW + 1
 		);
 
@@ -199,13 +201,14 @@ describe('joinByInvite', () => {
 
 	it('makes nobody who joins through a friend the owner', async () => {
 		const db = createTestDb();
-		const first = await joinByInvite(db, null, bob, NOW);
+		const first = await joinByInvite(db, null, bob, ADDRESS, NOW);
 		if (!first.ok) throw new Error(first.error.message);
 
 		const friend = await joinByInvite(
 			db,
-			first.value.id,
+			first.value,
 			{ displayName: 'Mira', credentials: { username: 'mira', password: PASSWORD } },
+			ADDRESS,
 			NOW + 1
 		);
 
@@ -217,11 +220,12 @@ describe('joinByInvite', () => {
 		const db = createTestDb();
 
 		const results = await Promise.all([
-			joinByInvite(db, null, bob, NOW),
+			joinByInvite(db, null, bob, ADDRESS, NOW),
 			joinByInvite(
 				db,
 				null,
 				{ displayName: 'Mira', credentials: { username: 'mira', password: PASSWORD } },
+				ADDRESS,
 				NOW
 			)
 		]);
@@ -238,7 +242,9 @@ describe('joinByInvite', () => {
 		const db = createTestDb();
 		const ana = insertUser(db, { displayName: 'Ana', username: 'ana.m' }, NOW);
 		const attempt = (displayName: string, username: string, password: string) =>
-			code(joinByInvite(db, ana.id, { displayName, credentials: { username, password } }, NOW));
+			code(
+				joinByInvite(db, ana, { displayName, credentials: { username, password } }, ADDRESS, NOW)
+			);
 
 		expect(await attempt('  ', 'bob.b', PASSWORD)).toBe('name_empty');
 		expect(await attempt('x'.repeat(41), 'bob.b', PASSWORD)).toBe('name_too_long');
@@ -268,7 +274,13 @@ describe('joinByInvite', () => {
 		const attempt = async (username: string, password: string) => {
 			codes.push(
 				await code(
-					joinByInvite(db, ana.id, { displayName: 'Bob', credentials: { username, password } }, NOW)
+					joinByInvite(
+						db,
+						ana,
+						{ displayName: 'Bob', credentials: { username, password } },
+						ADDRESS,
+						NOW
+					)
 				)
 			);
 		};
@@ -288,7 +300,7 @@ describe('joinByInvite', () => {
 		const db = createTestDb();
 		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
 
-		const pending = joinByInvite(db, ana.id, bob, NOW);
+		const pending = joinByInvite(db, ana, bob, ADDRESS, NOW);
 		// Lands while `pending` is hashing: the look before the hash saw nobody with it.
 		db.update(users).set({ username: 'bob.b' }).where(eq(users.id, ana.id)).run();
 
@@ -313,11 +325,12 @@ describe('joinByInvite', () => {
 		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
 
 		const results = await Promise.all([
-			joinByInvite(db, ana.id, bob, NOW),
+			joinByInvite(db, ana, bob, ADDRESS, NOW),
 			joinByInvite(
 				db,
-				ana.id,
+				ana,
 				{ displayName: 'Bobby', credentials: { username: 'BOB.B', password: PASSWORD } },
+				ADDRESS,
 				NOW
 			)
 		]);
@@ -334,7 +347,9 @@ describe('joinByInvite', () => {
 	it('leaves no person behind when the friendship cannot be made', async () => {
 		const db = createTestDb();
 
-		await expect(joinByInvite(db, 'no-such-inviter', bob, NOW)).rejects.toThrow(/FOREIGN KEY/);
+		await expect(
+			joinByInvite(db, { id: 'no-such-inviter', inviteToken: 'no-such-token' }, bob, ADDRESS, NOW)
+		).rejects.toThrow(/FOREIGN KEY/);
 
 		expect(db.select().from(users).all()).toEqual([]);
 		expect(db.select().from(passwords).all()).toEqual([]);
@@ -349,7 +364,7 @@ describe('joinByInvite', () => {
 			withHashSlot(() => held)
 		);
 
-		expect(await joinByInvite(db, ana.id, bob, NOW)).toEqual({
+		expect(await joinByInvite(db, ana, bob, ADDRESS, NOW)).toEqual({
 			ok: false,
 			error: { code: 'refused', message: 'Catchup is busy right now. Try again in a moment.' }
 		});
@@ -357,6 +372,6 @@ describe('joinByInvite', () => {
 		await Promise.all(occupying);
 
 		expect(db.select().from(users).all()).toHaveLength(1);
-		expect(await code(joinByInvite(db, ana.id, bob, NOW))).toBe('ok');
+		expect(await code(joinByInvite(db, ana, bob, ADDRESS, NOW))).toBe('ok');
 	});
 });
