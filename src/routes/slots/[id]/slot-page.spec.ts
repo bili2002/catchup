@@ -83,8 +83,14 @@ describe('dayPhrase', () => {
 });
 
 describe('wantsNudge', () => {
-	it('is for the owner and the claimer of a slot, the two who will be told of a change', () => {
-		for (const view of ['mine-open', 'mine-released', 'mine-claimed', 'claimed-by-me'] as const) {
+	it('is for the owner of a slot and the people on its call, who will be told of a change', () => {
+		for (const view of [
+			'mine-open',
+			'mine-released',
+			'mine-claimed',
+			'claimed-by-me',
+			'joined'
+		] as const) {
 			expect(wantsNudge(view, true), view).toBe(true);
 		}
 	});
@@ -95,15 +101,18 @@ describe('wantsNudge', () => {
 		}
 	});
 
-	// Pinned for the group notifications issue (#27): a joiner is on the call but is sent nothing
-	// yet, so the line would promise what does not come. That issue turns `joined` on.
-	it('is not yet for someone who joined a call, and never for one who only may', () => {
-		expect(wantsNudge('joined', true)).toBe(false);
+	it('is not for a friend who only may join a call: they are told that once, and no more', () => {
 		expect(wantsNudge('joinable', true)).toBe(false);
 	});
 
 	it('is for nobody on a server that cannot send notifications', () => {
-		for (const view of ['mine-open', 'mine-released', 'mine-claimed', 'claimed-by-me'] as const) {
+		for (const view of [
+			'mine-open',
+			'mine-released',
+			'mine-claimed',
+			'claimed-by-me',
+			'joined'
+		] as const) {
 			expect(wantsNudge(view, false), view).toBe(false);
 		}
 	});
