@@ -3,6 +3,7 @@
 
 import { eq } from 'drizzle-orm';
 import { checkUsername } from '#lib/server/accounts/usernames.ts';
+import { storeMessage } from '#lib/server/chat/store.ts';
 import type { Db } from '#lib/server/db/open.ts';
 import {
 	passwords,
@@ -135,5 +136,25 @@ export function insertSlot(
 			.get();
 		joiners.forEach((userId, index) => seatJoiner(tx, slot.id, userId, now + index));
 		return slot;
+	});
+}
+
+/**
+ * A chat message on slot `slotId` by `authorId`, written straight to the table: nothing checks
+ * that the author is on the call, the text, or the limits. `at` (default `now`) is its time, so a
+ * test can put one before or after the moment someone came on the call. Returns its id.
+ */
+export function insertMessage(
+	db: Db,
+	slotId: string,
+	authorId: string,
+	input: { body?: string; at?: number } = {},
+	now: number = Date.now()
+): string {
+	return storeMessage(db, {
+		slotId,
+		authorId,
+		body: input.body ?? 'Calling in 5',
+		at: input.at ?? now
 	});
 }

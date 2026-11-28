@@ -1,8 +1,8 @@
 <!--
 	@component
-	One quiet line under a slot for the two people who will be told when it changes (its owner and
-	the friend who claimed it): "Want to hear about this straight away? Turn on notifications",
-	leading to the notifications screen.
+	One quiet line under a slot for the people who will be told when it changes (its owner, the
+	friend who claimed it and the friends who joined): "Want to hear about this straight away? Turn
+	on notifications", leading to the notifications screen.
 
 	It appears only once the page's scripts have looked, and only where it is of use: this device
 	could have notifications and has none, and the person has not said no (to the browser's

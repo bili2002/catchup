@@ -6,6 +6,7 @@ import { pushSubscriptions, type Slot, type User } from '#lib/server/db/schema.t
 import { addFriendship } from '#lib/server/friends/index.ts';
 import { insertSubscription } from '#lib/server/push/fixtures.ts';
 import { resetRateLimits } from '#lib/server/rate-limit.ts';
+import { joinSlot } from '#lib/server/slots/index.ts';
 
 // The hooks ask for the app's one connection and read the server's keys: give them a database
 // of this file's own, a fresh key pair, and a push service that never needs the network.
@@ -43,7 +44,8 @@ vi.mock('$app/env/private', () => ({
 	}
 }));
 
-const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
 
 /** The hooks as a server that has just started would have them: settings not read yet. */
 async function freshHooks(env: Record<string, string | undefined>) {
@@ -69,10 +71,18 @@ async function settled(): Promise<void> {
 describe('the notify hooks', () => {
 	let ana: User;
 	let bob: User;
+	/** A friend of both. */
+	let mira: User;
 	let open: Slot;
 	let claimed: Slot;
 	let released: Slot;
 	let cancelled: Slot;
+	/** Ana's and Bob's call, opened to the friends of both. Mira has just left it. */
+	let opened: Slot;
+	/** The same, with Mira on it. */
+	let joined: Slot;
+	/** Bob gave it back with Mira on it: she has his place. */
+	let promoted: Slot;
 	let rejections: unknown[];
 	const onRejection = (reason: unknown) => rejections.push(reason);
 
@@ -87,33 +97,56 @@ describe('the notify hooks', () => {
 		db.delete(pushSubscriptions).run();
 		ana = insertUser(db, { displayName: 'Ana' });
 		bob = insertUser(db, { displayName: 'Bob' });
+		mira = insertUser(db, { displayName: 'Mira' });
 		addFriendship(db, ana.id, bob.id, Date.now());
+		addFriendship(db, ana.id, mira.id, Date.now());
+		addFriendship(db, bob.id, mira.id, Date.now());
 		insertSubscription(db, ana);
 		insertSubscription(db, bob);
+		insertSubscription(db, mira);
 		const soon = Date.now() + HOUR_MS;
-		open = insertSlot(db, ana.id, { startsAt: soon });
-		claimed = insertSlot(db, ana.id, { startsAt: soon + 2 * HOUR_MS, claimedBy: bob.id });
-		released = insertSlot(db, ana.id, { startsAt: soon + 4 * HOUR_MS, releasedBy: bob.id });
-		cancelled = insertSlot(db, ana.id, {
-			startsAt: soon + 6 * HOUR_MS,
-			claimedBy: bob.id,
-			status: 'cancelled'
-		});
+		// Everybody took their seat a minute ago: a hook tells of someone leaving only those who
+		// were on the call before.
+		const before = Date.now() - MINUTE_MS;
+		const call = (hoursOn: number, input: Parameters<typeof insertSlot>[2] = {}) =>
+			insertSlot(db, ana.id, { startsAt: soon + hoursOn * HOUR_MS, ...input }, before);
+		open = call(0);
+		claimed = call(2, { claimedBy: bob.id });
+		released = call(4, { releasedBy: bob.id });
+		cancelled = call(6, { claimedBy: bob.id, joiners: [mira.id], status: 'cancelled' });
+		opened = call(8, { claimedBy: bob.id, openedAt: before });
+		joined = call(10, { claimedBy: bob.id, joiners: [mira.id] });
+		promoted = call(12, { claimedBy: mira.id, openedAt: before });
 	});
 	afterEach(() => {
 		process.off('unhandledRejection', onRejection);
+		vi.useRealTimers();
 		vi.restoreAllMocks();
 	});
 
-	/** Calls all four, each for a slot in the state that hook is called in. */
+	/**
+	 * Calls every hook, each for a slot in the state that hook is called in. With everyone
+	 * listening, `SENDS` messages come of it:
+	 * - posted to Bob and Mira; claimed, and released with the slot open again, to Ana;
+	 * - cancelled to Bob and Mira, who were on it;
+	 * - opened to Ana (Bob did it) and to Mira, who may join; joined to Ana and Bob;
+	 * - left to Ana and Bob; released with Mira in Bob's place to Ana and Mira.
+	 */
 	function callAll(hooks: Awaited<ReturnType<typeof freshHooks>>): unknown[] {
 		return [
 			hooks.notifySlotPosted(open.id),
 			hooks.notifySlotClaimed(claimed.id),
-			hooks.notifySlotReleased(released.id, bob.id),
-			hooks.notifySlotCancelled(cancelled.id, bob.id)
+			hooks.notifySlotReleased(released.id, bob.id, null),
+			hooks.notifySlotCancelled(cancelled.id, bob.id, [mira.id]),
+			hooks.notifySlotOpened(opened.id, bob.id),
+			hooks.notifySlotJoined(joined.id, mira.id),
+			hooks.notifySlotLeft(opened.id, mira.id),
+			hooks.notifySlotReleased(promoted.id, bob.id, mira.id)
 		];
 	}
+	const HOOKS = 8;
+	const SENDS = 14;
+	const NOTHING = Array.from({ length: HOOKS }, () => undefined);
 
 	it('return nothing at once and send only after the caller has gone on', async () => {
 		const hooks = await configured();
@@ -123,13 +156,46 @@ describe('the notify hooks', () => {
 			return Promise.resolve({ statusCode: 201 });
 		};
 
-		expect(callAll(hooks)).toEqual([undefined, undefined, undefined, undefined]);
+		expect(callAll(hooks)).toEqual(NOTHING);
 		// Nothing has happened yet: not a query, not a request.
 		expect(sent).toEqual([]);
 
 		await settled();
-		// Posted to Bob; claimed and released to Ana; cancelled to Bob.
+		expect(sent).toHaveLength(SENDS);
+		expect(rejections).toEqual([]);
+	});
+
+	// Who was on a call with someone who left is settled when the hook is called. Whoever takes a
+	// seat between that moment and the sending never had the leaver's name on their page.
+	it('tell of someone leaving only those on the call when the hook was called, not when it sends', async () => {
+		const hooks = await configured();
+		const db = getDb();
+		const teo = insertUser(db, { displayName: 'Teo' });
+		for (const friend of [ana, bob, mira]) addFriendship(db, teo.id, friend.id, Date.now());
+		const teos = insertSubscription(db, teo);
+		const sent: string[] = [];
+		state.send = (to) => {
+			sent.push(to.endpoint);
+			return Promise.resolve({ statusCode: 201 });
+		};
+		// Only the clock is played: the hooks' own waiting is real.
+		vi.useFakeTimers({ toFake: ['Date'] });
+		const then = Date.now();
+
+		// Mira leaves one call, and Bob gives another to her. Before anything is sent, Teo takes
+		// a seat on each ...
+		hooks.notifySlotLeft(opened.id, mira.id);
+		hooks.notifySlotReleased(promoted.id, bob.id, mira.id);
+		for (const slot of [opened, promoted]) {
+			expect(joinSlot(db, slot.id, teo.id, then)).toMatchObject({ ok: true });
+		}
+		// ... and the sending happens a minute later.
+		vi.setSystemTime(then + MINUTE_MS);
+		await settled();
+
+		// Ana and Bob of the one, Ana and Mira of the other.
 		expect(sent).toHaveLength(4);
+		expect(sent).not.toContain(teos.endpoint);
 		expect(rejections).toEqual([]);
 	});
 
@@ -140,8 +206,13 @@ describe('the notify hooks', () => {
 
 		expect(hooks.notifySlotPosted('missing')).toBeUndefined();
 		expect(hooks.notifySlotClaimed('missing')).toBeUndefined();
-		expect(hooks.notifySlotReleased('missing', 'nobody')).toBeUndefined();
-		expect(hooks.notifySlotCancelled('missing', null)).toBeUndefined();
+		expect(hooks.notifySlotReleased('missing', 'nobody', null)).toBeUndefined();
+		expect(hooks.notifySlotReleased('missing', 'nobody', 'nobody-else')).toBeUndefined();
+		expect(hooks.notifySlotCancelled('missing', null, [])).toBeUndefined();
+		expect(hooks.notifySlotCancelled('missing', 'nobody', ['nobody-else'])).toBeUndefined();
+		expect(hooks.notifySlotOpened('missing', 'nobody')).toBeUndefined();
+		expect(hooks.notifySlotJoined('missing', 'nobody')).toBeUndefined();
+		expect(hooks.notifySlotLeft('missing', 'nobody')).toBeUndefined();
 
 		await settled();
 		expect(send).not.toHaveBeenCalled();
@@ -160,10 +231,10 @@ describe('the notify hooks', () => {
 		expect(() => callAll(hooks)).not.toThrow();
 		await settled();
 
-		expect(calls).toBe(4);
+		expect(calls).toBe(SENDS);
 		expect(rejections).toEqual([]);
 		// Each failure is in the log with its cause.
-		expect(log).toHaveBeenCalledTimes(4);
+		expect(log).toHaveBeenCalledTimes(SENDS);
 		expect(log.mock.calls.flat().join('\n')).toMatch(/failed: no answer getaddrinfo ENOTFOUND/);
 		expect(log.mock.calls.flat().join('\n')).toMatch(/failed: 500 down/);
 	});
@@ -190,11 +261,13 @@ describe('the notify hooks', () => {
 		await settled();
 
 		expect(rejections).toEqual([]);
-		expect(log).toHaveBeenCalledTimes(4);
-		expect(log).toHaveBeenCalledWith(
-			'[push] claimed notification failed:',
-			expect.objectContaining({ message: 'SQLITE_CANTOPEN: unable to open database file' })
-		);
+		expect(log).toHaveBeenCalledTimes(HOOKS);
+		for (const what of ['posted', 'claimed', 'released', 'cancelled', 'opened', 'joined', 'left']) {
+			expect(log).toHaveBeenCalledWith(
+				`[push] ${what} notification failed:`,
+				expect.objectContaining({ message: 'SQLITE_CANTOPEN: unable to open database file' })
+			);
+		}
 	});
 
 	it('do nothing at all on a server without keys, and say so nowhere', async () => {
@@ -206,7 +279,7 @@ describe('the notify hooks', () => {
 		state.brokenDb = true;
 
 		expect(hooks.pushSetup()).toBeNull();
-		expect(callAll(hooks)).toEqual([undefined, undefined, undefined, undefined]);
+		expect(callAll(hooks)).toEqual(NOTHING);
 		await settled();
 
 		expect(send).not.toHaveBeenCalled();

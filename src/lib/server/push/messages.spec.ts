@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
 	cancelledMessage,
+	cantMakeItMessage,
 	claimedMessage,
+	joinableMessage,
+	joinedMessage,
+	openedMessage,
 	postedMessage,
+	promotedMessage,
 	releasedMessage,
-	whenText
+	whenText,
+	whoCalls,
+	type OnCall
 } from '#lib/server/push/messages.ts';
+import { describeWhen, headingFor } from '../../../routes/slots/[id]/slot-page.ts';
 
 const HOUR_MS = 60 * 60 * 1000;
 /** Friday 27 November 2026, 12:00 UTC: noon in London, 21:00 in Tokyo, 01:00 on Saturday in Auckland. */
@@ -18,6 +26,35 @@ const slot = {
 	endsAt: Date.UTC(2026, 10, 27, 17, 0),
 	note: null
 };
+
+const contact = { phone: null, reachNote: null };
+type Others = OnCall['others'];
+const MIRA: Others = [{ name: 'Mira', contact: null }];
+
+/** The slot as its owner, its claimer and a friend who joined see it, with `others` joined too. */
+const asOwner = (others: Others = []): OnCall => ({
+	...slot,
+	view: 'mine-claimed',
+	claimerName: 'Bob',
+	contact,
+	opened: true,
+	others
+});
+const asClaimer = (others: Others = []): OnCall => ({
+	...slot,
+	view: 'claimed-by-me',
+	contact,
+	opened: true,
+	others
+});
+const asJoiner = (others: Others = []): OnCall => ({
+	...slot,
+	view: 'joined',
+	claimerName: 'Bob',
+	contact,
+	claimerContact: null,
+	others
+});
 
 describe('whenText', () => {
 	it('is the bare range for a slot that starts today', () => {
@@ -109,12 +146,122 @@ describe('the notifications', () => {
 		});
 	});
 
+	it('opened: to the other of the two, who opened it; to a friend of both, that they may join', () => {
+		expect(openedMessage(slot, 'Bob', 'Europe/Sofia', NOW)).toEqual({
+			title: 'Bob opened your catch-up 18:00–19:00',
+			body: 'Mutual friends can join.',
+			tag: 'slot-slot1',
+			url: '/slots/slot1'
+		});
+		expect(openedMessage(slot, 'Ana', 'Asia/Tokyo', NOW).title).toBe(
+			'Ana opened your catch-up tomorrow 01:00–02:00'
+		);
+		expect(joinableMessage({ ...slot, claimerName: 'Bob' }, 'Europe/London', NOW)).toEqual({
+			title: 'Ana and Bob are catching up 16:00–17:00',
+			body: 'Tap to join them.',
+			tag: 'slot-slot1',
+			url: '/slots/slot1'
+		});
+		expect(joinableMessage({ ...slot, claimerName: 'Bob' }, null, NOW).title).toBe(
+			'Ana and Bob are catching up 16:00–17:00 UTC'
+		);
+	});
+
+	it('joined: who is joining and when, and who starts the call now', () => {
+		expect(joinedMessage(asOwner(MIRA), 'Mira', 'Europe/Sofia', NOW)).toEqual({
+			title: 'Mira is joining 18:00–19:00',
+			body: 'You start the call.',
+			tag: 'slot-slot1',
+			url: '/slots/slot1'
+		});
+		expect(joinedMessage(asClaimer(MIRA), 'Mira', 'Asia/Tokyo', NOW)).toMatchObject({
+			title: 'Mira is joining tomorrow 01:00–02:00',
+			body: 'Ana will call you.'
+		});
+		expect(joinedMessage(asJoiner(MIRA), 'Mira', null, NOW)).toMatchObject({
+			title: 'Mira is joining 16:00–17:00 UTC',
+			body: 'Ana will call you.'
+		});
+	});
+
+	it("can't make it: who went, and who starts the call now, with the time", () => {
+		expect(cantMakeItMessage(asOwner(MIRA), 'Teo', 'Europe/Sofia', NOW)).toEqual({
+			title: "Teo can't make it",
+			body: 'You start the call 18:00–19:00.',
+			tag: 'slot-slot1',
+			url: '/slots/slot1'
+		});
+		expect(cantMakeItMessage(asOwner(), 'Teo', 'Europe/Sofia', NOW).body).toBe(
+			'Bob will call you 18:00–19:00.'
+		);
+		expect(cantMakeItMessage(asClaimer(MIRA), 'Teo', 'Asia/Tokyo', NOW).body).toBe(
+			'Ana will call you tomorrow 01:00–02:00.'
+		);
+		expect(cantMakeItMessage(asClaimer(), 'Teo', null, NOW).body).toBe(
+			"You're calling Ana 16:00–17:00 UTC."
+		);
+		expect(cantMakeItMessage(asJoiner(), 'Teo', 'Europe/London', NOW).body).toBe(
+			'Ana will call you 16:00–17:00.'
+		);
+	});
+
+	it('promoted: the call is theirs to make now, and who cannot make it', () => {
+		expect(promotedMessage(slot, 'Bob', 'Asia/Tokyo', NOW)).toEqual({
+			title: "You're calling Ana now",
+			body: "Bob can't make it tomorrow 01:00–02:00.",
+			tag: 'slot-slot1',
+			url: '/slots/slot1'
+		});
+	});
+
+	// Who starts the call is decided on the slot's page (`headingFor`). A notification that said
+	// otherwise would send the wrong person to the phone.
+	it('says who starts the call exactly as the reader’s own page does', () => {
+		const when = describeWhen(slot.startsAt, slot.endsAt, 'UTC', NOW);
+		const views = [
+			asOwner(),
+			asOwner(MIRA),
+			asClaimer(),
+			asClaimer(MIRA),
+			asJoiner(),
+			asJoiner(MIRA)
+		];
+		const said = views.map((view) => {
+			const line = whoCalls(view);
+			const heading = headingFor(view, when, null);
+			if (line === 'You start the call') {
+				expect(heading, line).toMatch(/^You start the call /);
+			} else if (line.endsWith(' will call you')) {
+				// The same person, in the same words.
+				expect(heading, line).toContain(`${line} between`);
+			} else {
+				expect(line).toBe("You're calling Ana");
+				expect(heading, line).toMatch(/call Ana between/);
+				expect(heading, line).not.toContain('will call you');
+			}
+			return line;
+		});
+		expect(said).toEqual([
+			'Bob will call you',
+			'You start the call',
+			"You're calling Ana",
+			'Ana will call you',
+			'Ana will call you',
+			'Ana will call you'
+		]);
+	});
+
 	it('every notification about one slot has the same tag, so the newest replaces the rest', () => {
 		const tags = [
 			postedMessage(slot, 'UTC', NOW),
 			claimedMessage({ ...slot, claimerName: 'Bob' }, 'UTC', NOW),
 			releasedMessage({ ...slot, releaserName: 'Bob' }, 'UTC', NOW),
-			cancelledMessage(slot, 'UTC', NOW)
+			cancelledMessage(slot, 'UTC', NOW),
+			openedMessage(slot, 'Bob', 'UTC', NOW),
+			joinableMessage({ ...slot, claimerName: 'Bob' }, 'UTC', NOW),
+			joinedMessage(asOwner(MIRA), 'Mira', 'UTC', NOW),
+			cantMakeItMessage(asOwner(), 'Mira', 'UTC', NOW),
+			promotedMessage(slot, 'Bob', 'UTC', NOW)
 		].map((message) => message.tag);
 		expect(new Set(tags)).toEqual(new Set(['slot-slot1']));
 		expect(postedMessage({ ...slot, id: 'slot2' }, 'UTC', NOW).tag).toBe('slot-slot2');
