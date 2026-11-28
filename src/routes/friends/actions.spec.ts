@@ -215,4 +215,15 @@ describe('the load', () => {
 		);
 		for (const page of [anas, teos]) expect(page).not.toContain('+1555');
 	});
+
+	it('gives the short link to somebody with a username, and none to somebody without', async () => {
+		const loadFor = async (user: User) =>
+			(await load({
+				locals: { user },
+				url: new URL('http://localhost/friends')
+			} as unknown as Parameters<typeof load>[0])) as { shortUrl: string | null };
+		expect((await loadFor(ana)).shortUrl).toBe(`http://localhost/@${ana.username}`);
+		const mira = insertUser(getDb(), { displayName: 'Mira' });
+		expect((await loadFor(mira)).shortUrl).toBeNull();
+	});
 });

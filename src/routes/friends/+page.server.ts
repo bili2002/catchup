@@ -1,4 +1,5 @@
-import { fail, redirect } from '@sveltejs/kit';
+import { redirect } from '@sveltejs/kit';
+import { addFriendAction } from '#lib/server/add-friend.ts';
 import { getDb } from '#lib/server/db/index.ts';
 import { text, usernameAsTyped } from '#lib/server/form-fields.ts';
 import { listFriends, removeFriendship } from '#lib/server/friends/index.ts';
@@ -7,13 +8,10 @@ import {
 	acceptRequest,
 	cancelRequest,
 	declineRequest,
-	listRequests,
-	NOW_FRIENDS,
-	REQUEST_SENT,
-	sendRequest,
-	type SendErrorCode
+	listRequests
 } from '#lib/server/friends/requests.ts';
-import { notifyFriendRequest, notifyRequestAccepted } from '#lib/server/notify.ts';
+import { notifyRequestAccepted } from '#lib/server/notify.ts';
+import { shortLinkPath } from '#lib/short-link.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 // After a plain form post (no scripts) SvelteKit runs the action and then the loads on the SAME
@@ -42,20 +40,14 @@ export const load: PageServerLoad = ({ locals, url }) => {
 			outgoing: outgoing.map(({ username }) => ({ username }))
 		},
 		// The person's own link: theirs to see and to share.
-		inviteUrl: `${url.origin}/join/${me.inviteToken}`
+		inviteUrl: `${url.origin}/join/${me.inviteToken}`,
+		// The short link (`/@<username>`): opening it leads to a request, never a friendship.
+		shortUrl: me.username ? url.origin + shortLinkPath(me.username) : null
 	};
 };
 
 /** In the address after an Accept that made two people friends. */
 const CONNECTED = 'connected=1';
-
-const REFUSAL_STATUS: Record<SendErrorCode, number> = {
-	no_one: 404,
-	self: 400,
-	already_friends: 409,
-	too_many_lookups: 429,
-	too_many_pending: 429
-};
 
 export const actions: Actions = {
 	/**
@@ -66,17 +58,7 @@ export const actions: Actions = {
 		const me = locals.user;
 		if (!me) redirect(303, '/welcome');
 		const typed = text(await request.formData(), 'username');
-		const sent = sendRequest(getDb(), me.id, typed, Date.now());
-		if (!sent.ok) {
-			const { code, message } = sent.error;
-			return fail(REFUSAL_STATUS[code], { add: { code, message, typed: usernameAsTyped(typed) } });
-		}
-		if (sent.value.kind === 'friends') {
-			notifyRequestAccepted(me.id, sent.value.withId);
-			return { add: { outcome: 'friends' as const, message: NOW_FRIENDS } };
-		}
-		if (sent.value.notify) notifyFriendRequest(me.id, sent.value.toId);
-		return { add: { outcome: 'sent' as const, message: REQUEST_SENT } };
+		return addFriendAction(me.id, typed, { typed: usernameAsTyped(typed) });
 	},
 
 	/**

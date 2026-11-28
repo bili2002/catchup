@@ -96,6 +96,44 @@ test('the share button copies the invite link and says so', async ({ page, conte
 	expect(copied.endsWith(`http://localhost:4173/join/${ana.inviteToken}`)).toBe(true);
 });
 
+test('with a username, the short link is offered beside the invite link, and not printed', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana', username: uniqueUsername('ana') });
+	await signIn(context, ana);
+	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+	// No share sheet, as on a desktop browser: the clipboard is next in line.
+	await page.addInitScript(() => Object.defineProperty(navigator, 'share', { value: undefined }));
+	await page.goto('/friends');
+	await hydrated(page);
+
+	const short = page.getByRole('region', { name: 'Your short link' });
+	await expect(page.getByText(`/@${ana.username}`)).toHaveCount(0);
+	await short.getByRole('button', { name: 'Share', exact: true }).click();
+
+	await expect(short.getByRole('button', { name: 'Copied' })).toBeVisible();
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+		`Add me on Catchup: http://localhost:4173/@${ana.username}`
+	);
+	// The invite link's own button still sends the invite link.
+	await page
+		.getByRole('region', { name: 'Your invite link' })
+		.getByRole('button', { name: 'Share', exact: true })
+		.click();
+	expect(
+		(await page.evaluate(() => navigator.clipboard.readText())).endsWith(`/join/${ana.inviteToken}`)
+	).toBe(true);
+});
+
+test('without a username, there is no short link', async ({ page, context }) => {
+	const ana = seedUser({ displayName: 'Ana' });
+	await signIn(context, ana);
+	await page.goto('/friends');
+	await expect(page.getByRole('region', { name: 'Your invite link' })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Your short link' })).toHaveCount(0);
+});
+
 test('where sharing and copying are unavailable, the link is shown to copy by hand', async ({
 	page,
 	context

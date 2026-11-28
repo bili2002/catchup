@@ -21,6 +21,7 @@
 	let adding = $state(false);
 
 	const INVITE_TEXT = 'Join me on Catchup, so we can tell each other when we are free for a call:';
+	const SHORT_LINK_TEXT = 'Add me on Catchup:';
 
 	let heading = $state<HTMLHeadingElement>();
 	/** `?/accept` made two people friends: it says so in the address it sends the page to. */
@@ -158,6 +159,14 @@
 				</li>
 			{/each}
 		</ul>
+	{/if}
+
+	{#if data.shortUrl}
+		<!-- Not printed either. Opening it leads to a request; the invite link connects at once. -->
+		<section class="card stack" aria-labelledby="short-link-heading">
+			<h2 id="short-link-heading">Your short link</h2>
+			<ShareButton text={SHORT_LINK_TEXT} url={data.shortUrl} label="Share" />
+		</section>
 	{/if}
 
 	<section class="card stack" aria-labelledby="invite-heading">
