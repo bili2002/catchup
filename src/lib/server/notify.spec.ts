@@ -6,6 +6,7 @@ import { pushSubscriptions, type Slot, type User } from '#lib/server/db/schema.t
 import { addFriendship } from '#lib/server/friends/index.ts';
 import { insertSubscription } from '#lib/server/push/fixtures.ts';
 import { resetRateLimits } from '#lib/server/rate-limit.ts';
+import { joinSlot } from '#lib/server/slots/index.ts';
 
 // The hooks ask for the app's one connection and read the server's keys: give them a database
 // of this file's own, a fresh key pair, and a push service that never needs the network.
@@ -119,6 +120,7 @@ describe('the notify hooks', () => {
 	});
 	afterEach(() => {
 		process.off('unhandledRejection', onRejection);
+		vi.useRealTimers();
 		vi.restoreAllMocks();
 	});
 
@@ -160,6 +162,40 @@ describe('the notify hooks', () => {
 
 		await settled();
 		expect(sent).toHaveLength(SENDS);
+		expect(rejections).toEqual([]);
+	});
+
+	// Who was on a call with someone who left is settled when the hook is called. Whoever takes a
+	// seat between that moment and the sending never had the leaver's name on their page.
+	it('tell of someone leaving only those on the call when the hook was called, not when it sends', async () => {
+		const hooks = await configured();
+		const db = getDb();
+		const teo = insertUser(db, { displayName: 'Teo' });
+		for (const friend of [ana, bob, mira]) addFriendship(db, teo.id, friend.id, Date.now());
+		const teos = insertSubscription(db, teo);
+		const sent: string[] = [];
+		state.send = (to) => {
+			sent.push(to.endpoint);
+			return Promise.resolve({ statusCode: 201 });
+		};
+		// Only the clock is played: the hooks' own waiting is real.
+		vi.useFakeTimers({ toFake: ['Date'] });
+		const then = Date.now();
+
+		// Mira leaves one call, and Bob gives another to her. Before anything is sent, Teo takes
+		// a seat on each ...
+		hooks.notifySlotLeft(opened.id, mira.id);
+		hooks.notifySlotReleased(promoted.id, bob.id, mira.id);
+		for (const slot of [opened, promoted]) {
+			expect(joinSlot(db, slot.id, teo.id, then)).toMatchObject({ ok: true });
+		}
+		// ... and the sending happens a minute later.
+		vi.setSystemTime(then + MINUTE_MS);
+		await settled();
+
+		// Ana and Bob of the one, Ana and Mira of the other.
+		expect(sent).toHaveLength(4);
+		expect(sent).not.toContain(teos.endpoint);
 		expect(rejections).toEqual([]);
 	});
 

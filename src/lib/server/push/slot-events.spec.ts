@@ -14,10 +14,13 @@ import {
 	announceOpened,
 	announcePosted,
 	announceReleased,
+	OPENED_BY_OWNER_PUSH_LIMIT,
+	OPENED_BY_OWNER_PUSH_WINDOW_MS,
 	OPENED_PAIR_PUSH_LIMIT,
-	SLOT_PUSH_WINDOW_MS,
 	POSTED_PUSH_LIMIT,
 	POSTED_PUSH_WINDOW_MS,
+	SEAT_PUSH_LIMIT,
+	SLOT_PUSH_WINDOW_MS,
 	topicFor
 } from '#lib/server/push/slot-events.ts';
 import { resetRateLimits } from '#lib/server/rate-limit.ts';
@@ -556,9 +559,11 @@ describe('a call opened to mutual friends', () => {
 				expect(Object.keys(await open(slot.id, slot.endsAt - MINUTE_MS))).toEqual(['Ana']);
 			});
 
-			it('tells the other of the two three times at most', async () => {
+			it('tells the other of the two three times at most, for as long as the slot lasts', async () => {
 				subscribe(ana, bob, mira);
-				const slot = call();
+				// As far ahead and as long as a slot can be.
+				const startsAt = NOW + SLOT_MAX_AHEAD_MS;
+				const slot = call({ startsAt, endsAt: startsAt + SLOT_MAX_MS });
 				const other = call();
 
 				const heard: string[] = [];
@@ -571,6 +576,15 @@ describe('a call opened to mutual friends', () => {
 				expect(await open(slot.id, at(10), ana)).toEqual({});
 				// Another call of the same two has its own counts.
 				expect(Object.keys(await open(other.id, at(11)))).toEqual(['Ana', 'Mira']);
+				// A week on, in the slot's last minutes, the count still stands ...
+				const late = (minutes: number) => slot.endsAt - 10 * MINUTE_MS + minutes * MINUTE_MS;
+				expect(await open(slot.id, late(0))).toEqual({});
+				// ... and is Ana's and Bob's: with Teo in Bob's place, it is another call.
+				done(releaseSlot(db, slot.id, bob.id, late(1)));
+				done(claimSlot(db, slot.id, teo.id, late(2)));
+				expect(await open(slot.id, late(3), teo)).toMatchObject({
+					Ana: expect.stringMatching(/^Teo opened your catch-up /)
+				});
 			});
 
 			it('tells the friends of a later claimer of the same slot, once too', async () => {
@@ -590,6 +604,47 @@ describe('a call opened to mutual friends', () => {
 					Mira: 'Ana and Teo are catching up tomorrow 01:00–02:00 | Tap to join them.'
 				});
 				expect(Object.keys(await open(slot.id, at(4), teo))).toEqual(['Ana']);
+			});
+
+			it('rings the friends of both for three of an owner’s calls in six hours, whoever claimed them', async () => {
+				expect([OPENED_BY_OWNER_PUSH_LIMIT, OPENED_BY_OWNER_PUSH_WINDOW_MS]).toEqual([
+					3,
+					6 * HOUR_MS
+				]);
+				// Mira is a friend of both, whichever of Bob and Teo has the call.
+				addFriendship(db, teo.id, mira.id, NOW);
+				subscribe(mira);
+				// Tomorrow's, so that they are all still on when the six hours are over.
+				const tomorrow = { startsAt: NOW + 24 * HOUR_MS, endsAt: NOW + 25 * HOUR_MS };
+				const first = call(tomorrow);
+				const second = call({ ...tomorrow, claimedBy: teo.id });
+				const third = call(tomorrow);
+				const fourth = call(tomorrow);
+				const fifth = call(tomorrow);
+
+				expect(Object.keys(await open(first.id, NOW))).toEqual(['Mira']);
+				expect(Object.keys(await open(second.id, at(1), teo))).toEqual(['Mira']);
+				expect(Object.keys(await open(third.id, at(2)))).toEqual(['Mira']);
+				expect(await open(fourth.id, at(3))).toEqual({});
+				expect(await open(fourth.id, NOW + OPENED_BY_OWNER_PUSH_WINDOW_MS - 1)).toEqual({});
+
+				// Somebody else's calls are counted apart: here Bob's, which Ana claimed.
+				const bobs = insertSlot(db, bob.id, { ...tomorrow, claimedBy: ana.id }, NOW);
+				expect(await open(bobs.id, at(4), ana)).toEqual({
+					Mira: 'Bob and Ana are catching up tomorrow 21:00–22:00 | Tap to join them.'
+				});
+				// And Ana's posts still ring: this is not her cap on "a friend is free".
+				const posted = fakeSender();
+				await announcePosted(db, posted.sender, insertSlot(db, ana.id, AT_FOUR, NOW).id, at(5));
+				expect(posted.sent).toHaveLength(1);
+
+				// Six hours after the first, the call that rang nobody is announced after all, once ...
+				const later = NOW + OPENED_BY_OWNER_PUSH_WINDOW_MS;
+				expect(Object.keys(await open(fourth.id, later))).toEqual(['Mira']);
+				expect(await open(fourth.id, later + MINUTE_MS)).toEqual({});
+				// ... while one that was announced stays so, and takes nothing from the new count.
+				expect(await open(first.id, later + 2 * MINUTE_MS)).toEqual({});
+				expect(Object.keys(await open(fifth.id, later + 3 * MINUTE_MS))).toEqual(['Mira']);
 			});
 
 			it('is not spent on an opening that would ring nobody', async () => {
@@ -701,6 +756,22 @@ describe('a call opened to mutual friends', () => {
 			await announceJoined(db, sender, slot.id, mira.id, NOW);
 
 			expect(sent.map((one) => one.endpoint)).toEqual([bobs.endpoint]);
+		});
+
+		it('goes by who they are, not by what they are called: a namesake on the call is told', async () => {
+			const namesake = insertUser(db, { displayName: 'Mira', tz: 'Europe/London' });
+			friendOfBoth(namesake);
+			insertSubscription(db, mira, {}, NOW);
+			const namesakes = insertSubscription(db, namesake, {}, NOW);
+			const slot = call({ joiners: [namesake.id] });
+			done(joinSlot(db, slot.id, mira.id, at(1)));
+			const { sender, sent } = fakeSender();
+
+			await announceJoined(db, sender, slot.id, mira.id, at(1));
+
+			expect(sent.map((one) => [one.endpoint, one.payload.title])).toEqual([
+				[namesakes.endpoint, 'Mira is joining 16:00–17:00']
+			]);
 		});
 
 		it('says nothing when they are not a joiner by now, or the call is off or over', async () => {
@@ -918,6 +989,101 @@ describe('a call opened to mutual friends', () => {
 		});
 	});
 
+	describe('how often one person’s coming and going is told', () => {
+		/** Mira joins at `minute` and leaves a minute later; how many messages came of each. */
+		async function inAndOut(slotId: string, minute: number): Promise<[number, number]> {
+			const joining = fakeSender();
+			done(joinSlot(db, slotId, mira.id, at(minute)));
+			await announceJoined(db, joining.sender, slotId, mira.id, at(minute));
+			const leaving = fakeSender();
+			done(leaveSlot(db, slotId, mira.id, at(minute + 1)));
+			await announceLeft(
+				db,
+				leaving.sender,
+				slotId,
+				{ leftId: mira.id, promotedId: null, at: at(minute + 1) },
+				at(minute + 1)
+			);
+			return [joining.sent.length, leaving.sent.length];
+		}
+
+		it('is four times per call, joining and leaving together; the rest happens and rings nobody', async () => {
+			expect(SEAT_PUSH_LIMIT).toBe(4);
+			subscribe(ana, bob, mira, teo);
+			const slot = call({ openedAt: NOW });
+			const other = call({ openedAt: NOW });
+
+			// Ana's and Bob's phones, each time.
+			expect(await inAndOut(slot.id, 1)).toEqual([2, 2]);
+			expect(await inAndOut(slot.id, 3)).toEqual([2, 2]);
+			expect(await inAndOut(slot.id, 5)).toEqual([0, 0]);
+			expect(await inAndOut(slot.id, 7)).toEqual([0, 0]);
+
+			// She joins once more, and is on the call for all to see, with nobody rung.
+			const quiet = fakeSender();
+			done(joinSlot(db, slot.id, mira.id, at(9)));
+			await announceJoined(db, quiet.sender, slot.id, mira.id, at(9));
+			expect(quiet.sent).toEqual([]);
+			expect(getSlotForViewer(db, slot.id, ana.id, at(9))).toMatchObject({
+				others: [expect.objectContaining({ name: 'Mira' })]
+			});
+
+			// The count is hers on this call: another call of hers is told of ...
+			expect(await inAndOut(other.id, 10)).toEqual([2, 2]);
+			// ... and so is another joiner on this one.
+			const teos = fakeSender();
+			done(joinSlot(db, slot.id, teo.id, at(12)));
+			await announceJoined(db, teos.sender, slot.id, teo.id, at(12));
+			expect(told(teos.sent)).toEqual({
+				Ana: 'Teo is joining 18:00–19:00 | You start the call.',
+				Bob: 'Teo is joining 16:00–17:00 | Ana will call you.',
+				Mira: 'Teo is joining tomorrow 01:00–02:00 | Ana will call you.'
+			});
+		});
+
+		it('does not count a claimer giving their place to a joiner', async () => {
+			subscribe(ana, bob, mira, teo);
+			const slot = call({ openedAt: NOW });
+			expect(await inAndOut(slot.id, 1)).toEqual([2, 2]);
+			expect(await inAndOut(slot.id, 3)).toEqual([2, 2]);
+			// Her count is used up. She joins again, then Teo; Bob gives it back and she has it.
+			done(joinSlot(db, slot.id, mira.id, at(5)));
+			done(joinSlot(db, slot.id, teo.id, at(6)));
+			expect(releaseSlot(db, slot.id, bob.id, at(7))).toMatchObject({
+				value: { promotedId: mira.id }
+			});
+			// Now she gives it back in turn: who makes the call changes, and that is always told.
+			expect(releaseSlot(db, slot.id, mira.id, at(8))).toMatchObject({
+				value: { promotedId: teo.id }
+			});
+			const { sender, sent } = fakeSender();
+
+			await announceLeft(
+				db,
+				sender,
+				slot.id,
+				{ leftId: mira.id, promotedId: teo.id, at: at(8) },
+				at(8)
+			);
+
+			expect(told(sent)).toEqual({
+				Ana: "Mira can't make it | Teo will call you 18:00–19:00.",
+				Teo: "You're calling Ana now | Mira can't make it 16:00–17:00 UTC."
+			});
+		});
+
+		it('is not spent while nobody would be told', async () => {
+			const slot = call({ openedAt: NOW });
+			for (const minute of [1, 3, 5]) expect(await inAndOut(slot.id, minute)).toEqual([0, 0]);
+
+			subscribe(ana);
+
+			expect(await inAndOut(slot.id, 7)).toEqual([1, 1]);
+			expect(await inAndOut(slot.id, 9)).toEqual([1, 1]);
+			expect(await inAndOut(slot.id, 11)).toEqual([0, 0]);
+		});
+	});
+
 	describe('announceCancelled, with friends who had joined', () => {
 		it('tells everyone it was cancelled on, each in their zone, and nobody else', async () => {
 			friendOfBoth(niko);
@@ -1001,6 +1167,8 @@ describe('the whole fan-out, with every kind of bystander listening', () => {
 		);
 
 		const at = (minutes: number) => NOW + minutes * MINUTE_MS;
+		/** On both slots, and so on the page of everyone who sees them. It is in no group message. */
+		const NOTE = 'Walking the dog by the river';
 		/** Every name on `person`'s page of the slot at `when`. */
 		const namesOnPage = (slotId: string, person: User, when: number): string[] => {
 			const seen = getSlotForViewer(db, slotId, person.id, when);
@@ -1046,6 +1214,7 @@ describe('the whole fan-out, with every kind of bystander listening', () => {
 				const reader = readers[index];
 				heard.get(reader.id)!.push(what);
 				const text = `${payload.title} ${payload.body}`;
+				expect(text, `${what}, to ${reader.displayName}`).not.toContain(NOTE);
 				const onTheirPage = new Set([...before.get(reader.id)!, ...after.get(reader.id)!]);
 				// It names somebody (so the check below is of something), and only from their page.
 				expect(
@@ -1064,7 +1233,7 @@ describe('the whole fan-out, with every kind of bystander listening', () => {
 		const full = insertSlot(
 			db,
 			owner.id,
-			{ ...AT_FOUR, claimedBy: claimer.id, joiners: [first.id, second.id, ex.id] },
+			{ ...AT_FOUR, note: NOTE, claimedBy: claimer.id, joiners: [first.id, second.id, ex.id] },
 			NOW
 		);
 		await event(
@@ -1114,7 +1283,9 @@ describe('the whole fan-out, with every kind of bystander listening', () => {
 		);
 
 		// A CALL FROM ITS OPENING TO ITS END.
-		const slot = insertSlot(db, owner.id, { ...AT_FOUR, claimedBy: claimer.id }, NOW);
+		const slot = insertSlot(db, owner.id, { ...AT_FOUR, note: NOTE, claimedBy: claimer.id }, NOW);
+		// The note is theirs to read, also for someone who is only invited.
+		expect(getSlotForViewer(db, slot.id, ofBoth.id, NOW)?.note).toBe(NOTE);
 		await event(
 			'opened',
 			slot.id,
