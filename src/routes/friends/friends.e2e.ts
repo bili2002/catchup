@@ -4,11 +4,18 @@ import { users } from '#lib/server/db/schema.ts';
 import { areFriends } from '#lib/server/friends/index.ts';
 import { uniqueUsername } from '../../../e2e/accounts.ts';
 import { hydrated } from '../../../e2e/hydration.ts';
-import { befriend, seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
+import { befriend, seedDb, seedSlot, seedUser, signIn } from '../../../e2e/seed.ts';
+import { title, tomorrowAt } from '../slots/[id]/slot-test-helpers.ts';
 
 const NEW_LINK = 'You have a new link. The old one has stopped working.';
+const SLOT_LINKS_STOPPED = 'Old slot links have stopped working.';
 
-test('with no friends yet, the page explains and offers the invite link', async ({
+/** The person's invite token as stored now. */
+function inviteTokenOf(user: { id: string }): string {
+	return seedDb().select().from(users).where(eq(users.id, user.id)).get()!.inviteToken;
+}
+
+test('without a username and with no friends yet, the page explains and offers the invite link', async ({
 	page,
 	context
 }) => {
@@ -96,7 +103,7 @@ test('the share button copies the invite link and says so', async ({ page, conte
 	expect(copied.endsWith(`http://localhost:4173/join/${ana.inviteToken}`)).toBe(true);
 });
 
-test('with a username, the short link is offered beside the invite link, and not printed', async ({
+test('with a username and no friends yet, only the short link is offered: one card, one Share, no invite card', async ({
 	page,
 	context
 }) => {
@@ -108,22 +115,64 @@ test('with a username, the short link is offered beside the invite link, and not
 	await page.goto('/friends');
 	await hydrated(page);
 
-	const short = page.getByRole('region', { name: 'Your short link' });
-	await expect(page.getByText(`/@${ana.username}`)).toHaveCount(0);
-	await short.getByRole('button', { name: 'Share', exact: true }).click();
-
-	await expect(short.getByRole('button', { name: 'Copied' })).toBeVisible();
-	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-		`Add me on Catchup: http://localhost:4173/@${ana.username}`
+	await expect(
+		page.getByText(
+			'Nobody here yet. Only your friends see the times you post, and you see only theirs.',
+			{ exact: true }
+		)
+	).toBeVisible();
+	// Nothing of the invite link: no card, no button, no sentence.
+	await expect(page.getByRole('region', { name: 'Your invite link' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Share your invite link' })).toHaveCount(0);
+	await expect(page.getByText('Get a new link', { exact: true })).toHaveCount(0);
+	await expect(page.getByText('your invite link')).toHaveCount(0);
+	// One card with one Share, quiet beside the empty state's own button. Neither link is printed.
+	const link = page.getByRole('region', { name: 'Your link' });
+	await expect(page.getByRole('button', { name: 'Share', exact: true })).toHaveCount(1);
+	await expect(link.getByRole('button', { name: 'Share', exact: true })).not.toHaveClass(
+		/btn-primary/
 	);
-	// The invite link's own button still sends the invite link.
-	await page
-		.getByRole('region', { name: 'Your invite link' })
-		.getByRole('button', { name: 'Share', exact: true })
-		.click();
-	expect(
-		(await page.evaluate(() => navigator.clipboard.readText())).endsWith(`/join/${ana.inviteToken}`)
-	).toBe(true);
+	await expect(page.getByRole('button', { name: 'Share your link' })).toHaveClass(/btn-primary/);
+	await expect(page.getByText(`/@${ana.username}`)).toHaveCount(0);
+	await expect(page.getByText(ana.inviteToken)).toHaveCount(0);
+
+	// Both send the short link.
+	const shortLink = `Add me on Catchup: http://localhost:4173/@${ana.username}`;
+	await page.getByRole('button', { name: 'Share your link' }).click();
+	await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(shortLink);
+	await page.evaluate(() => navigator.clipboard.writeText(''));
+	await link.getByRole('button', { name: 'Share', exact: true }).click();
+	await expect(link.getByRole('button', { name: 'Copied' })).toBeVisible();
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(shortLink);
+});
+
+test('with a username and friends, the one Share is primary and Remove does not mention the invite link', async ({
+	page,
+	context
+}) => {
+	const ana = seedUser({ displayName: 'Ana', username: uniqueUsername('ana') });
+	const bob = seedUser({ displayName: 'Bob' });
+	befriend(ana, bob);
+	await signIn(context, ana);
+	await page.goto('/friends');
+	await hydrated(page);
+
+	await expect(page.getByRole('region', { name: 'Your invite link' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Share your link' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Share', exact: true })).toHaveCount(1);
+	await expect(
+		page
+			.getByRole('region', { name: 'Your link' })
+			.getByRole('button', { name: 'Share', exact: true })
+	).toHaveClass(/btn-primary/);
+
+	const bobRow = page.getByRole('list').getByRole('listitem').filter({ hasText: 'Bob' });
+	await bobRow.getByText('Remove', { exact: true }).click();
+	await expect(
+		bobRow.getByText("Remove Bob? You'll stop seeing each other's free slots.", { exact: true })
+	).toBeVisible();
+	await expect(bobRow.getByText('They can connect again')).toHaveCount(0);
 });
 
 test('without a username, there is no short link', async ({ page, context }) => {
@@ -131,7 +180,8 @@ test('without a username, there is no short link', async ({ page, context }) => 
 	await signIn(context, ana);
 	await page.goto('/friends');
 	await expect(page.getByRole('region', { name: 'Your invite link' })).toBeVisible();
-	await expect(page.getByRole('region', { name: 'Your short link' })).toHaveCount(0);
+	await expect(page.getByRole('region', { name: 'Your link' })).toHaveCount(0);
+	await expect(page.getByText('Stop old slot links', { exact: true })).toHaveCount(0);
 });
 
 test('where sharing and copying are unavailable, the link is shown to copy by hand', async ({
@@ -198,6 +248,49 @@ test('getting a new link says so, the Share button sends the new one, and the ol
 	await expect(page.getByRole('heading', { name: 'This is your own invite link' })).toBeVisible();
 });
 
+test('with a username, stopping old slot links says so, and a slot link shared before connects nobody', async ({
+	page,
+	context,
+	browser
+}) => {
+	const ana = seedUser({ displayName: 'Ana', username: uniqueUsername('ana') });
+	const mira = seedUser({ displayName: 'Mira' });
+	const slot = seedSlot(ana, { startsAt: tomorrowAt(18) });
+	const shared = `/slots/${slot.id}?via=${ana.inviteToken}`;
+	// Mira opened a slot link Ana shared earlier; she has not tapped it yet.
+	const miras = await browser.newContext();
+	await signIn(miras, mira);
+	const miraPage = await miras.newPage();
+	await miraPage.goto(shared);
+	await hydrated(miraPage);
+	await expect(title(miraPage)).toHaveText('Ana shared this with you');
+
+	await signIn(context, ana);
+	await page.goto('/friends');
+	await hydrated(page);
+	const link = page.getByRole('region', { name: 'Your link' });
+	await link.getByText('Stop old slot links', { exact: true }).click();
+	await expect(
+		link.getByText('Slot links you already shared will stop connecting people.')
+	).toBeVisible();
+	expect(inviteTokenOf(ana)).toBe(ana.inviteToken);
+
+	await link.getByRole('button', { name: 'Yes, stop them' }).click();
+
+	await expect(link.getByRole('status').filter({ hasText: SLOT_LINKS_STOPPED })).toBeVisible();
+	expect(inviteTokenOf(ana)).not.toBe(ana.inviteToken);
+
+	// The page Mira still has open offers a connection the old link no longer grants.
+	await miraPage.getByRole('button', { name: 'Connect and view' }).click();
+	await expect(miraPage).toHaveURL(`/slots/${slot.id}`);
+	await expect(title(miraPage)).toHaveText("That one's gone");
+	expect(areFriends(seedDb(), ana.id, mira.id)).toBe(false);
+	// Opened again, the old link is just a slot she may not see.
+	await miraPage.goto(shared);
+	await expect(title(miraPage)).toHaveText("That one's gone");
+	await miras.close();
+});
+
 test.describe('without scripts (a tap before the page has started, or scripts that failed to load)', () => {
 	test.use({ javaScriptEnabled: false });
 
@@ -220,6 +313,21 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		const source = await page.content();
 		expect(source).toContain(`/join/${fresh}`);
 		expect(source).not.toContain(ana.inviteToken);
+	});
+
+	test('with a username, stopping old slot links says so and replaces the token', async ({
+		page,
+		context
+	}) => {
+		const ana = seedUser({ displayName: 'Ana', username: uniqueUsername('ana') });
+		await signIn(context, ana);
+		await page.goto('/friends');
+
+		await page.getByText('Stop old slot links', { exact: true }).click();
+		await page.getByRole('button', { name: 'Yes, stop them' }).click();
+
+		await expect(page.getByRole('status').filter({ hasText: SLOT_LINKS_STOPPED })).toBeVisible();
+		expect(inviteTokenOf(ana)).not.toBe(ana.inviteToken);
 	});
 
 	test('removing a friend takes them off the list', async ({ page, context }) => {
