@@ -846,8 +846,14 @@ test.describe('on a phone', () => {
 				await expect(field(page)).toBeFocused();
 				await page.keyboard.press('ControlOrMeta+A');
 				await page.keyboard.type(typed);
+				const posted = page.waitForRequest((request) => request.url().includes('?/say'));
 				await page.keyboard.press('Enter');
 
+				// Answered first, then read: while a post is on its way the line shows the last reason
+				// the server gave (here the same words as this one), and the next post would be dropped.
+				// Send is switched off from before the request leaves until the answer is on the page.
+				await posted;
+				await expect(send(page)).not.toHaveAttribute('aria-disabled');
 				await expect(refusal(page)).toHaveText(reason);
 				const where = `${reason} at ${height}`;
 				await expect.poll(() => hiddenLetters(page), { message: where }).toEqual([]);
