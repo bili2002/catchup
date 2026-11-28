@@ -171,6 +171,28 @@ export const slotParticipants = sqliteTable(
 	]
 );
 
+/**
+ * The chat of a catch-up: what the people on its call wrote to each other. A slot has rows here
+ * only while it is `claimed`, and they go when its call does (see `chat/store.ts`). Read and
+ * written only by the chat module.
+ */
+export const slotMessages = sqliteTable(
+	'slot_messages',
+	{
+		id: text('id').primaryKey(),
+		slotId: text('slot_id')
+			.notNull()
+			.references(() => slots.id, { onDelete: 'cascade' }),
+		authorId: text('author_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		/** As written, trimmed. Plain text: a screen never renders it as HTML. */
+		body: text('body').notNull(),
+		createdAt: integer('created_at').notNull()
+	},
+	(t) => [index('slot_messages_slot_created_idx').on(t.slotId, t.createdAt)]
+);
+
 export const pushSubscriptions = sqliteTable(
 	'push_subscriptions',
 	{
@@ -199,4 +221,5 @@ export type DeviceLink = typeof deviceLinks.$inferSelect;
 export type Friendship = typeof friendships.$inferSelect;
 export type Slot = typeof slots.$inferSelect;
 export type SlotParticipant = typeof slotParticipants.$inferSelect;
+export type SlotMessage = typeof slotMessages.$inferSelect;
 export type PushSubscription = typeof pushSubscriptions.$inferSelect;

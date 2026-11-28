@@ -5,7 +5,7 @@ import { eq, sql } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createDeviceLink } from '#lib/server/auth/device-links.ts';
 import { createSession, getUserBySessionToken } from '#lib/server/auth/sessions.ts';
-import { insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
+import { insertMessage, insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb, migrateDb, openDb, type Db } from '#lib/server/db/open.ts';
 import {
 	friendships,
@@ -87,6 +87,39 @@ describe('createTestDb', () => {
 		expect(() => seatJoiner(db, slot.id, mira.id, NOW + 1)).toThrow(/UNIQUE|PRIMARY KEY/);
 	});
 
+	it('deletes a chat with its slot, and a person’s messages with them', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		const mira = insertUser(db, { displayName: 'Mira' }, NOW);
+		const going = insertSlot(db, ana.id, { claimedBy: bob.id }, NOW);
+		const staying = insertSlot(db, bob.id, { claimedBy: ana.id, joiners: [mira.id] }, NOW);
+		insertMessage(db, going.id, ana.id, {}, NOW);
+		insertMessage(db, going.id, bob.id, {}, NOW);
+		const anas = insertMessage(db, staying.id, ana.id, {}, NOW);
+		insertMessage(db, staying.id, mira.id, {}, NOW);
+		const bobs = insertMessage(db, staying.id, bob.id, {}, NOW);
+		const messages = () =>
+			db.all<{ id: string }>(sql`select id from slot_messages`).map((row) => row.id);
+		expect(messages()).toHaveLength(5);
+
+		db.delete(slots).where(eq(slots.id, going.id)).run();
+		expect(messages()).toHaveLength(3);
+
+		// Only what Mira wrote goes: the others' messages on that call stay.
+		db.delete(users).where(eq(users.id, mira.id)).run();
+		expect(messages().sort()).toEqual([anas, bobs].sort());
+	});
+
+	it('refuses a message for a slot or by a person that is not there', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const slot = insertSlot(db, ana.id, {}, NOW);
+
+		expect(() => insertMessage(db, 'no-such-slot', ana.id, {}, NOW)).toThrow(/FOREIGN KEY/);
+		expect(() => insertMessage(db, slot.id, 'nobody', {}, NOW)).toThrow(/FOREIGN KEY/);
+	});
+
 	it('refuses a friendship stored the wrong way round and an unknown slot status', () => {
 		const db = createTestDb();
 		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
@@ -115,7 +148,8 @@ describe('migrateDb', () => {
 		'slot_participants',
 		'push_subscriptions',
 		'passwords',
-		'password_resets'
+		'password_resets',
+		'slot_messages'
 	];
 
 	const folders: string[] = [];
@@ -149,7 +183,8 @@ describe('migrateDb', () => {
 		const session = getUserBySessionToken(db, createSession(db, ana.id, NOW))!.session;
 		createDeviceLink(db, ana.id, { ttlMs: 1000, sessionId: session.id }, NOW);
 		addFriendship(db, ana.id, bob.id, NOW);
-		insertSlot(db, ana.id, { claimedBy: bob.id, joiners: [mira.id] }, NOW);
+		const slot = insertSlot(db, ana.id, { claimedBy: bob.id, joiners: [mira.id] }, NOW);
+		insertMessage(db, slot.id, mira.id, {}, NOW);
 		db.insert(pushSubscriptions)
 			.values({
 				id: newId(),
@@ -208,7 +243,8 @@ describe('migrateDb', () => {
 			slot_participants: 1,
 			push_subscriptions: 1,
 			passwords: 1,
-			password_resets: 1
+			password_resets: 1,
+			slot_messages: 1
 		});
 		const folder = migrationsWith(REBUILD_USERS);
 
@@ -282,7 +318,9 @@ describe('migrateDb', () => {
 		]) {
 			db.run(sql.raw(statement));
 		}
-		const old = tables.filter((table) => table !== 'passwords' && table !== 'password_resets');
+		const old = tables.filter(
+			(table) => !['passwords', 'password_resets', 'slot_messages'].includes(table)
+		);
 		const counts = () =>
 			Object.fromEntries(
 				old.map((table) => [
@@ -327,6 +365,55 @@ describe('migrateDb', () => {
 
 		// The first account becomes the owner by joining (`joinByInvite`), not by a migration.
 		expect(ana.isAdmin).toBe(false);
+	});
+
+	it('adds the chat (0003) to a populated database: every row survives and no catch-up has messages', () => {
+		const db = openDb(':memory:');
+		migrateDb(db, migrationsUpTo(3));
+		expect(db.get<{ n: number }>(sql`select count(*) as n from __drizzle_migrations`).n).toBe(3);
+		// Written as SQL, as above: this database is the one of the accounts migration.
+		for (const statement of [
+			`INSERT INTO users (id, display_name, invite_token, created_at, username, is_admin) VALUES
+				('a-first', 'Ana', 'invite-a', ${NOW - 5000}, 'ana.m', 1),
+				('b-second', 'Bob', 'invite-b', ${NOW - 5000}, NULL, 0),
+				('c-later', 'Mira', 'invite-c', ${NOW}, NULL, 0)`,
+			`INSERT INTO passwords (user_id, hash, updated_at) VALUES ('a-first', 'not a real hash', ${NOW})`,
+			`INSERT INTO password_resets (id, user_id, token_hash, created_by, created_at, expires_at) VALUES
+				('r1', 'b-second', 'reset-hash', 'a-first', ${NOW}, ${NOW + 1000})`,
+			`INSERT INTO sessions (id, user_id, token_hash, created_at, last_seen_at) VALUES
+				('s1', 'a-first', 'session-hash', ${NOW}, ${NOW})`,
+			`INSERT INTO device_links (id, user_id, session_id, token_hash, created_at, expires_at) VALUES
+				('d1', 'a-first', 's1', 'link-hash', ${NOW}, ${NOW + 1000})`,
+			`INSERT INTO friendships (user_a, user_b, created_at) VALUES ('a-first', 'b-second', ${NOW})`,
+			`INSERT INTO slots (id, owner_id, starts_at, ends_at, status, claimed_by, claimed_at, created_at, opened_at) VALUES
+				('slot1', 'a-first', ${NOW + 1000}, ${NOW + 2000}, 'claimed', 'b-second', ${NOW}, ${NOW}, ${NOW})`,
+			`INSERT INTO slot_participants (slot_id, user_id, joined_at) VALUES ('slot1', 'c-later', ${NOW})`,
+			`INSERT INTO push_subscriptions (id, user_id, session_id, endpoint, p256dh, auth, created_at) VALUES
+				('p1', 'a-first', 's1', 'https://push.example/1', 'key', 'auth', ${NOW})`
+		]) {
+			db.run(sql.raw(statement));
+		}
+		const old = tables.filter((table) => table !== 'slot_messages');
+		const everyRow = () =>
+			Object.fromEntries(
+				old.map((table) => [table, db.all(sql.raw(`select * from ${table} order by 1, 2`))])
+			);
+		const before = everyRow();
+		// A row in every table that existed, so none can go unnoticed.
+		for (const table of old) expect(before[table]).toHaveLength(table === 'users' ? 3 : 1);
+
+		migrateDb(db);
+
+		expect(everyRow()).toEqual(before);
+		expect(db.all(sql`select * from slot_messages`)).toEqual([]);
+		expect(db.all(sql`PRAGMA foreign_key_check`)).toEqual([]);
+		// The new table works on the migrated rows, and still holds its two references.
+		insertMessage(db, 'slot1', 'c-later', {}, NOW);
+		expect(() => insertMessage(db, 'slot1', 'nobody', {}, NOW)).toThrow(/FOREIGN KEY/);
+		migrateDb(db);
+		expect(db.all(sql`select slot_id, author_id from slot_messages`)).toEqual([
+			{ slot_id: 'slot1', author_id: 'c-later' }
+		]);
 	});
 
 	it('refuses a second holder of a username but any number of people without one', () => {

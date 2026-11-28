@@ -2,6 +2,7 @@
 // friends, joining and leaving are in group.ts; what a person may *see* is in views.ts.
 
 import { and, asc, eq, exists, gt, inArray, lt, ne, or, sql } from 'drizzle-orm';
+import { eraseChat } from '#lib/server/chat/store.ts';
 import type { Db } from '#lib/server/db/open.ts';
 import { friendships, slots, type Slot } from '#lib/server/db/schema.ts';
 import { areFriends } from '#lib/server/friends/index.ts';
@@ -145,7 +146,7 @@ export function createSlot(
  * The owner takes a slot back while it is open or claimed and has not ended. The claimer, if
  * there was one, stays on the row, and so do the joiner rows (that is how those people alone still
  * see it, as cancelled). They come back as `previousClaimerId` and `joinerIds` (in the order they
- * joined) for the notifications.
+ * joined) for the notifications. The call's chat is erased.
  *
  * One write transaction, so the people returned are exactly the people it was cancelled on.
  *
@@ -167,6 +168,7 @@ export function cancelSlot(
 				.returning({ claimedBy: slots.claimedBy })
 				.get();
 			if (cancelled) {
+				eraseChat(tx, slotId);
 				return ok({
 					previousClaimerId: cancelled.claimedBy,
 					joinerIds: joinersOf(tx, slotId).map((joiner) => joiner.userId)

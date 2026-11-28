@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { createDeviceLink, redeemDeviceLink } from '#lib/server/auth/device-links.ts';
 import {
@@ -8,7 +8,7 @@ import {
 	touchSession
 } from '#lib/server/auth/sessions.ts';
 import { cleanUp } from '#lib/server/db/cleanup.ts';
-import { insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
+import { insertMessage, insertSlot, insertUser } from '#lib/server/db/fixtures.ts';
 import { createTestDb } from '#lib/server/db/open.ts';
 import {
 	deviceLinks,
@@ -62,6 +62,51 @@ describe('cleanUp', () => {
 		expect(row(nobodyJoined.id)).toEqual({ ...nobodyJoined, openedAt: null });
 		expect(row(joined.id)).toEqual(joined);
 		expect(row(stillOn.id)).toEqual(stillOn);
+	});
+
+	it('erases the chat of every slot that has ended, and keeps the ended claimed slot itself', () => {
+		const db = createTestDb();
+		const ana = insertUser(db, { displayName: 'Ana' }, NOW);
+		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		const mira = insertUser(db, { displayName: 'Mira' }, NOW);
+		const claimed = { claimedBy: bob.id, joiners: [mira.id] };
+		const ended = insertSlot(
+			db,
+			ana.id,
+			{ ...claimed, startsAt: NOW - 2 * HOUR, endsAt: NOW - HOUR },
+			NOW
+		);
+		// Over at this very millisecond: ended, as the slot rules have it.
+		const endingNow = insertSlot(
+			db,
+			ana.id,
+			{ ...claimed, startsAt: NOW - HOUR, endsAt: NOW },
+			NOW
+		);
+		const stillOn = insertSlot(
+			db,
+			ana.id,
+			{ ...claimed, startsAt: NOW - HOUR, endsAt: NOW + 1 },
+			NOW
+		);
+		const later = insertSlot(db, ana.id, claimed, NOW);
+		for (const slot of [ended, endingNow, stillOn, later]) {
+			for (const author of [ana, bob, mira]) insertMessage(db, slot.id, author.id, {}, NOW - 1);
+		}
+		const chats = () =>
+			db.all<{ slot_id: string; n: number }>(
+				sql`select slot_id, count(*) as n from slot_messages group by slot_id`
+			);
+
+		// Ended claimed slots are kept, so nothing counts as deleted, and the result names no chat.
+		expect(cleanUp(db, NOW)).toEqual({ slots: 0, deviceLinks: 0, passwordResets: 0, sessions: 0 });
+
+		expect(chats().sort((a, b) => a.slot_id.localeCompare(b.slot_id))).toEqual(
+			[stillOn, later]
+				.map((slot) => ({ slot_id: slot.id, n: 3 }))
+				.sort((a, b) => a.slot_id.localeCompare(b.slot_id))
+		);
+		expect(db.select().from(slots).all()).toHaveLength(4);
 	});
 
 	it('deletes device links a day after they expired or were used', () => {
