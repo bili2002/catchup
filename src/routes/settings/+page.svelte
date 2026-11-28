@@ -39,7 +39,7 @@
 			(form?.credentials && !form.credentials.field ? form.credentials.message : '')
 	);
 
-	// Changing the password. The warning is open after a refusal, so that without scripts the
+	// Changing the password. Its fields are open after a refusal, so that without scripts the
 	// reason is seen; with scripts it closes again once the password has been changed.
 	let passwordDetails = $state<HTMLDetailsElement>();
 	let currentField = $state<HTMLInputElement>();
