@@ -29,8 +29,9 @@ first for where we are, then `DECISIONS.md` for "why", then `IDEAS.md` for "what
   owner, nobody's friend, behind the ALTCHA check and limits: `signUp`), with a name, a username
   and a password; `/welcome` signs in. Passwords are scrypt hashes in `passwords`, never on
   `users` or `locals.user`. Sessions are a server-set HttpOnly cookie; session, sign-in-link and
-  reset tokens are stored hashed (the invite token as is: its owner shares it again). The owner (first person,
-  `is_admin`) makes reset links on `/settings/people`; rescue is `scripts/reset-link.mjs`.
+  reset tokens are stored hashed (the invite token as is: its owner shares it again). The owner
+  (first person, `is_admin`) makes reset links on `/settings/people`; rescue is
+  `scripts/reset-link.mjs`.
 - **Group calls and chat:** the owner or the claimer can open a claimed slot to their mutual
   friends, up to six on the call (`slots/group.ts`; only `slots/seats.ts` touches
   `slot_participants`); once anyone joins, the owner starts the call. The people on a call share a
