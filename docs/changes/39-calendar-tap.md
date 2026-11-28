@@ -25,17 +25,30 @@
   `tappedStart(from, fraction)`. The load of `/week` adds `hours` to each day.
 
 **The week always shows 08:00 to 23:00.** The axis no longer shrinks to the hours that have
-slots: it is never less than 08–23, and grows to an hour either side of a slot outside that
+slots: it is never less than 08–23. A slot that starts before 08:00 or ends after 23:00
+stretches it just as far as the slot needs, to the whole hour, with no hour of room added
 (00–24 when a slot crosses midnight). On a phone the grid is now about 900 px tall, so with
 scripts the page opens once at the present hour: scrolled so that today's "now" line is about a
 quarter of the way down the screen, or as far as the page goes (in the evening the grid ends
 first). Not when the page is already scrolled, not on coming back to it, not on the 30-second
-refresh, never sideways, and not animated. Without scripts it opens at the top.
+refresh, never sideways, and not animated. Without scripts it opens at the top. Tapping the
+Week tab while on the week goes to the top of the page, as on any screen.
+
+**The day names stay in view.** While the page is scrolled down the grid, each day's name and
+its "+" are held at the top of the screen, over their own column, and slide sideways with the
+days. They cannot simply stick there: they are inside the box that scrolls the days sideways.
+So they are moved down by exactly as much as the page has moved up, with a scroll-driven
+animation tied to the page's scroll position (`view-timeline` on the sideways scroller,
+`animation-timeline` on the headings): no script, no second scroller, no change to the markup.
+A browser without scroll-driven animations (Safari before 26; Firefox unless it has them
+switched on) leaves the names at the top of the grid, as before. A block reached with the
+keyboard is scrolled out from under them (`scroll-margin-top`).
 
 **`/new` opened for a day is the custom row alone.**
 
 - `/new?day=…` (a day's "+" or a tapped time) shows the day, start, length, note and Post: no
-  "Now" or "Tonight" buttons and no "Or pick a time" heading. `/new` without a day is unchanged.
+  "Now" or "Tonight" buttons and no "Or pick a time" heading. Post is the one action there, so
+  it has the primary button's style. `/new` without a day is unchanged.
 - `/new` accepts `start=HH:MM` beside `day`: used when the form offers that start on that day (a
   quarter-hour step, today not one that has passed), ignored otherwise and without a valid day.
   The length is one hour, as it always was by default.
@@ -46,20 +59,32 @@ refresh, never sideways, and not animated. Without scripts it opens at the top.
   the page that answers a refused post (whose address names no day) still has no presets. This
   also ends the "not done" item of #24: with no presets on that screen, none can be refused.
 - `src/lib/presets.ts` gains `offeredStart(start, day, now, tz)` and
-  `chosenStart(starts, wanted, fallback)`, and exports `stepLabel(minutes)`.
+  `chosenStart(starts, wanted, fallback)`, and exports `stepLabel(minutes)` and `STEP_MINUTES`
+  (the quarter-hour step, set there once; the week's tappable hours are cut by it).
 
 **The note's placeholder is "let's yap / league duo?".**
 
-**Size.** The `/week` document grew from about 11 KB to 27 KB (empty week) and from 21 KB to
-37 KB (21 slots), uncompressed: 105 links of about 137 bytes each. The page has 444 elements
-where it had 225; load timings in the test browser did not change.
+**Size.** The `/week` document grew from about 11 KB to 29 KB (empty week) and from 21 KB to
+39 KB (21 slots), uncompressed: 105 links of about 155 bytes each. The page has 444 elements
+where it had 225. In-app navigation and the 30-second refresh fetch only the data, which grew
+by fifteen numbers a day.
 
 **For the owner to check on a phone** (the tests drive real touch input, but only in desktop
 Chromium):
 
 - On an iPhone and on an Android phone: scrolling the week sideways and the page up and down,
   starting with the finger on an empty time, opens nothing; a tap does.
-- The calendar now shows the whole day from 08:00 to 23:00, and opens at the present hour.
+- A long press on an empty time. In the test browser a finger held still and lifted counts as a
+  tap and opens the post screen. On Android a long press on a link normally opens Chrome's link
+  menu; on an iPhone the link preview is switched off for these links
+  (`-webkit-touch-callout: none`). Check that neither gets in the way.
+- The calendar now shows the whole day from 08:00 to 23:00, and opens at the present hour. The
+  page is drawn at 08:00 first and jumps to the present hour when its scripts start: look at
+  whether that jump is noticeable on a real phone.
+- The day names stay at the top while scrolling down the week (iPhones need iOS 26 for this).
+
+**Follow-up, outside this issue's files.** The browser tests' helpers `expectNoPresets` and
+`slotsOf` now exist in both `week.e2e.ts` and `new.e2e.ts`; they belong in `e2e/`.
 
 ## Decision
 
@@ -78,9 +103,16 @@ there is no gesture code to get wrong.
 
 **[2026-11-28] The axis is never less than 08–23**
 What: This replaces "The axis shrinks to the hours in use, with guards" (#24): `axisHours` now
-starts from 08–23 and only grows.
+starts from 08–23 and only grows, to the whole hour a slot outside it needs and no further.
 Why: With the shrinking axis a week whose only slot was at 09:00 had no evening to tap, which
 defeats tapping a time. The cost is a taller grid on a phone, met by opening at the present hour.
+
+**[2026-11-28] The day names are held by a scroll-driven animation**
+What: The headings are translated down as the page scrolls, by CSS alone.
+Why: `position: sticky` cannot work there (the sideways scroller is in between), a second
+heading row outside the scroller would need a script to follow the days sideways and would lag
+behind a finger, and a second vertical scroller would take the page's own scrolling away. The
+cost is that older browsers keep the headings where they were.
 
 **[2026-11-28] Hour links are not Tab stops**
 What: `tabindex="-1"` on every hour link; the day's "+" stays the keyboard's route.
