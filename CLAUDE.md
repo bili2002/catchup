@@ -25,10 +25,11 @@ first for where we are, then `DECISIONS.md` for "why", then `IDEAS.md` for "what
   prove a non-friend can't see or claim. Two deliberate exceptions: `sharePreview`
   (`slots/share.ts`: name and note for a holder of the owner's invite link) and
   `listPeopleForAdmin` (everyone, for the owner only, `users.is_admin` read from the database).
-- **Accounts:** people join through an invite link with a name, a username and a password;
-  `/welcome` signs in. Passwords are scrypt hashes in `passwords`, never on `users` or
-  `locals.user`. Sessions are a server-set HttpOnly cookie; session, sign-in-link and reset tokens
-  are stored hashed (the invite token as is: its owner shares it again). The owner (first person,
+- **Accounts:** people join through an invite link, or sign up on `/join` without one (never the
+  owner, nobody's friend, behind the ALTCHA check and limits: `signUp`), with a name, a username
+  and a password; `/welcome` signs in. Passwords are scrypt hashes in `passwords`, never on
+  `users` or `locals.user`. Sessions are a server-set HttpOnly cookie; session, sign-in-link and
+  reset tokens are stored hashed (the invite token as is: its owner shares it again). The owner (first person,
   `is_admin`) makes reset links on `/settings/people`; rescue is `scripts/reset-link.mjs`.
 - **Group calls and chat:** the owner or the claimer can open a claimed slot to their mutual
   friends, up to six on the call (`slots/group.ts`; only `slots/seats.ts` touches
@@ -103,14 +104,16 @@ Checked against the installed packages; trust these over memory.
 - **Build:** adapter-node bundles everything except `dependencies` (`better-sqlite3`, `web-push`);
   `build/` does not contain `drizzle/`. `web-push` 4 has named ESM exports only.
 - The share and clipboard browser APIs need a secure context, which the plain-http tailnet dev
-  address is not.
+  address is not. So does the sign-up page's ALTCHA widget (`http://localhost` is one).
+- **`enhance` ignores `preventDefault`** from another submit listener on the form: work that must
+  finish before a post goes in `enhanceInPlace`'s `prepare` hook.
 
 ## Rules learnt
 
 Each of these was a review finding at least once.
 
-- **`/join/*`, `/device/*`, `/slots/*` and `/reset/*` are public to the route guard.** Every load
-  and action there checks `locals.user` itself.
+- **`/join`, `/join/*`, `/device/*`, `/slots/*` and `/reset/*` are public to the route guard.**
+  Every load and action there checks `locals.user` itself.
 - **Never return `locals.user` whole from a load** (it carries the phone number and invite
   token). After an action changes the signed-in person's own row, write the change into
   `locals.user`, or a form post without scripts renders stale data.
@@ -150,7 +153,7 @@ Each of these was a review finding at least once.
   uses its own tag and topic, never the slot's.
 - **Browser tests**
   - One server, one database and one in-memory rate limiter serve every test: never
-    browser-test a limit. Wrong sign-ins (`e2e/accounts.ts`), dead invite links
+    browser-test a limit. Wrong sign-ins and sign-ups (`e2e/accounts.ts`), dead invite links
     (`e2e/hydration.ts`) and wrong sign-in codes (`src/routes/settings/install/install.e2e.ts`)
     each have a budget written beside them: count before adding one. A tap that hashes uses
     `tapAndWait`/`HASH_TIMEOUT`.

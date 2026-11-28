@@ -173,6 +173,11 @@
 		font-weight: 600;
 	}
 
+	/* The bot check draws nothing (it is invisible): out of the column's spacing. */
+	altcha-widget {
+		position: absolute;
+	}
+
 	/* An empty status line stays in the page for screen readers but out of the column's spacing. */
 	.status.idle {
 		position: absolute;

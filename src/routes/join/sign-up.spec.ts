@@ -23,8 +23,8 @@ vi.mock('#lib/server/db/index.ts', async () => {
 	const db = createTestDb();
 	return { getDb: () => db };
 });
-const env = vi.hoisted(() => ({
-	key: 'a key for tests that is long enough to be one' as string | undefined
+const env = vi.hoisted((): { key: string | undefined } => ({
+	key: 'a key for tests that is long enough to be one'
 }));
 vi.mock('$app/env/private', () => ({
 	get ALTCHA_HMAC_KEY() {
@@ -220,7 +220,7 @@ describe('signing up', () => {
 
 			expect(status).toBe(400);
 			expect(data).toMatchObject({ field, code, next: '/week' });
-			expect(data.name).toBe(fields.name ?? 'Mira');
+			expect(data.name).toBe('name' in fields ? fields.name : 'Mira');
 			expect(data.username).toBe('username' in fields ? fields.username : 'mira.m');
 			expect(JSON.stringify(data)).not.toContain(PASSWORD);
 			expect(outcome.jar.has(SESSION_COOKIE)).toBe(false);

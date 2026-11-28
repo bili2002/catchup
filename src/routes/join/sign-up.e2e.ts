@@ -50,7 +50,7 @@ test('from the sign-in screen, create an account: signed in, nobody’s friend, 
 			.select()
 			.from(friendships)
 			.all()
-			.filter((row) => row.userId === mira?.id || row.friendId === mira?.id)
+			.filter((row) => row.userA === mira?.id || row.userB === mira?.id)
 	).toEqual([]);
 
 	await page.goto('/friends');
