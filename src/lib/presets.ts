@@ -19,13 +19,16 @@ const DAYS_OFFERED = 7;
 const TONIGHT_FIRST_HOUR = 18;
 const TONIGHT_LAST_HOUR = 21;
 
-/** The lengths the custom row offers, one chip each. `minutes` is also the value the form posts. */
+/**
+ * The lengths the custom row offers, one chip each. `minutes` is also the value the form posts;
+ * `label` is the chip's text, `spoken` its name for screen readers ("30m" would be read as metres).
+ */
 export const LENGTHS = [
-	{ minutes: 30, label: '30m' },
-	{ minutes: 60, label: '1h' },
-	{ minutes: 90, label: '1½h' },
-	{ minutes: 120, label: '2h' },
-	{ minutes: 180, label: '3h' }
+	{ minutes: 30, label: '30m', spoken: '30 minutes' },
+	{ minutes: 60, label: '1h', spoken: '1 hour' },
+	{ minutes: 90, label: '1½h', spoken: '1 and a half hours' },
+	{ minutes: 120, label: '2h', spoken: '2 hours' },
+	{ minutes: 180, label: '3h', spoken: '3 hours' }
 ] as const;
 export const DEFAULT_LENGTH_MINUTES = 60;
 
@@ -221,23 +224,30 @@ export function offeredStart(
 	return option && start !== null && startOptions(option.firstStart).includes(start) ? start : null;
 }
 
+/** A time of day ("18:07", or with seconds "18:07:30") in minutes after midnight, else `null`. */
+function minutesOfDay(value: string): number | null {
+	const time = /^(\d{2}):(\d{2})(?::[0-5]\d(?:\.\d{1,3})?)?$/.exec(value);
+	if (!time) return null;
+	const [hour, minute] = time.slice(1).map(Number);
+	return hour > 23 || minute > 59 ? null : hour * 60 + minute;
+}
+
 /**
  * The quarter hour a time of day falls in, as "HH:MM": "18:07" is "18:00". Seconds are allowed
  * (some time fields send "18:07:30"). `null` for anything that is not a time of day.
  */
 export function quarterStart(value: string): string | null {
-	const time = /^(\d{2}):(\d{2})(?::\d{2}(?:\.\d{1,3})?)?$/.exec(value);
-	if (!time) return null;
-	const [hour, minute] = time.slice(1).map(Number);
-	if (hour > 23 || minute > 59) return null;
-	return stepLabel(hour * 60 + Math.floor(minute / STEP_MINUTES) * STEP_MINUTES);
+	const minutes = minutesOfDay(value);
+	return minutes === null ? null : stepLabel(minutes - (minutes % STEP_MINUTES));
 }
 
 /**
- * What the custom row makes of the time its start field posted (`value`) beside `day`: rounded
- * down to the quarter hour (`quarterStart`), it must be a start the row offers on that day at
- * `now` in the zone (`offeredStart`). Otherwise `passed` says whether it was refused for being
- * in the past: earlier today, or on a day before the first on offer.
+ * What the custom row makes of the time its start field posted (`value`) beside `day`, at `now`
+ * in the zone: rounded down to the quarter hour (`quarterStart`), it must be a start the row
+ * offers on that day (as `offeredStart` checks). Phones' pickers ignore the 15-minute steps, so
+ * a time still ahead today whose quarter has begun (17:44 at 17:40) is the next start on offer
+ * (17:45). Otherwise `passed` says whether it was refused for being in the past: earlier today,
+ * or on a day before the first on offer.
  */
 export function postedStart(
 	value: string,
@@ -245,14 +255,23 @@ export function postedStart(
 	now: number,
 	tz: string
 ): { ok: true; start: string } | { ok: false; passed: boolean } {
-	const start = quarterStart(value);
-	if (start !== null && offeredStart(start, day, now, tz) !== null) return { ok: true, start };
+	const minutes = minutesOfDay(value);
+	if (minutes === null) return { ok: false, passed: false };
 	const days = dayOptions(now, tz);
-	const known = start !== null && /^\d{4}-\d{2}-\d{2}$/.test(day);
-	// Dates in this form sort as they fall. A start that is not offered on a day that is: one
-	// that has passed today.
-	const passed = known && (day < days[0].value || days.some(({ value }) => value === day));
-	return { ok: false, passed };
+	const option = days.find((offered) => offered.value === day);
+	if (option) {
+		// Every quarter from the day's first start on is offered (`startOptions`).
+		const quarter = minutes - (minutes % STEP_MINUTES);
+		if (quarter >= option.firstStart) return { ok: true, start: stepLabel(quarter) };
+		// Only today has starts that are not offered: those before the next quarter hour.
+		const clock = datePartsInZone(now, tz);
+		if (minutes >= clock.hour * 60 + clock.minute) {
+			return { ok: true, start: stepLabel(option.firstStart) };
+		}
+		return { ok: false, passed: true };
+	}
+	// Dates in this form sort as they fall.
+	return { ok: false, passed: /^\d{4}-\d{2}-\d{2}$/.test(day) && day < days[0].value };
 }
 
 /**

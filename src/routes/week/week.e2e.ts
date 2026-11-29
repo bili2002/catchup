@@ -797,7 +797,7 @@ test.describe('on a 375 px phone with a touch screen', () => {
 		await expectNoPresets(page);
 		await expect(page.getByLabel('Day')).toHaveValue(day);
 		await expect(page.getByLabel('Start')).toHaveValue('18:30');
-		await expect(page.getByRole('radio', { name: '1h', exact: true })).toBeChecked();
+		await expect(page.getByRole('radio', { name: '1 hour', exact: true })).toBeChecked();
 		await expect(page.getByLabel('Note')).toHaveValue('');
 
 		await page.getByRole('button', { name: 'Post' }).click();
@@ -1382,7 +1382,7 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await expectNoPresets(page);
 		await expect(page.getByLabel('Day')).toHaveValue(day);
 		await expect(page.getByLabel('Start')).toHaveValue('18:00');
-		await expect(page.getByRole('radio', { name: '1h', exact: true })).toBeChecked();
+		await expect(page.getByRole('radio', { name: '1 hour', exact: true })).toBeChecked();
 
 		await page.getByRole('button', { name: 'Post' }).click();
 

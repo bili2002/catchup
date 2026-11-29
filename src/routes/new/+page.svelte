@@ -11,7 +11,9 @@
 		DEFAULT_LENGTH_MINUTES,
 		LENGTHS,
 		nextStart,
+		postedStart,
 		presets,
+		quarterStart,
 		stepLabel
 	} from '#lib/presets.ts';
 	import type { PageProps } from './$types';
@@ -46,7 +48,7 @@
 	});
 	const now = $derived(ticked ?? data.now);
 
-	type FieldName = 'day' | 'length' | 'note';
+	type FieldName = 'day' | 'note';
 	type FormName = 'preset' | 'custom';
 
 	/**
@@ -123,30 +125,32 @@
 	// asked for (`data.day`).
 	const day = $derived(chosenDay(days, [entered.day, custom?.values.day, data.day]));
 
-	/** The start set in the page's time field before its scripts took over, if it was changed. */
-	function startEarly(): string | null {
-		const field = drawnForm()?.querySelector<HTMLInputElement>('input#start');
-		return field && field.value !== field.defaultValue ? field.value : null;
-	}
-
-	// The start field is the phone's own time picker. As for the day: set here, then sent back by a
-	// refused post, then asked for by the address (`data.start`); until then the next quarter hour,
-	// moving on with the clock. Any minute can be set: the server takes the quarter hour it falls
-	// in, and refuses one that has passed.
-	let startSet = $state(startEarly());
+	// The start field is the phone's own time picker. As for the day: set here (also before the
+	// scripts started: the binding takes that up), then sent back by a refused post, then asked for
+	// by the address (`data.start`); until then the next quarter hour, moving on with the clock.
+	let startSet = $state<string | null>(null);
 	const start = $derived(startSet ?? custom?.values.start ?? data.start ?? nextStart(now, data.tz));
 	// Today, a time before the next quarter hour is out of range. Only with scripts: before that
 	// this attribute could not follow the day field.
 	const startMin = $derived(scripted && day.firstStart > 0 ? stepLabel(day.firstStart) : undefined);
 
-	// The length, one chip of `LENGTHS`: as picked (also before the scripts started), else as a
-	// refused post sent it, else the default.
+	/**
+	 * Any minute can be set (phones' pickers ignore the steps): on leaving the field it shows the
+	 * start the server will take (`postedStart`), or the quarter hour it falls in when the server
+	 * will refuse it. Not while typing: a keyboard enters "45" as 18:04 first.
+	 */
+	function snapStart(): void {
+		if (startSet === null) return;
+		const posted = postedStart(startSet, day.value, now, data.tz);
+		startSet = posted.ok ? posted.start : (quarterStart(startSet) ?? startSet);
+	}
+
+	// The length, one chip of `LENGTHS`: as picked (also before the scripts started: the binding
+	// takes that up), else as a refused post sent it, else the default.
 	const lengthOffered = (value: string | undefined) =>
 		LENGTHS.some(({ minutes }) => String(minutes) === value) ? value : undefined;
 	let length = $state(
-		lengthOffered(entered.length) ??
-			untrack(() => lengthOffered(form?.custom?.values.length)) ??
-			String(DEFAULT_LENGTH_MINUTES)
+		untrack(() => lengthOffered(form?.custom?.values.length)) ?? String(DEFAULT_LENGTH_MINUTES)
 	);
 
 	// With scripts running: a second tap while a post is on its way does nothing, and a post that
@@ -196,8 +200,7 @@
 	 */
 	function restoreFocus(): void {
 		const atFault = refused ? postForm?.querySelector<HTMLElement>('[aria-invalid="true"]') : null;
-		// For the length it is the chips' group: the chosen chip takes focus.
-		if (atFault) (atFault.querySelector<HTMLElement>('input:checked') ?? atFault).focus();
+		if (atFault) atFault.focus();
 		else if (document.activeElement === document.body && tapped?.isConnected) tapped.focus();
 	}
 
@@ -353,6 +356,7 @@
 						step="900"
 						min={startMin}
 						bind:value={() => start, (value: string) => (startSet = value)}
+						onblur={snapStart}
 						aria-invalid={errors.when ? 'true' : undefined}
 						aria-describedby={describedBy(errors.when && 'when-error')}
 					/>
@@ -369,7 +373,13 @@
 						{#each LENGTHS as option (option.minutes)}
 							{@const value = String(option.minutes)}
 							<label class="chip">
-								<input type="radio" name="length" {value} bind:group={length} />
+								<input
+									type="radio"
+									name="length"
+									{value}
+									aria-label={option.spoken}
+									bind:group={length}
+								/>
 								{option.label}
 							</label>
 						{/each}

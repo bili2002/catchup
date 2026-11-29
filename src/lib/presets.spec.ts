@@ -379,12 +379,20 @@ describe('quarterStart', () => {
 		expect(quarterStart('18:30:00.000')).toBe('18:30');
 	});
 
-	it.each(['', '1800', '8:00', '24:00', '18:60', '18:00:', 'soon', '18:00 '])(
-		'refuses %j',
-		(value) => {
-			expect(quarterStart(value)).toBeNull();
-		}
-	);
+	it.each([
+		'',
+		'1800',
+		'8:00',
+		'24:00',
+		'18:60',
+		'18:00:',
+		'18:30:60',
+		'18:30:99',
+		'soon',
+		'18:00 '
+	])('refuses %j', (value) => {
+		expect(quarterStart(value)).toBeNull();
+	});
 });
 
 describe('postedStart', () => {
@@ -401,8 +409,20 @@ describe('postedStart', () => {
 		expect(postedStart('23:59', TODAY, now, SOFIA)).toEqual({ ok: true, start: '23:45' });
 	});
 
-	it('refuses a start that has passed today, also one in the quarter hour under way', () => {
-		for (const value of ['08:00', '17:30', '17:40', '17:44']) {
+	it('takes the next start on offer for a time still ahead today whose quarter has begun', () => {
+		// Phones' pickers ignore the steps: 17:44 at 17:40 is ahead, though 17:30 has passed.
+		for (const value of ['17:40', '17:44', '17:44:59']) {
+			expect(postedStart(value, TODAY, now, SOFIA)).toEqual({ ok: true, start: '17:45' });
+		}
+		// The minute under way counts as ahead, as the "now" presets start in it.
+		expect(postedStart('17:40', TODAY, sofia(17, 40, 59), SOFIA)).toEqual({
+			ok: true,
+			start: '17:45'
+		});
+	});
+
+	it('refuses a start that has passed today', () => {
+		for (const value of ['08:00', '17:30', '17:39', '17:39:59']) {
 			expect(postedStart(value, TODAY, now, SOFIA)).toEqual({ ok: false, passed: true });
 		}
 		// A day before the first on offer: yesterday, and today once it has no start left.
