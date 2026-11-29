@@ -7,13 +7,14 @@
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 	import {
 		chosenDay,
-		chosenStart,
 		dayOptions,
 		DEFAULT_LENGTH_MINUTES,
 		LENGTHS,
 		nextStart,
+		postedStart,
 		presets,
-		startOptions
+		quarterStart,
+		stepLabel
 	} from '#lib/presets.ts';
 	import type { PageProps } from './$types';
 
@@ -47,7 +48,7 @@
 	});
 	const now = $derived(ticked ?? data.now);
 
-	type FieldName = 'day' | 'start' | 'length' | 'note';
+	type FieldName = 'day' | 'note';
 	type FormName = 'preset' | 'custom';
 
 	/**
@@ -123,13 +124,33 @@
 	// What was picked on the screen, then what a refused post sent back, then the day the address
 	// asked for (`data.day`).
 	const day = $derived(chosenDay(days, [entered.day, custom?.values.day, data.day]));
-	// Past times today are left out once scripts run. Before that the list cannot follow the day
-	// field, so it holds the whole day and the server refuses a time that has passed.
-	const starts = $derived(startOptions(scripted ? day.firstStart : 0));
-	// As for the day: picked here, then sent back by a refused post, then asked for by the address
-	// (`data.start`), each only while the list holds it.
-	const start = $derived(
-		chosenStart(starts, [entered.start, custom?.values.start, data.start], nextStart(now, data.tz))
+
+	// The start field is the phone's own time picker. As for the day: set here (also before the
+	// scripts started: the binding takes that up), then sent back by a refused post, then asked for
+	// by the address (`data.start`); until then the next quarter hour, moving on with the clock.
+	let startSet = $state<string | null>(null);
+	const start = $derived(startSet ?? custom?.values.start ?? data.start ?? nextStart(now, data.tz));
+	// Today, a time before the next quarter hour is out of range. Only with scripts: before that
+	// this attribute could not follow the day field.
+	const startMin = $derived(scripted && day.firstStart > 0 ? stepLabel(day.firstStart) : undefined);
+
+	/**
+	 * Any minute can be set (phones' pickers ignore the steps): on leaving the field it shows the
+	 * start the server will take (`postedStart`), or the quarter hour it falls in when the server
+	 * will refuse it. Not while typing: a keyboard enters "45" as 18:04 first.
+	 */
+	function snapStart(): void {
+		if (startSet === null) return;
+		const posted = postedStart(startSet, day.value, now, data.tz);
+		startSet = posted.ok ? posted.start : (quarterStart(startSet) ?? startSet);
+	}
+
+	// The length, one chip of `LENGTHS`: as picked (also before the scripts started: the binding
+	// takes that up), else as a refused post sent it, else the default.
+	const lengthOffered = (value: string | undefined) =>
+		LENGTHS.some(({ minutes }) => String(minutes) === value) ? value : undefined;
+	let length = $state(
+		untrack(() => lengthOffered(form?.custom?.values.length)) ?? String(DEFAULT_LENGTH_MINUTES)
 	);
 
 	// With scripts running: a second tap while a post is on its way does nothing, and a post that
@@ -226,6 +247,7 @@
 		class="stack"
 		method="POST"
 		action="?/custom"
+		novalidate
 		bind:this={postForm}
 		use:enhance={inPlace}
 	>
@@ -309,7 +331,7 @@
 				<input type="hidden" name="asked" value={asked} />
 			{/if}
 			<div class="when">
-				<div class="field day">
+				<div class="field">
 					<label for="day">Day</label>
 					<select
 						id="day"
@@ -327,35 +349,42 @@
 
 				<div class="field">
 					<label for="start">Start</label>
-					<select
+					<input
 						id="start"
 						name="start"
-						value={start}
-						onchange={enter('start')}
+						type="time"
+						step="900"
+						min={startMin}
+						bind:value={() => start, (value: string) => (startSet = value)}
+						onblur={snapStart}
 						aria-invalid={errors.when ? 'true' : undefined}
 						aria-describedby={describedBy(errors.when && 'when-error')}
-					>
-						{#each starts as option (option)}
-							<option value={option}>{option}</option>
-						{/each}
-					</select>
+					/>
 				</div>
 
-				<div class="field">
-					<label for="length">For</label>
-					<select
-						id="length"
-						name="length"
-						value={entered.length ?? custom?.values.length ?? String(DEFAULT_LENGTH_MINUTES)}
-						onchange={enter('length')}
-						aria-invalid={errors.length ? 'true' : undefined}
-						aria-describedby={describedBy(errors.length && 'length-error')}
-					>
-						{#each LENGTHS as length (length.minutes)}
-							<option value={String(length.minutes)}>{length.label}</option>
+				<fieldset
+					class="lengths"
+					role="radiogroup"
+					aria-invalid={errors.length ? 'true' : undefined}
+					aria-describedby={describedBy(errors.length && 'length-error')}
+				>
+					<legend>For</legend>
+					<div class="chips">
+						{#each LENGTHS as option (option.minutes)}
+							{@const value = String(option.minutes)}
+							<label class="chip">
+								<input
+									type="radio"
+									name="length"
+									{value}
+									aria-label={option.spoken}
+									bind:group={length}
+								/>
+								{option.label}
+							</label>
 						{/each}
-					</select>
-				</div>
+					</div>
+				</fieldset>
 
 				{#if errors.when}
 					{@render refusal('when-error', errors.when, custom?.clashId)}
@@ -421,16 +450,86 @@
 		text-align: center;
 	}
 
-	/* The day on a line of its own; start and length side by side below it. */
+	/* The day and the start side by side; the length's chips on a line of their own below. */
 	.when {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		gap: var(--space-4) var(--space-3);
 	}
 
-	.when .day,
+	.when .lengths,
 	.when .refusal {
 		grid-column: 1 / -1;
+	}
+
+	/* iOS centres the time in its field; the day's is at the start. */
+	#start::-webkit-date-and-time-value {
+		text-align: start;
+	}
+
+	.lengths {
+		margin: 0;
+		padding: 0;
+		border: 0;
+		min-width: 0;
+	}
+
+	.lengths legend {
+		margin-bottom: var(--space-2);
+		padding: 0;
+		font-weight: 600;
+	}
+
+	/* Five on one line at 375 px. The radio itself is invisible over its chip, which shows it. */
+	.chips {
+		display: flex;
+		gap: var(--space-2);
+	}
+
+	.chip {
+		position: relative;
+		display: flex;
+		flex: 1 1 0;
+		align-items: center;
+		justify-content: center;
+		min-height: var(--tap);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-pill);
+		background: var(--color-surface);
+		font-weight: 600;
+		white-space: nowrap;
+		cursor: pointer;
+		-webkit-tap-highlight-color: transparent;
+	}
+
+	.chip input {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		margin: 0;
+		opacity: 0;
+		cursor: pointer;
+	}
+
+	.chip:has(input:checked) {
+		border-color: var(--color-accent);
+		background: var(--color-accent);
+		color: var(--color-on-accent);
+	}
+
+	.chip:has(input:focus-visible) {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 2px;
+	}
+
+	/* Forced colours drop the accent: the chosen chip takes the system's highlight. */
+	@media (forced-colors: active) {
+		.chip:has(input:checked) {
+			background: Highlight;
+			color: HighlightText;
+			forced-color-adjust: none;
+		}
 	}
 
 	/* Rendered, so that every browser takes it as the form's default button, but never seen. */

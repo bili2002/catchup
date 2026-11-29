@@ -2,7 +2,7 @@ import { fail, redirect } from '@sveltejs/kit';
 import { getDb } from '#lib/server/db/index.ts';
 import { listFriends } from '#lib/server/friends/index.ts';
 import { notifySlotPosted } from '#lib/server/notify.ts';
-import { customWindow, offeredDay, offeredStart, presetWindow } from '#lib/presets.ts';
+import { customWindow, offeredDay, offeredStart, postedStart, presetWindow } from '#lib/presets.ts';
 import {
 	audienceAsked,
 	audienceChoice,
@@ -99,9 +99,9 @@ export const actions: Actions = {
 	},
 
 	/**
-	 * The custom row. Fields: `day` (a date), `start` ("18:00") and `length` (minutes), read in
-	 * the viewer's zone, `note`, and the audience fields. A refusal comes back with what was posted
-	 * and its reason, filed under the part of the form it is about.
+	 * The custom row. Fields: `day` (a date), `start` ("18:00"; see `postedStart`) and `length`
+	 * (minutes), read in the viewer's zone, `note`, and the audience fields. A refusal comes back
+	 * with what was posted and its reason, filed under the part of the form it is about.
 	 *
 	 * Also `asked`: the day the screen was opened for, when it was. The answer to a post is a page
 	 * at this action's address, which names no day, so the form carries it and a refusal hands it
@@ -131,8 +131,14 @@ export const actions: Actions = {
 			});
 		};
 
-		const window = customWindow(values, locals.tz);
-		if (!window) return refused('when', 'Pick a day, a start time and a length from the lists');
+		const pickAll = 'Pick a day, a start time and a length';
+		// The start field is the phone's own time picker: any minute can come, and it stands for
+		// the quarter hour it falls in. That start must be one the form offers on that day.
+		const start = postedStart(values.start, values.day, now, locals.tz);
+		// The slot rules' words for a time that has passed (`already_ended`).
+		if (!start.ok) return refused('when', start.passed ? 'That time has already passed' : pickAll);
+		const window = customWindow({ ...values, start: start.start }, locals.tz);
+		if (!window) return refused('when', pickAll);
 		const outcome = postSlot(
 			getDb(),
 			me.id,
