@@ -98,7 +98,7 @@ export function insertUser(
  * `now`, the next a millisecond later, and so on. Passing `joiners` makes the slot opened (at
  * `now`) unless `openedAt` says otherwise; `openedAt` alone gives an opened slot nobody joined.
  *
- * `audience` (default all friends) is written as given, with its people in `slot_audience`:
+ * `audience` (default all friends) is written as given, its people through `writeAudience`:
  * nothing checks that they are the owner's friends, or that `only` names anybody.
  */
 export function insertSlot(
