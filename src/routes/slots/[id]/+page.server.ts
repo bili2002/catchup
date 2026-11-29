@@ -23,7 +23,9 @@ import {
 	releaseSlot,
 	type SlotDetail
 } from '#lib/server/slots/index.ts';
+import { audienceOf } from '#lib/server/slots/audience.ts';
 import { connectByShare, resolveShare } from '#lib/server/slots/share.ts';
+import { audienceLine } from '#lib/audience-text.ts';
 import {
 	describeWhen,
 	keptText,
@@ -59,9 +61,13 @@ import type { Actions, PageServerLoad } from './$types';
  * the call is opened to mutual friends and who joined are present only on the views the rules put
  * them on. The group screens read all they show from it: they add no key of their own.
  *
- * `share` is in the data only on the viewer's own slot while nobody holds it: the link to send
- * (it carries the viewer's own invite token, so it goes to nobody else), the sentence to send
- * with it, and `primary` straight after posting (`?posted=1`).
+ * `share` is in the data only on the viewer's own slot while nobody holds it, and only on a slot
+ * for all their friends (a link is for people who are not yet one of them): the link to send (it
+ * carries the viewer's own invite token, so it goes to nobody else), the sentence to send with
+ * it, and `primary` straight after posting (`?posted=1`).
+ *
+ * `audience` is in the data only on the viewer's own slot, and only when it is not for all their
+ * friends: the one line that says whom it is for ("Only Ana, Bob", "Not Mira", `audienceLine`).
  *
  * `sharedBy` is in the data only for a signed-in viewer who opened a shared link of a person they
  * are not connected with: that person's name. It comes with no slot at all: the page offers to
@@ -76,8 +82,8 @@ import type { Actions, PageServerLoad } from './$types';
  * someone joined, exactly as the chat rules give them (`listMessages`). The rules are not even
  * asked on any other view.
  *
- * None of the four keys is sent otherwise, so what everybody else gets is exactly `slot`, `when`
- * and `notice`, as before there were shared links, notifications or a chat.
+ * None of these keys is sent otherwise, so what everybody else gets is exactly `slot`, `when` and
+ * `notice`, as before there were shared links, notifications, a chat or audiences.
  */
 export const load: PageServerLoad = ({ locals, params, url }) => {
 	const me = locals.user;
@@ -97,13 +103,20 @@ export const load: PageServerLoad = ({ locals, params, url }) => {
 	const when = slot ? describeWhen(slot.startsAt, slot.endsAt, locals.tz, now) : null;
 	const plain = { slot, when, notice: noticeFor(url.searchParams, slot?.view ?? null) };
 	if (!slot || !when) return plain;
-	const page = wantsNudge(slot.view, pushSetup() !== null) ? { ...plain, pushReady: true } : plain;
+	const nudged = wantsNudge(slot.view, pushSetup() !== null)
+		? { ...plain, pushReady: true }
+		: plain;
+	// Only the owner's own views ask; `audienceOf` answers nobody else either.
+	const audience = isMine(slot) ? audienceOf(db, slot.id, me.id) : null;
+	const line = audience ? audienceLine(audience.mode, audience.names) : '';
+	const page = line ? { ...nudged, audience: line } : nudged;
 	if (onTheCall(slot)) {
 		const chat = listMessages(db, slot.id, me.id, now);
 		// Who else can read it is not sent: the page names the people on the call already.
 		return chat ? { ...page, chat: { items: chat.items } } : page;
 	}
 	if (slot.view !== 'mine-open' && slot.view !== 'mine-released') return page;
+	if (audience?.mode !== 'all') return page;
 
 	const myTime = onAnotherClock(
 		slot.startsAt,
@@ -120,6 +133,11 @@ export const load: PageServerLoad = ({ locals, params, url }) => {
 		}
 	};
 };
+
+/** The owner's own views: the only ones whose audience is told. */
+function isMine(slot: SlotDetail): boolean {
+	return slot.view === 'mine-open' || slot.view === 'mine-released' || slot.view === 'mine-claimed';
+}
 
 /** The three views of the people on a call, the only ones the chat rules are asked about. */
 function onTheCall(slot: SlotDetail | null): boolean {

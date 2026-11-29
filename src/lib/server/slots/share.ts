@@ -72,9 +72,10 @@ export function connectByShare(db: Db, via: string, viewerId: string, now: numbe
 export type SharePreview = { title: string; description: string };
 
 /**
- * The preview for slot `slotId`, shared by `ownerId`: only while the slot is theirs, open and not
- * over. `null` for a claimed, cancelled, ended or missing slot and for another person's slot
- * alike, so whoever holds the link cannot tell which of those it is.
+ * The preview for slot `slotId`, shared by `ownerId`: only while the slot is theirs, for all their
+ * friends, open and not over. `null` for a claimed, cancelled, ended or missing slot, one for only
+ * some friends (which offers no link to share) and another person's slot alike, so whoever holds
+ * the link cannot tell which of those it is.
  */
 export function sharePreview(
 	db: Db,
@@ -91,6 +92,7 @@ export function sharePreview(
 			and(
 				eq(slots.id, slotId),
 				eq(slots.ownerId, ownerId),
+				eq(slots.audience, 'all'),
 				eq(slots.status, 'open'),
 				gt(slots.endsAt, now)
 			)

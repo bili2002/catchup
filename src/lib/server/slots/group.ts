@@ -12,8 +12,9 @@
 // transaction that has already read: the `immediate` is then silently a savepoint with no lock
 // of its own, and it throws `SQLITE_BUSY_SNAPSHOT` if another process wrote in between.
 //
-// A person who is no longer the owner's friend gets, from every rule, the answer a made-up id
-// gets, whatever they were to the slot before and whatever became of it.
+// A person who may not see the slot (`seenBy`: no longer the owner's friend, or not in its
+// audience) gets, from every rule, the answer a made-up id gets, whatever they were to the slot
+// before and whatever became of it.
 
 import { eq } from 'drizzle-orm';
 import type { Db } from '#lib/server/db/open.ts';
@@ -21,6 +22,7 @@ import { slots } from '#lib/server/db/schema.ts';
 import { areFriends } from '#lib/server/friends/index.ts';
 import { err, ok, type Result } from '#lib/server/result.ts';
 import { notVisible } from '#lib/server/slots/actions.ts';
+import { canSeeSlot } from '#lib/server/slots/audience.ts';
 import {
 	hasFreeSeat,
 	joinersOf,
@@ -68,7 +70,7 @@ function asOneOfTheTwo(
 	if (!slot || (slot.ownerId !== userId && slot.claimedBy !== userId)) {
 		return err('not_found', "That one's gone");
 	}
-	if (slot.claimedBy === userId && !areFriends(tx, userId, slot.ownerId)) {
+	if (slot.claimedBy === userId && !canSeeSlot(tx, slotId, userId)) {
 		return err('not_found', "That one's gone");
 	}
 	if (slot.status === 'cancelled') return err('cancelled', 'This one was already cancelled');
@@ -76,7 +78,7 @@ function asOneOfTheTwo(
 	if (slot.status === 'open' || slot.claimedBy === null) {
 		return err('not_claimed', 'Nobody has this one at the moment');
 	}
-	if (!areFriends(tx, slot.ownerId, slot.claimedBy)) return err('not_found', "That one's gone");
+	if (!canSeeSlot(tx, slotId, slot.claimedBy)) return err('not_found', "That one's gone");
 	if (slot.endsAt <= now) return err('ended', 'This one has already ended');
 	return ok({ openedAt: slot.openedAt });
 }
@@ -132,13 +134,14 @@ export function closeToMutuals(
 
 /**
  * A mutual friend joins an opened catch-up: the slot is claimed, opened and not over, and at that
- * moment the person is a friend of its owner AND of its current claimer.
+ * moment the person may see it (`seenBy`: a friend of its owner, in its audience) AND is a friend
+ * of its current claimer.
  *
  * `not_visible` is the one answer for a slot that does not exist, is not claimed, is not opened,
- * or whose owner and claimer are not both the person's friends, so a friend of only one of the
- * two (or of neither) learns nothing from trying, and neither does someone who was on the call
- * and is no longer the owner's friend. `full` means the last seat went a moment
- * before. `already_joined` means they are on the call already, as a joiner, or as its owner or
+ * or whose owner and claimer are not both the person's friends, or that is for friends that do
+ * not include them, so a friend of only one of the two (or of neither, or one left out) learns
+ * nothing from trying, and neither does someone who was on the call and is no longer the owner's
+ * friend. `full` means the last seat went a moment before. `already_joined` means they are on the call already, as a joiner, or as its owner or
  * claimer (someone promoted since their page was drawn): treat it as success on a screen.
  */
 export function joinSlot(
@@ -152,7 +155,7 @@ export function joinSlot(
 			const slot = slotRow(tx, slotId);
 			if (!slot || slot.status !== 'claimed') return notVisible();
 			// Before anything is said of the slot, also to someone who was on its call.
-			if (userId !== slot.ownerId && !areFriends(tx, userId, slot.ownerId)) return notVisible();
+			if (!canSeeSlot(tx, slotId, userId)) return notVisible();
 			const people = peopleOnCall(tx, slotId);
 			if (people.some((person) => person.userId === userId)) {
 				if (slot.endsAt <= now) return err('ended', 'This one has already ended');
@@ -193,12 +196,12 @@ export function leaveSlot(
 	return db.transaction(
 		(tx) => {
 			const slot = slotRow(tx, slotId);
-			// Asked of the rows as they stand: a cancelled slot keeps its joiners. Someone who is no
-			// longer the owner's friend learns nothing more about the slot.
+			// Asked of the rows as they stand: a cancelled slot keeps its joiners. Someone who may no
+			// longer see the slot learns nothing more about it.
 			if (
 				!slot ||
 				!joinersOf(tx, slotId).some((joiner) => joiner.userId === userId) ||
-				!areFriends(tx, userId, slot.ownerId)
+				!canSeeSlot(tx, slotId, userId)
 			) {
 				return err('not_joined', "You're not on this one any more");
 			}

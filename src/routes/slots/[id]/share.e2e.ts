@@ -1027,3 +1027,220 @@ test('to a friend of the owner who is not a friend of whoever claimed, a call lo
 	expect(data).toContain('"chat"');
 	await anas.close();
 });
+
+/**
+ * The name every viewer of the audience test goes by, so that their pages can be compared to the
+ * byte (the layout greets people by name); long, for the reason given at `ANA`.
+ */
+const LOOKER = 'Mira Looks-At-Slots';
+const RESTRICTED_NOTE = 'only-for-some-of-my-friends-this-one';
+
+test('to a friend a slot’s audience leaves out, it is exactly what it is to a stranger, in every state, at every address, for every action; a friend made later sees "all except" and not "only"', async ({
+	browser,
+	baseURL
+}) => {
+	// About a thousand requests: every state of two audiences at every address, for four people.
+	test.slow();
+	const ana = seedUser({ displayName: ANA, phone: '+15550100' });
+	const bob = seedUser({ displayName: BOB, phone: '+15550101' });
+	const sam = seedUser({ displayName: JOINERS[0], phone: '+15550102' });
+	// Mira and Teo are friends of both Ana and Bob, left out of every slot here: `only` does not
+	// name them and `except` does. The stranger is nobody's friend but Bob's.
+	const leftOut = [seedUser({ displayName: LOOKER }), seedUser({ displayName: LOOKER })];
+	const stranger = seedUser({ displayName: LOOKER });
+	for (const friend of [bob, sam, ...leftOut]) befriend(ana, friend);
+	for (const friend of [sam, ...leftOut, stranger]) befriend(bob, friend);
+
+	const seedAll = (audience: { mode: 'only' | 'except'; userIds: string[] }) => {
+		const call = { note: RESTRICTED_NOTE, claimedBy: bob.id, audience };
+		const withChat = seedSlot(ana, { ...call, startsAt: tomorrowAt(16), joiners: [sam.id] });
+		seedMessage(withChat, ana, { body: SAID_BY_OWNER, at: Date.now() + 1000 });
+		seedMessage(withChat, sam, { body: SAID_BY_JOINER, at: Date.now() + 2000 });
+		return {
+			open: seedSlot(ana, { note: RESTRICTED_NOTE, startsAt: tomorrowAt(9), audience }).id,
+			released: seedSlot(ana, {
+				note: RESTRICTED_NOTE,
+				startsAt: tomorrowAt(10),
+				releasedBy: bob.id,
+				audience
+			}).id,
+			claimed: seedSlot(ana, { ...call, startsAt: tomorrowAt(11) }).id,
+			cancelled: seedSlot(ana, { ...call, startsAt: tomorrowAt(12), status: 'cancelled' }).id,
+			opened: seedSlot(ana, { ...call, startsAt: tomorrowAt(13), openedAt: Date.now() }).id,
+			joined: seedSlot(ana, { ...call, startsAt: tomorrowAt(14), joiners: [sam.id] }).id,
+			withChat: withChat.id
+		};
+	};
+	const only = seedAll({ mode: 'only', userIds: [bob.id, sam.id] });
+	const except = seedAll({ mode: 'except', userIds: leftOut.map((person) => person.id) });
+	// Lia becomes Ana's friend (and Bob's) after all of it was posted.
+	const lia = seedUser({ displayName: LOOKER });
+	befriend(ana, lia);
+	befriend(bob, lia);
+
+	const restricted = [...Object.values(only), ...Object.values(except)];
+	const never = [
+		RESTRICTED_NOTE,
+		ANA,
+		BOB,
+		JOINERS[0],
+		'15550100',
+		'15550101',
+		'15550102',
+		'og:',
+		'sharedBy',
+		'audience',
+		'Only ',
+		...OF_A_CHAT
+	];
+	const rows = () =>
+		restricted.map((id) => ({
+			slot: seedDb().select().from(slots).where(eq(slots.id, id)).get(),
+			joiners: joinersOf(seedDb(), id),
+			said: listMessages(seedDb(), id, ana.id, Date.now())?.items.length ?? null
+		}));
+	const before = rows();
+	const queries = [
+		'',
+		'?via=',
+		'?via=not-a-token',
+		'?full=1',
+		'?lost=1',
+		'?left=1',
+		'?cancelled=1',
+		'?posted=1'
+	];
+	const posts: [string, Record<string, string>][] = [
+		['claim', {}],
+		['release', {}],
+		['cancel', { expected: 'open' }],
+		['open', {}],
+		['close', {}],
+		['join', {}],
+		['leave', {}],
+		['say', { body: SAID_FROM_OFF }]
+	];
+
+	/** Everything one viewer is answered about `ids`, with what is their own written out. */
+	const answersFor = async (viewer: User, ids: string[]) => {
+		const context = await browser.newContext({ timezoneId: 'UTC' });
+		await signIn(context, viewer);
+		const own = (text: string) =>
+			[viewer.inviteToken, viewer.id, viewer.username ?? 'no username'].reduce(
+				(written, mine) => written.replaceAll(mine, 'OWN'),
+				text
+			);
+		const answers: string[] = [];
+		for (const id of ids) {
+			for (const query of [...queries, `?via=${viewer.inviteToken}`]) {
+				const where = `${viewer.id} ${id} ${query}`;
+				const page = await context.request.get(`/slots/${id}${query}`);
+				const data = await context.request.get(`/slots/${id}/__data.json${query}`);
+				expect(page.status(), where).toBe(200);
+				expect(data.status(), where).toBe(200);
+				const html = own((await page.text()).replaceAll(id, 'SLOT'));
+				const json = own((await data.text()).replaceAll(id, 'SLOT'));
+				for (const absent of never) {
+					expect(html, `${where} ${absent}`).not.toContain(absent);
+					expect(json, `${where} ${absent}`).not.toContain(absent);
+				}
+				answers.push(html, json);
+			}
+			// Every action is answered with the page, as on a slot that was never there.
+			for (const [action, form] of posts) {
+				const location = await postAction(
+					context.request,
+					`/slots/${id}?/${action}`,
+					baseURL!,
+					form
+				);
+				expect(location, `${viewer.id} ${id} ${action}`).toBe(`/slots/${id}`);
+				answers.push(`${action} answered`);
+			}
+		}
+		return { context, answers };
+	};
+
+	// The stranger's answers: one for every slot, as for a slot that was never there.
+	const strangers = await answersFor(stranger, [...restricted, newId()]);
+	const perSlot = strangers.answers.length / (restricted.length + 1);
+	const neverThere = strangers.answers.slice(-perSlot);
+	for (let at = 0; at < restricted.length; at++) {
+		expect(strangers.answers.slice(at * perSlot, (at + 1) * perSlot), `slot ${at}`).toEqual(
+			neverThere
+		);
+	}
+	await strangers.context.close();
+
+	for (const viewer of leftOut) {
+		const { context, answers } = await answersFor(viewer, restricted);
+		for (let at = 0; at < restricted.length; at++) {
+			expect(answers.slice(at * perSlot, (at + 1) * perSlot), `left out, slot ${at}`).toEqual(
+				neverThere
+			);
+		}
+		// Ana's own link offers a friend nothing: the page as without it, "gone" (unlike a
+		// stranger, who is offered to connect: that is about the link, not the slot).
+		for (const id of restricted) {
+			const page = await context.request.get(`/slots/${id}?via=${ana.inviteToken}`);
+			const html = (await page.text()).replaceAll(id, 'SLOT');
+			expect(html).toContain(GONE);
+			expect(html).not.toContain(RESTRICTED_NOTE);
+		}
+		// The feed and the week have none of them, and the left-out two get the same of both.
+		for (const path of ['/', '/__data.json', '/week', '/week/__data.json']) {
+			const listed = await (await context.request.get(path)).text();
+			for (const id of restricted) expect(listed, `${path} ${id}`).not.toContain(id);
+			for (const absent of never) expect(listed, `${path} ${absent}`).not.toContain(absent);
+		}
+		await context.close();
+	}
+
+	// The friend made later: "all except" is theirs to see, "only" is a slot that was never there.
+	const later = await answersFor(lia, Object.values(only));
+	for (let at = 0; at < Object.values(only).length; at++) {
+		expect(later.answers.slice(at * perSlot, (at + 1) * perSlot), `only, slot ${at}`).toEqual(
+			neverThere
+		);
+	}
+	const liaPage = await later.context.request.get(`/slots/${except.open}`);
+	expect(await liaPage.text()).toContain(`>${ANA} is free`);
+	await later.context.close();
+
+	// Nobody claimed, joined, opened, closed, cancelled, gave back or wrote anything.
+	expect(rows()).toEqual(before);
+
+	// And the people they are for do see them: Bob his feed, Ana her line.
+	const bobs = await browser.newContext({ timezoneId: 'UTC' });
+	await signIn(bobs, bob);
+	const bobsFeed = await (await bobs.request.get('/__data.json')).text();
+	for (const id of [only.open, except.open]) expect(bobsFeed).toContain(id);
+	await bobs.close();
+	// The owner's line is the owner's: the people on the call, whom it was for, get no trace of it.
+	for (const [person, ids] of [
+		[bob, [only.claimed, except.claimed, only.joined, except.joined]],
+		[sam, [only.joined, except.joined, only.withChat, except.withChat]]
+	] as const) {
+		const theirs = await browser.newContext({ timezoneId: 'UTC' });
+		await signIn(theirs, person);
+		for (const id of ids) {
+			const html = await (await theirs.request.get(`/slots/${id}`)).text();
+			const json = await (await theirs.request.get(`/slots/${id}/__data.json`)).text();
+			expect(html, `${person.displayName} ${id}`).toContain(RESTRICTED_NOTE);
+			// The key, and the line in each wording it has ("Not now" elsewhere on a page is fine).
+			const lines = [`Only ${BOB}`, `Only ${JOINERS[0]}`, 'Only you', `Not ${LOOKER}`];
+			for (const absent of ['audience', ...lines]) {
+				expect(html, `${person.displayName} ${id} ${absent}`).not.toContain(absent);
+				expect(json, `${person.displayName} ${id} ${absent}`).not.toContain(absent);
+			}
+		}
+		await theirs.close();
+	}
+	const anas = await browser.newContext({ timezoneId: 'UTC' });
+	await signIn(anas, ana);
+	const anasOnly = await (await anas.request.get(`/slots/${only.open}`)).text();
+	expect(anasOnly).toContain(`Only ${BOB}, ${JOINERS[0]}`);
+	const anasExcept = await (await anas.request.get(`/slots/${except.claimed}`)).text();
+	expect(anasExcept).toContain(`Not ${LOOKER}, ${LOOKER}`);
+	await anas.close();
+});

@@ -4,6 +4,8 @@
 	reach them, the way to let mutual friends join, and a way to cancel after a confirm. The cancel
 	form says it was shown for a claimed slot (`expected`), see the `cancel` action.
 
+	`audience` is the owner's line for a slot that is not for all their friends ("Not Mira").
+
 	Once anyone has joined (`others`), the owner is the one who starts the call: the page says how,
 	the claimer's number becomes the biggest thing on it, and the joiners are listed under it.
 -->
@@ -25,9 +27,10 @@
 		others: PersonOnCall[];
 		/** The call's chat, placed under the card. */
 		chat?: Snippet;
+		audience?: string;
 	};
 
-	let { heading, claimerName, note, contact, opened, others, chat }: Props = $props();
+	let { heading, claimerName, note, contact, opened, others, chat, audience }: Props = $props();
 
 	/** Somebody joined: more than the two of them are on the call. */
 	const group = $derived(others.length > 0);
@@ -36,6 +39,7 @@
 <div class="card stack settled">
 	<h1 class="page-title">{heading}</h1>
 	<SlotNote {note} />
+	{#if audience}<p class="muted">{audience}</p>{/if}
 	{#if group}<p>Call {claimerName}, then add the others.</p>{/if}
 	<ContactLinks name={claimerName} {contact} primary={group} />
 	<People people={others} />

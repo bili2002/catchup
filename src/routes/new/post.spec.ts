@@ -6,7 +6,14 @@ import { slots, type Slot, type User } from '#lib/server/db/schema.ts';
 import { addFriendship } from '#lib/server/friends/index.ts';
 import { claimSlot, createSlot } from '#lib/server/slots/index.ts';
 import { customWindow } from '#lib/presets.ts';
-import { FIELD_FOR, postSlot, refusalText, type PostOutcome } from './post.ts';
+import {
+	audienceAsked,
+	audienceChoice,
+	FIELD_FOR,
+	postSlot,
+	refusalText,
+	type PostOutcome
+} from './post.ts';
 
 const SOFIA = 'Europe/Sofia';
 const NEW_YORK = 'America/New_York';
@@ -218,5 +225,73 @@ describe('where a refusal is shown', () => {
 			'length'
 		]);
 		expect(fieldFor({ ...later, note: 'x'.repeat(81) })).toEqual(['note_too_long', 'note']);
+	});
+});
+
+describe('who sees a post', () => {
+	it('reads the audience fields: anything but "only" or "except" is all friends', () => {
+		const form = (entries: [string, string][]) => {
+			const data = new FormData();
+			for (const [name, value] of entries) data.append(name, value);
+			return data;
+		};
+		expect(audienceAsked(form([]))).toEqual({ mode: 'all', picked: [] });
+		expect(audienceAsked(form([['audience', 'everyone']]))).toEqual({ mode: 'all', picked: [] });
+		expect(
+			audienceAsked(
+				form([
+					['audience', 'only'],
+					['picked', 'a'],
+					['picked', 'b']
+				])
+			)
+		).toEqual({ mode: 'only', picked: ['a', 'b'] });
+		expect(audienceAsked(form([['audience', 'except']]))).toEqual({ mode: 'except', picked: [] });
+		// An id longer than any id is not one.
+		expect(audienceAsked(form([['picked', 'x'.repeat(65)]])).picked).toEqual([]);
+		expect(audienceChoice({ mode: 'only', picked: ['a'] })).toEqual({
+			mode: 'only',
+			userIds: ['a']
+		});
+	});
+
+	it('files a refusal of the audience under the audience', () => {
+		expect(FIELD_FOR.audience_empty).toBe('audience');
+		expect(FIELD_FOR.audience_everyone).toBe('audience');
+	});
+
+	it('posts for the friends chosen, and refuses nobody, telling no one', () => {
+		const { db, ana, told, post } = setUp();
+		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		addFriendship(db, ana.id, bob.id, NOW);
+
+		expect(refusedCode(post({ ...EVENING, audience: { mode: 'only', userIds: [] } }))).toBe(
+			'audience_empty'
+		);
+		expect(refusedCode(post({ ...EVENING, audience: { mode: 'except', userIds: [bob.id] } }))).toBe(
+			'audience_everyone'
+		);
+		expect(told).toEqual([]);
+		const outcome = post({ ...EVENING, audience: { mode: 'only', userIds: [bob.id] } });
+		expect(outcome.kind).toBe('posted');
+		expect(slotsOf(db, ana).map((slot) => slot.audience)).toEqual(['only']);
+	});
+
+	it('takes a second tap with the same audience as the same post, and another audience as an overlap', () => {
+		const { db, ana, told, post } = setUp();
+		const bob = insertUser(db, { displayName: 'Bob' }, NOW);
+		const mira = insertUser(db, { displayName: 'Mira' }, NOW);
+		addFriendship(db, ana.id, bob.id, NOW);
+		addFriendship(db, ana.id, mira.id, NOW);
+		const onlyBob = { ...EVENING, audience: { mode: 'only' as const, userIds: [bob.id] } };
+
+		const first = post(onlyBob);
+		expect(post(onlyBob)).toEqual(first);
+		expect(told).toHaveLength(1);
+		expect(refusedCode(post({ ...EVENING, audience: { mode: 'only', userIds: [mira.id] } }))).toBe(
+			'overlap'
+		);
+		expect(refusedCode(post(EVENING))).toBe('overlap');
+		expect(slotsOf(db, ana)).toHaveLength(1);
 	});
 });

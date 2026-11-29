@@ -149,9 +149,15 @@
 				{chat}
 			/>
 		{:else if slot.view === 'mine-open'}
-			<MineOpen {heading} note={slot.note} share={data.share} />
+			<MineOpen {heading} note={slot.note} share={data.share} audience={data.audience} />
 		{:else if slot.view === 'mine-released'}
-			<MineOpen {heading} note={slot.note} releaserName={slot.releaserName} share={data.share} />
+			<MineOpen
+				{heading}
+				note={slot.note}
+				releaserName={slot.releaserName}
+				share={data.share}
+				audience={data.audience}
+			/>
 		{:else if slot.view === 'mine-claimed'}
 			<MineClaimed
 				{heading}
@@ -161,6 +167,7 @@
 				opened={slot.opened}
 				others={slot.others}
 				{chat}
+				audience={data.audience}
 			/>
 		{:else if slot.view === 'joinable'}
 			<Joinable

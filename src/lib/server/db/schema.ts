@@ -154,6 +154,14 @@ export const friendRequests = sqliteTable(
 export const SLOT_STATUSES = ['open', 'claimed', 'cancelled'] as const;
 export type SlotStatus = (typeof SLOT_STATUSES)[number];
 
+/**
+ * Who among the owner's friends a slot is for: all of them, only the people listed in
+ * `slot_audience`, or all except them. Checked by the slot rules, not by SQL: a CHECK on an
+ * existing table would mean rebuilding `slots`.
+ */
+export const SLOT_AUDIENCES = ['all', 'only', 'except'] as const;
+export type SlotAudience = (typeof SLOT_AUDIENCES)[number];
+
 export const slots = sqliteTable(
 	'slots',
 	{
@@ -175,7 +183,9 @@ export const slots = sqliteTable(
 		 * Set while a claimed slot is open to the mutual friends of its owner and claimer. Cleared
 		 * when it is closed again or goes back to `open`: nothing records that it was ever set.
 		 */
-		openedAt: integer('opened_at')
+		openedAt: integer('opened_at'),
+		/** Who the slot is for (`SLOT_AUDIENCES`); the people `only`/`except` name are in `slot_audience`. */
+		audience: text('audience', { enum: SLOT_AUDIENCES }).notNull().default('all')
 	},
 	(t) => [
 		index('slots_owner_ends_idx').on(t.ownerId, t.endsAt),
@@ -201,6 +211,28 @@ export const slotParticipants = sqliteTable(
 	(t) => [
 		primaryKey({ columns: [t.slotId, t.userId] }),
 		index('slot_participants_user_id_idx').on(t.userId)
+	]
+);
+
+/**
+ * The people a slot's `audience` names: the only friends who see it (`only`), or the friends who
+ * do not (`except`). Written once, when the slot is posted. Unfriending removes nothing here: a
+ * person who is not the owner's friend never sees the slot, whatever this table says. Read only
+ * through `slots/audience.ts`.
+ */
+export const slotAudience = sqliteTable(
+	'slot_audience',
+	{
+		slotId: text('slot_id')
+			.notNull()
+			.references(() => slots.id, { onDelete: 'cascade' }),
+		userId: text('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' })
+	},
+	(t) => [
+		primaryKey({ columns: [t.slotId, t.userId] }),
+		index('slot_audience_user_id_idx').on(t.userId)
 	]
 );
 

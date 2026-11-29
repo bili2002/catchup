@@ -1,13 +1,20 @@
 // The rules for changing a slot: post, cancel, claim, give back. Opening a claimed slot to mutual
 // friends, joining and leaving are in group.ts; what a person may *see* is in views.ts.
 
-import { and, asc, eq, exists, gt, inArray, lt, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, lt, ne } from 'drizzle-orm';
 import { eraseChat } from '#lib/server/chat/store.ts';
 import type { Db } from '#lib/server/db/open.ts';
-import { friendships, slots, type Slot } from '#lib/server/db/schema.ts';
-import { areFriends } from '#lib/server/friends/index.ts';
+import { slots, type Slot } from '#lib/server/db/schema.ts';
 import { newId } from '#lib/server/ids.ts';
 import { err, ok, type Result } from '#lib/server/result.ts';
+import {
+	canSeeSlot,
+	seenBy,
+	settleAudience,
+	writeAudience,
+	type AudienceChoice,
+	type AudienceErrorCode
+} from '#lib/server/slots/audience.ts';
 import { joinersOf, vacateClaim } from '#lib/server/slots/seats.ts';
 
 const MINUTE_MS = 60 * 1000;
@@ -34,6 +41,7 @@ export type CreateSlotErrorCode =
 	| 'too_little_left'
 	| 'too_far_ahead'
 	| 'note_too_long'
+	| AudienceErrorCode
 	| 'overlap';
 
 /** The poster's own slot that a new one would overlap. */
@@ -64,11 +72,20 @@ export type ReleaseSlotErrorCode = 'not_found' | 'cancelled' | 'ended';
  * of the owner's slots that is open or claimed and has not ended. A start in the past is fine as
  * long as 10 minutes remain: that is what "free now" is by the time the request arrives. The note
  * is trimmed; an empty one is stored as `null`.
+ *
+ * `audience` (default: all friends) is who among the owner's friends will see it, checked against
+ * their friends at this moment (`settleAudience`): refused when `only` names none of them or
+ * `except` names all of them.
  */
 export function createSlot(
 	db: Db,
 	ownerId: string,
-	input: { startsAt: number; endsAt: number; note?: string | null },
+	input: {
+		startsAt: number;
+		endsAt: number;
+		note?: string | null;
+		audience?: AudienceChoice;
+	},
 	now: number
 ): CreateSlotResult {
 	const { startsAt, endsAt } = input;
@@ -99,9 +116,12 @@ export function createSlot(
 		return err('note_too_long', `Keep the note to ${SLOT_NOTE_MAX_LENGTH} characters or fewer`);
 	}
 
-	// One write transaction, so two posts by the same person cannot both pass the overlap check.
+	// One write transaction, so two posts by the same person cannot both pass the overlap check,
+	// and the friends the audience is checked against are the friends it is written for.
 	return db.transaction(
 		(tx): CreateSlotResult => {
+			const audience = settleAudience(tx, ownerId, input.audience ?? { mode: 'all', userIds: [] });
+			if (!audience.ok) return audience;
 			const clash = tx
 				.select({ id: slots.id, startsAt: slots.startsAt, endsAt: slots.endsAt })
 				.from(slots)
@@ -132,10 +152,12 @@ export function createSlot(
 					startsAt,
 					endsAt,
 					note: note === '' ? null : note,
-					createdAt: now
+					createdAt: now,
+					audience: audience.value.mode
 				})
 				.returning()
 				.get();
+			writeAudience(tx, slot.id, audience.value.userIds);
 			return ok(slot);
 		},
 		{ behavior: 'immediate' }
@@ -197,11 +219,13 @@ export function notVisible() {
 
 /**
  * A friend of the owner takes an open slot. One conditional UPDATE decides it: the slot must be
- * open and not over, and the claimer a friend of its owner, all in that one statement. Whoever
- * changes the row wins; everybody else gets a typed refusal.
+ * open and not over, and one the claimer may see (`seenBy`: a friend of its owner, in its
+ * audience), all in that one statement. Whoever changes the row wins; everybody else gets a typed
+ * refusal.
  *
  * `not_visible` is the answer for a slot that does not exist, belongs to someone who is not the
- * claimer's friend, or was cancelled, so a guessed id tells a stranger nothing. `already_yours`
+ * claimer's friend, is for friends that do not include them, or was cancelled, so a guessed id
+ * tells a stranger nothing, and a friend left out learns nothing. `already_yours`
  * means this person holds the claim already (a double tap): treat it as success on a screen.
  */
 export function claimSlot(
@@ -210,17 +234,6 @@ export function claimSlot(
 	claimerId: string,
 	now: number
 ): Result<void, ClaimSlotErrorCode> {
-	const ownerIsFriend = exists(
-		db
-			.select({ found: sql`1` })
-			.from(friendships)
-			.where(
-				or(
-					and(eq(friendships.userA, claimerId), eq(friendships.userB, slots.ownerId)),
-					and(eq(friendships.userB, claimerId), eq(friendships.userA, slots.ownerId))
-				)
-			)
-	);
 	const changes = db
 		.update(slots)
 		.set({ status: 'claimed', claimedBy: claimerId, claimedAt: now, releasedBy: null })
@@ -230,7 +243,7 @@ export function claimSlot(
 				eq(slots.status, 'open'),
 				gt(slots.endsAt, now),
 				ne(slots.ownerId, claimerId),
-				ownerIsFriend
+				seenBy(db, claimerId)
 			)
 		)
 		.run().changes;
@@ -249,7 +262,7 @@ export function claimSlot(
 		.get();
 	if (!slot) return notVisible();
 	if (slot.ownerId === claimerId) return err('own_slot', 'This is your own slot');
-	if (!areFriends(db, claimerId, slot.ownerId) || slot.status === 'cancelled') return notVisible();
+	if (!canSeeSlot(db, slotId, claimerId) || slot.status === 'cancelled') return notVisible();
 	if (slot.endsAt <= now) return err('ended', 'This one has already ended');
 	if (slot.claimedBy === claimerId) return err('already_yours', 'You already have this one');
 	return err('already_claimed', 'Someone got there a moment before you');
@@ -279,7 +292,8 @@ export function releaseSlot(
 			const held = tx
 				.select({ id: slots.id })
 				.from(slots)
-				.where(and(mine, eq(slots.status, 'claimed'), gt(slots.endsAt, now)))
+				// Only someone who may see the slot holds it: the slot rules show nobody else a call.
+				.where(and(mine, eq(slots.status, 'claimed'), gt(slots.endsAt, now), seenBy(tx, claimerId)))
 				.get();
 			if (held) {
 				const { promotedId } = vacateClaim(tx, slotId, now);
@@ -296,7 +310,7 @@ export function releaseSlot(
 				.where(mine)
 				.get();
 			// Someone who is no longer the owner's friend learns nothing more about the slot.
-			if (!slot || !areFriends(tx, claimerId, slot.ownerId)) {
+			if (!slot || !canSeeSlot(tx, slotId, claimerId)) {
 				return err('not_found', 'You no longer have this one');
 			}
 			if (slot.status === 'cancelled') return err('cancelled', 'This one was already cancelled');

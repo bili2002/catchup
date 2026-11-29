@@ -22,9 +22,9 @@ import { and, count, desc, eq, gt, inArray, sql } from 'drizzle-orm';
 import { storeMessage } from '#lib/server/chat/store.ts';
 import type { Db } from '#lib/server/db/open.ts';
 import { slotMessages, slots, users } from '#lib/server/db/schema.ts';
-import { areFriends } from '#lib/server/friends/index.ts';
 import { allow, spent } from '#lib/server/rate-limit.ts';
 import { err, ok, type Result } from '#lib/server/result.ts';
+import { canSeeSlot } from '#lib/server/slots/audience.ts';
 import { peopleOnCall, type Seat } from '#lib/server/slots/seats.ts';
 import { hasVisible } from '#lib/text.ts';
 
@@ -92,10 +92,10 @@ function checkBody(typed: string): Result<string, 'empty' | 'too_long'> {
  *
  * They are the people on the call (`peopleOnCall`: the slot is claimed) while the slot has not
  * ended, under the tests views.ts makes before it shows anyone a call: the call has a claimer,
- * who is the owner's friend, and a joiner is the owner's friend. Unfriending takes people off a
- * call in its own transaction, so these guard against a friendship ended any other way, and make
- * the chat exist exactly where the slot's page shows a call (`mine-claimed`, `claimed-by-me`,
- * `joined`).
+ * and the claimer and each joiner may see the slot (`seenBy`: the owner's friend, in its
+ * audience). Unfriending takes people off a call in its own transaction, so these guard against a
+ * friendship ended any other way, and make the chat exist exactly where the slot's page shows a
+ * call (`mine-claimed`, `claimed-by-me`, `joined`).
  */
 function peopleWithChat(tx: Db, slotId: string, now: number): Seat[] {
 	const people = peopleOnCall(tx, slotId);
@@ -106,9 +106,9 @@ function peopleWithChat(tx: Db, slotId: string, now: number): Seat[] {
 	// Written so that a `now` that is not a time (NaN, or no number at all) ends the chat, as it
 	// ends everything the slot rules test in SQL, where `ends_at > NULL` is never true.
 	if (!slot || typeof now !== 'number' || !(slot.endsAt > now)) return [];
-	if (!areFriends(tx, owner.userId, claimer.userId)) return [];
+	if (!canSeeSlot(tx, slotId, claimer.userId)) return [];
 	return people.filter(
-		(person) => person.role !== 'joiner' || areFriends(tx, person.userId, owner.userId)
+		(person) => person.role !== 'joiner' || canSeeSlot(tx, slotId, person.userId)
 	);
 }
 

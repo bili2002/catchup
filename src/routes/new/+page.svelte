@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { browser } from '$app/env';
 	import { enhance, type SubmitFunction } from '$app/forms';
 	import { resolve } from '$app/paths';
+	import { audienceSummary, type AudienceMode } from '#lib/audience-text.ts';
 	import { enhanceInPlace } from '#lib/enhance-in-place.ts';
 	import {
 		chosenDay,
@@ -50,18 +51,34 @@
 	type FormName = 'preset' | 'custom';
 
 	/**
+	 * The page's one form as the server drew it, before the scripts took over, or `null` (on the
+	 * server, and when the page was reached from another screen).
+	 */
+	function drawnForm(): HTMLFormElement | null {
+		return browser ? document.querySelector<HTMLFormElement>('form#post') : null;
+	}
+
+	/**
 	 * What is in the page's fields before its scripts take over. The page arrives working, so a
 	 * person may have picked a day or typed a note by then, and starting the scripts must not put
 	 * the fields back. (Empty on the server, and when the page was reached from another screen.)
 	 */
 	function enteredEarly(): Partial<Record<FieldName, string>> {
-		if (!browser) return {};
 		const early: Record<string, string> = {};
-		const fields = document.querySelector<HTMLFormElement>('form[action="?/custom"]');
+		const fields = drawnForm();
 		for (const [field, value] of fields ? new FormData(fields) : []) {
 			if (typeof value === 'string') early[field] = value;
 		}
 		return early;
+	}
+
+	/** The audience as chosen before the scripts took over, or `null` without a drawn control. */
+	function audienceEarly(): { mode: AudienceMode; picked: string[] } | null {
+		const fields = drawnForm();
+		const mode = fields ? new FormData(fields).get('audience') : null;
+		if (mode !== 'all' && mode !== 'only' && mode !== 'except') return null;
+		const picked = new FormData(fields!).getAll('picked');
+		return { mode, picked: picked.filter((id): id is string => typeof id === 'string') };
 	}
 
 	// What the person entered on this screen. A field shows this first, then what a refused post
@@ -72,6 +89,29 @@
 
 	const offered = $derived(presets(now, data.tz));
 	const presetError = $derived(form?.preset);
+
+	// Who sees the slot. A preset posts it too: the presets and the custom row are buttons of one
+	// form. The choice and whether its part is open are the page's own from the first drawing on
+	// (which, without scripts, is of a refused post: the choice as posted, open if it was not "All
+	// friends" or was what the post was refused for). Were they attributes following `form`, the
+	// part would shut and the ticks would go as soon as a post is sent. A choice made, or the part
+	// opened, before the scripts started is found in the page and kept.
+	const audienceAnswer = $derived(form?.audience ?? null);
+	const audienceError = $derived(audienceAnswer?.error ?? null);
+	const early = audienceEarly();
+	let mode = $state<AudienceMode>(early?.mode ?? untrack(() => form?.audience?.mode) ?? 'all');
+	let picked = $state<string[]>(early?.picked ?? untrack(() => form?.audience?.picked) ?? []);
+	let audienceOpen = $state(
+		(browser && document.querySelector<HTMLDetailsElement>('#audience')?.open === true) ||
+			untrack(() => {
+				const answer = form?.audience;
+				return answer !== undefined && (answer.error !== null || answer.mode !== 'all');
+			})
+	);
+	const pickedCount = $derived(data.friends.filter((friend) => picked.includes(friend.id)).length);
+	// With no friends there is nobody to choose, unless a post was refused for whom it was for
+	// (its friends went meanwhile): the reason must be seen.
+	const showAudience = $derived(data.friends.length > 0 || audienceError !== null);
 
 	const days = $derived(dayOptions(now, data.tz));
 	const custom = $derived(form?.custom);
@@ -93,29 +133,43 @@
 	);
 
 	// With scripts running: a second tap while a post is on its way does nothing, and a post that
-	// never reached the server (no signal) leaves the screen as it is and says so in that form.
+	// never reached the server (no signal) leaves the screen as it is and says so under the part
+	// that was tapped: the presets, or the custom row.
 	let posting = $state(false);
 	let undelivered = $state<{ which: FormName; message: string } | null>(null);
-	const forms: Partial<Record<FormName, HTMLFormElement>> = {};
+	let postForm: HTMLFormElement | undefined;
 	let tapped: HTMLElement | null = null;
+	let which: FormName = 'custom';
 	let refused = false;
 
-	const inPlace = (which: FormName, unchanged: string): SubmitFunction => {
-		const submit = enhanceInPlace({
-			onfailure: (message) => (undelivered = { which, message }),
-			onsending: (sending) => {
-				posting = sending;
-				// Once the page shows the answer and the buttons work again.
-				if (!sending) void tick().then(() => restoreFocus(which));
-			},
-			ondone: (result) => (refused = result.type === 'failure'),
-			unchanged
-		});
-		return (input) => {
+	const submit = enhanceInPlace({
+		onfailure: (message) => (undelivered = message ? { which, message } : null),
+		onsending: (sending) => {
+			posting = sending;
+			// Once the page shows the answer and the buttons work again.
+			if (!sending) void tick().then(restoreFocus);
+		},
+		ondone: (result) => {
+			refused = result.type === 'failure';
+			// A refusal of whom it was for is read in the part that says so: open it.
+			const answer: unknown = result.type === 'failure' ? result.data?.audience : null;
+			if (typeof answer === 'object' && answer !== null && 'error' in answer && answer.error) {
+				audienceOpen = true;
+			}
+		},
+		unchanged: 'nothing was posted'
+	});
+	const inPlace: SubmitFunction = (input) => {
+		// A post sent while one is on its way is dropped (`enhanceInPlace`): it must not take over
+		// where the answer to the first is shown, or where focus goes back to. `posting` is true
+		// exactly while one is on its way.
+		if (!posting) {
+			// The button's `formaction` says which: a preset, or the custom row (also the Go key).
+			which = input.action.search.includes('/preset') ? 'preset' : 'custom';
 			tapped = input.submitter;
 			refused = false;
-			return submit(input);
-		};
+		}
+		return submit(input);
 	};
 
 	/**
@@ -123,10 +177,8 @@
 	 * where its reason is read out. Otherwise focus goes back to the button that was tapped if the
 	 * browser dropped it (some do when a focused button is switched off while its post is under way).
 	 */
-	function restoreFocus(which: FormName): void {
-		const atFault = refused
-			? forms[which]?.querySelector<HTMLElement>('[aria-invalid="true"]')
-			: null;
+	function restoreFocus(): void {
+		const atFault = refused ? postForm?.querySelector<HTMLElement>('[aria-invalid="true"]') : null;
 		if (atFault) atFault.focus();
 		else if (document.activeElement === document.body && tapped?.isConnected) tapped.focus();
 	}
@@ -164,135 +216,185 @@
 <section class="stack">
 	<h1 class="page-title">I'm free</h1>
 
-	{#if asked === null}
-		<form
-			class="presets"
-			method="POST"
-			action="?/preset"
-			bind:this={forms.preset}
-			use:enhance={inPlace('preset', 'nothing was posted')}
-		>
-			{#each offered as preset (preset.id)}
-				<button
-					class="btn btn-primary btn-block preset"
-					type="submit"
-					name="preset"
-					value={preset.value}
-					disabled={posting}
-				>
-					{preset.label}
-				</button>
-				{#if presetError?.id === preset.id}
-					{@render refusal('preset-error', presetError.message, presetError.clashId)}
-				{/if}
-			{/each}
-			<!-- A refusal about a preset that is no longer on offer (tonight's, late in the evening). -->
-			{#if presetError && !offered.some((preset) => preset.id === presetError.id)}
-				{@render refusal('preset-error', presetError.message, presetError.clashId)}
-			{/if}
-			{@render undeliveredLine('preset')}
-		</form>
-	{/if}
-
+	<!--
+		One form for the presets and the custom row, so that who sees the slot (above them both) goes
+		with either. Each preset posts to `?/preset` (its `formaction`); everything else, the Go key
+		in a field included, posts the custom row.
+	-->
 	<form
-		class="card stack"
+		id="post"
+		class="stack"
 		method="POST"
 		action="?/custom"
-		bind:this={forms.custom}
-		use:enhance={inPlace('custom', 'nothing was posted')}
+		bind:this={postForm}
+		use:enhance={inPlace}
 	>
-		{#if asked === null}
-			<h2>Or pick a time</h2>
-		{:else}
-			<input type="hidden" name="asked" value={asked} />
+		<!--
+			The form's default button, which the Go key presses: it must come before the presets, or
+			the Go key in the note would post "Now · 30 min". Drawn (clipped), so every browser counts
+			it, and out of reach of taps, the tab key and screen readers: "Post" below is the one.
+		-->
+		<button class="default-post" type="submit" tabindex="-1" aria-hidden="true">Post</button>
+
+		{#if showAudience}
+			<details class="audience" id="audience" bind:open={audienceOpen}>
+				<summary>{audienceSummary(mode, pickedCount)}</summary>
+				<fieldset aria-describedby={audienceError ? 'audience-error' : undefined}>
+					<legend class="hidden-legend">Who sees it</legend>
+					<label class="choice">
+						<input type="radio" name="audience" value="all" bind:group={mode} />
+						All friends
+					</label>
+					<label class="choice">
+						<input type="radio" name="audience" value="only" bind:group={mode} />
+						Only…
+					</label>
+					<label class="choice">
+						<input type="radio" name="audience" value="except" bind:group={mode} />
+						All except…
+					</label>
+					<ul class="friend-list">
+						{#each data.friends as friend (friend.id)}
+							<li>
+								<label class="choice">
+									<input
+										type="checkbox"
+										name="picked"
+										value={friend.id}
+										bind:group={picked}
+										aria-invalid={audienceError ? 'true' : undefined}
+									/>
+									<span class="name">{friend.name}</span>
+									{#if friend.username}<span class="muted username">{friend.username}</span>{/if}
+								</label>
+							</li>
+						{/each}
+					</ul>
+					{#if audienceError}
+						{@render refusal('audience-error', audienceError)}
+					{/if}
+				</fieldset>
+			</details>
 		{/if}
 
-		<div class="when">
-			<div class="field day">
-				<label for="day">Day</label>
-				<select
-					id="day"
-					name="day"
-					value={day.value}
-					onchange={enter('day')}
-					aria-invalid={errors.when ? 'true' : undefined}
-					aria-describedby={describedBy(errors.when && 'when-error')}
-				>
-					{#each days as option (option.value)}
-						<option value={option.value}>{option.label}</option>
-					{/each}
-				</select>
+		{#if asked === null}
+			<div class="presets">
+				{#each offered as preset (preset.id)}
+					<button
+						class="btn btn-primary btn-block preset"
+						type="submit"
+						formaction="?/preset"
+						name="preset"
+						value={preset.value}
+						disabled={posting}
+					>
+						{preset.label}
+					</button>
+					{#if presetError?.id === preset.id}
+						{@render refusal('preset-error', presetError.message, presetError.clashId)}
+					{/if}
+				{/each}
+				<!-- A refusal about a preset that is no longer on offer (tonight's, late in the evening). -->
+				{#if presetError && !offered.some((preset) => preset.id === presetError.id)}
+					{@render refusal('preset-error', presetError.message, presetError.clashId)}
+				{/if}
+				{@render undeliveredLine('preset')}
+			</div>
+		{/if}
+
+		<div class="card stack">
+			{#if asked === null}
+				<h2>Or pick a time</h2>
+			{:else}
+				<input type="hidden" name="asked" value={asked} />
+			{/if}
+			<div class="when">
+				<div class="field day">
+					<label for="day">Day</label>
+					<select
+						id="day"
+						name="day"
+						value={day.value}
+						onchange={enter('day')}
+						aria-invalid={errors.when ? 'true' : undefined}
+						aria-describedby={describedBy(errors.when && 'when-error')}
+					>
+						{#each days as option (option.value)}
+							<option value={option.value}>{option.label}</option>
+						{/each}
+					</select>
+				</div>
+
+				<div class="field">
+					<label for="start">Start</label>
+					<select
+						id="start"
+						name="start"
+						value={start}
+						onchange={enter('start')}
+						aria-invalid={errors.when ? 'true' : undefined}
+						aria-describedby={describedBy(errors.when && 'when-error')}
+					>
+						{#each starts as option (option)}
+							<option value={option}>{option}</option>
+						{/each}
+					</select>
+				</div>
+
+				<div class="field">
+					<label for="length">For</label>
+					<select
+						id="length"
+						name="length"
+						value={entered.length ?? custom?.values.length ?? String(DEFAULT_LENGTH_MINUTES)}
+						onchange={enter('length')}
+						aria-invalid={errors.length ? 'true' : undefined}
+						aria-describedby={describedBy(errors.length && 'length-error')}
+					>
+						{#each LENGTHS as length (length.minutes)}
+							<option value={String(length.minutes)}>{length.label}</option>
+						{/each}
+					</select>
+				</div>
+
+				{#if errors.when}
+					{@render refusal('when-error', errors.when, custom?.clashId)}
+				{/if}
+				{#if errors.length}
+					{@render refusal('length-error', errors.length)}
+				{/if}
 			</div>
 
 			<div class="field">
-				<label for="start">Start</label>
-				<select
-					id="start"
-					name="start"
-					value={start}
-					onchange={enter('start')}
-					aria-invalid={errors.when ? 'true' : undefined}
-					aria-describedby={describedBy(errors.when && 'when-error')}
-				>
-					{#each starts as option (option)}
-						<option value={option}>{option}</option>
-					{/each}
-				</select>
+				<label for="note">Note</label>
+				<!-- No maxlength: browsers count an emoji as two, the server (the limit) as one. -->
+				<input
+					id="note"
+					name="note"
+					autocomplete="off"
+					enterkeyhint="send"
+					placeholder="let's yap / league duo?"
+					value={entered.note ?? custom?.values.note ?? ''}
+					oninput={enter('note')}
+					aria-invalid={errors.note ? 'true' : undefined}
+					aria-describedby={describedBy(errors.note && 'note-error')}
+				/>
+				{#if errors.note}
+					{@render refusal('note-error', errors.note)}
+				{/if}
 			</div>
 
-			<div class="field">
-				<label for="length">For</label>
-				<select
-					id="length"
-					name="length"
-					value={entered.length ?? custom?.values.length ?? String(DEFAULT_LENGTH_MINUTES)}
-					onchange={enter('length')}
-					aria-invalid={errors.length ? 'true' : undefined}
-					aria-describedby={describedBy(errors.length && 'length-error')}
-				>
-					{#each LENGTHS as length (length.minutes)}
-						<option value={String(length.minutes)}>{length.label}</option>
-					{/each}
-				</select>
-			</div>
-
-			{#if errors.when}
-				{@render refusal('when-error', errors.when, custom?.clashId)}
-			{/if}
-			{#if errors.length}
-				{@render refusal('length-error', errors.length)}
-			{/if}
+			<!-- The one thing to do on the screen for a day; under the presets it is the second. -->
+			<button
+				class="btn btn-block"
+				class:btn-primary={asked !== null}
+				type="submit"
+				disabled={posting}
+			>
+				Post
+			</button>
+			{@render undeliveredLine('custom')}
 		</div>
-
-		<div class="field">
-			<label for="note">Note</label>
-			<!-- No maxlength: browsers count an emoji as two, the server (the limit) as one. -->
-			<input
-				id="note"
-				name="note"
-				autocomplete="off"
-				enterkeyhint="send"
-				placeholder="let's yap / league duo?"
-				value={entered.note ?? custom?.values.note ?? ''}
-				oninput={enter('note')}
-				aria-invalid={errors.note ? 'true' : undefined}
-				aria-describedby={describedBy(errors.note && 'note-error')}
-			/>
-			{#if errors.note}
-				{@render refusal('note-error', errors.note)}
-			{/if}
-		</div>
-
-		<!-- The one thing to do on the screen for a day; under the presets it is the second. -->
-		<button
-			class="btn btn-block"
-			class:btn-primary={asked !== null}
-			type="submit"
-			disabled={posting}
-		>
-			Post
-		</button>
-		{@render undeliveredLine('custom')}
 	</form>
 </section>
 
@@ -329,6 +431,95 @@
 	.when .day,
 	.when .refusal {
 		grid-column: 1 / -1;
+	}
+
+	/* Rendered, so that every browser takes it as the form's default button, but never seen. */
+	.default-post,
+	.hidden-legend {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	.default-post {
+		pointer-events: none;
+	}
+
+	/* Who sees it: one quiet line until opened. */
+	.audience summary {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		min-height: var(--tap);
+		margin-block: calc(-1 * var(--space-2));
+		color: var(--color-accent);
+		font-weight: 600;
+		cursor: pointer;
+		list-style: none;
+		-webkit-tap-highlight-color: transparent;
+	}
+
+	.audience summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.audience summary::after {
+		content: '';
+		width: 0.45em;
+		height: 0.45em;
+		border-right: 2px solid currentColor;
+		border-bottom: 2px solid currentColor;
+		transform: translateY(-0.15em) rotate(45deg);
+	}
+
+	.audience[open] summary::after {
+		transform: translateY(0.1em) rotate(-135deg);
+	}
+
+	.audience fieldset {
+		display: flex;
+		flex-direction: column;
+		margin: var(--space-2) 0 0;
+		padding: 0;
+		border: 0;
+		min-width: 0;
+	}
+
+	.choice {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		min-height: var(--tap);
+	}
+
+	.choice input {
+		width: 1.25rem;
+		height: 1.25rem;
+		margin: 0;
+		flex: none;
+		accent-color: var(--color-accent);
+	}
+
+	.choice .name,
+	.choice .username {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.friend-list {
+		margin: var(--space-1) 0 0;
+		padding: 0 0 0 var(--space-5);
+		border-left: 2px solid var(--color-border);
+		list-style: none;
+	}
+
+	/* The friends are for "Only…" and "All except…": with "All friends" there is nobody to pick. */
+	.audience:has(input[name='audience'][value='all']:checked) .friend-list {
+		display: none;
 	}
 
 	.see-slot {

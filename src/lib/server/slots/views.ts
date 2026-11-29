@@ -1,6 +1,7 @@
-// What one person may see of a slot. Every slot that leaves this module went through `classify`,
-// which is the single place the visibility rules live:
-// - a slot is seen by its owner and its owner's friends, nobody else;
+// What one person may see of a slot. Every slot that leaves this module was read under `seenBy`
+// (audience.ts: WHETHER a person sees a slot at all) and then went through `classify`, the single
+// place the rules for WHAT they see of it live:
+// - a slot is seen by its owner and the owner's friends its audience is for, nobody else;
 // - a slot that has ended is seen by nobody (it is filtered out before `classify`);
 // - a cancelled slot is seen only by the friends who were on its call (its claimer, its joiners);
 // - who claimed a slot is known to the owner and the claimer, not to other friends, unless one of
@@ -11,11 +12,12 @@
 // - phone numbers pass only between people on the same call who are friends. Reach notes pass to
 //   nobody: `reachNote` is always `null` (see `contactOf`).
 
-import { and, asc, eq, gt, inArray, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gt, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import type { Db } from '#lib/server/db/open.ts';
 import { slots, users } from '#lib/server/db/schema.ts';
 import { areFriends, listFriends } from '#lib/server/friends/index.ts';
+import { seenBy } from '#lib/server/slots/audience.ts';
 import { hasFreeSeat, joinersOf } from '#lib/server/slots/seats.ts';
 
 /** What every viewer of a slot gets. Times are UTC epoch milliseconds. */
@@ -108,8 +110,11 @@ const owner = alias(users, 'owner');
 const claimer = alias(users, 'claimer');
 const releaser = alias(users, 'releaser');
 
-/** Slots that have not ended and match `where`, with the names `classify` may hand out. */
-function liveSlots(db: Db, where: SQL | undefined, now: number) {
+/**
+ * Slots that `viewerId` may see (`seenBy`), have not ended and match `where`, with the names
+ * `classify` may hand out.
+ */
+function liveSlots(db: Db, viewerId: string, where: SQL | undefined, now: number) {
 	return db
 		.select({
 			id: slots.id,
@@ -129,7 +134,7 @@ function liveSlots(db: Db, where: SQL | undefined, now: number) {
 		.innerJoin(owner, eq(owner.id, slots.ownerId))
 		.leftJoin(claimer, eq(claimer.id, slots.claimedBy))
 		.leftJoin(releaser, eq(releaser.id, slots.releasedBy))
-		.where(and(gt(slots.endsAt, now), where))
+		.where(and(gt(slots.endsAt, now), seenBy(db, viewerId), where))
 		.orderBy(asc(slots.startsAt), asc(slots.id));
 }
 
@@ -248,7 +253,7 @@ function classify(
  */
 export function listFeed(db: Db, viewerId: string, now: number): FeedRow[] {
 	const friendIds = new Set(listFriends(db, viewerId).map((friend) => friend.id));
-	return liveSlots(db, inArray(slots.ownerId, [viewerId, ...friendIds]), now)
+	return liveSlots(db, viewerId, undefined, now)
 		.all()
 		.flatMap(
 			(row) => classify(row, viewerId, (userId) => friendIds.has(userId), joinersFor(db, row)) ?? []
@@ -270,8 +275,9 @@ function contactOf(db: Db, userId: string | null): Contact {
 
 /**
  * One slot under the same rules as the feed, or `null` when `viewerId` may not see it: it does
- * not exist, has ended, belongs to someone who is not their friend, or was cancelled and they
- * were not on its call. The caller cannot tell these apart, and should not.
+ * not exist, has ended, belongs to someone who is not their friend, is for friends that do not
+ * include them, or was cancelled and they were not on its call. The caller cannot tell these
+ * apart, and should not.
  */
 export function getSlotForViewer(
 	db: Db,
@@ -279,7 +285,7 @@ export function getSlotForViewer(
 	viewerId: string,
 	now: number
 ): SlotDetail | null {
-	const row = liveSlots(db, eq(slots.id, slotId), now).get();
+	const row = liveSlots(db, viewerId, eq(slots.id, slotId), now).get();
 	if (!row) return null;
 	const isFriendOfViewer = (userId: string) => areFriends(db, viewerId, userId);
 	const joiners = joinersFor(db, row);

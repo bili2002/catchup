@@ -65,7 +65,8 @@ describe('createSlot', () => {
 			releasedBy: null,
 			cancelledAt: null,
 			createdAt: NOW,
-			openedAt: null
+			openedAt: null,
+			audience: 'all'
 		});
 		expect(stored(db, result.value.id)).toEqual(result.value);
 	});

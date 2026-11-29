@@ -36,6 +36,13 @@
       "when": 1795871984735,
       "tag": "0004_friend_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1795960128013,
+      "tag": "0005_slot_audience",
+      "breakpoints": true
     }
   ]
 }

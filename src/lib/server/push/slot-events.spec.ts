@@ -182,7 +182,7 @@ describe('announcePosted', () => {
 		expect(sent.map((one) => one.endpoint)).toEqual([miras.endpoint]);
 	});
 
-	describe('the cap per poster', () => {
+	describe('the cap per poster and friend', () => {
 		/** Posts `count` slots for `owner`, an hour apart, and announces each at `at`. */
 		async function post(owner: User, count: number, at: number, sender = fakeSender()) {
 			for (let i = 0; i < count; i++) {
@@ -225,6 +225,19 @@ describe('announcePosted', () => {
 
 			expect(await post(ana, 3, NOW)).toBe(POSTED_PUSH_LIMIT);
 			expect(await post(bob, 3, NOW)).toBe(POSTED_PUSH_LIMIT);
+		});
+
+		it('is counted for each friend: one who was rung twice does not stop another being rung', async () => {
+			const bobs = insertSubscription(db, bob, {}, NOW);
+			const { sender, sent } = fakeSender();
+			expect(await post(ana, 2, NOW, { sender, sent })).toBe(2);
+			const miras = insertSubscription(db, mira, {}, NOW);
+
+			await post(ana, 2, NOW, { sender, sent });
+
+			// Bob's two are spent; Mira, who had no browser then, is rung about both new ones.
+			expect(sent.filter((one) => one.endpoint === bobs.endpoint)).toHaveLength(2);
+			expect(sent.filter((one) => one.endpoint === miras.endpoint)).toHaveLength(2);
 		});
 
 		it('is not spent on a post that would ring nobody', async () => {
