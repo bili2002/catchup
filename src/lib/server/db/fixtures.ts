@@ -10,10 +10,12 @@ import {
 	slots,
 	users,
 	type Slot,
+	type SlotAudience,
 	type SlotStatus,
 	type User
 } from '#lib/server/db/schema.ts';
 import { newId } from '#lib/server/ids.ts';
+import { writeAudience } from '#lib/server/slots/audience.ts';
 import { seatJoiner } from '#lib/server/slots/seats.ts';
 import { createUser, updateProfile } from '#lib/server/users/index.ts';
 
@@ -95,6 +97,9 @@ export function insertUser(
  * `joiners` (user ids) are written as its joiner rows, in the order given: the first joined at
  * `now`, the next a millisecond later, and so on. Passing `joiners` makes the slot opened (at
  * `now`) unless `openedAt` says otherwise; `openedAt` alone gives an opened slot nobody joined.
+ *
+ * `audience` (default all friends) is written as given, with its people in `slot_audience`:
+ * nothing checks that they are the owner's friends, or that `only` names anybody.
  */
 export function insertSlot(
 	db: Db,
@@ -108,6 +113,7 @@ export function insertSlot(
 		releasedBy?: string;
 		openedAt?: number;
 		joiners?: string[];
+		audience?: { mode: SlotAudience; userIds: string[] };
 	} = {},
 	now: number = Date.now()
 ): Slot {
@@ -130,11 +136,13 @@ export function insertSlot(
 				releasedBy: input.releasedBy ?? null,
 				cancelledAt: status === 'cancelled' ? now : null,
 				createdAt: now,
-				openedAt: input.openedAt ?? (joiners.length > 0 ? now : null)
+				openedAt: input.openedAt ?? (joiners.length > 0 ? now : null),
+				audience: input.audience?.mode ?? 'all'
 			})
 			.returning()
 			.get();
 		joiners.forEach((userId, index) => seatJoiner(tx, slot.id, userId, now + index));
+		writeAudience(tx, slot.id, input.audience?.userIds ?? []);
 		return slot;
 	});
 }

@@ -13,6 +13,7 @@ import {
 	passwords,
 	pushSubscriptions,
 	sessions,
+	slotAudience,
 	slots,
 	users
 } from '#lib/server/db/schema.ts';
@@ -149,7 +150,8 @@ describe('migrateDb', () => {
 		'push_subscriptions',
 		'passwords',
 		'password_resets',
-		'slot_messages'
+		'slot_messages',
+		'slot_audience'
 	];
 
 	const folders: string[] = [];
@@ -183,7 +185,16 @@ describe('migrateDb', () => {
 		const session = getUserBySessionToken(db, createSession(db, ana.id, NOW))!.session;
 		createDeviceLink(db, ana.id, { ttlMs: 1000, sessionId: session.id }, NOW);
 		addFriendship(db, ana.id, bob.id, NOW);
-		const slot = insertSlot(db, ana.id, { claimedBy: bob.id, joiners: [mira.id] }, NOW);
+		const slot = insertSlot(
+			db,
+			ana.id,
+			{
+				claimedBy: bob.id,
+				joiners: [mira.id],
+				audience: { mode: 'only', userIds: [bob.id, mira.id] }
+			},
+			NOW
+		);
 		insertMessage(db, slot.id, mira.id, {}, NOW);
 		db.insert(pushSubscriptions)
 			.values({
@@ -244,7 +255,8 @@ describe('migrateDb', () => {
 			push_subscriptions: 1,
 			passwords: 1,
 			password_resets: 1,
-			slot_messages: 1
+			slot_messages: 1,
+			slot_audience: 2
 		});
 		const folder = migrationsWith(REBUILD_USERS);
 
@@ -319,7 +331,7 @@ describe('migrateDb', () => {
 			db.run(sql.raw(statement));
 		}
 		const old = tables.filter(
-			(table) => !['passwords', 'password_resets', 'slot_messages'].includes(table)
+			(table) => !['passwords', 'password_resets', 'slot_messages', 'slot_audience'].includes(table)
 		);
 		const counts = () =>
 			Object.fromEntries(
@@ -393,7 +405,7 @@ describe('migrateDb', () => {
 		]) {
 			db.run(sql.raw(statement));
 		}
-		const old = tables.filter((table) => table !== 'slot_messages');
+		const old = tables.filter((table) => table !== 'slot_messages' && table !== 'slot_audience');
 		const everyRow = () =>
 			Object.fromEntries(
 				old.map((table) => [table, db.all(sql.raw(`select * from ${table} order by 1, 2`))])
@@ -402,7 +414,7 @@ describe('migrateDb', () => {
 		// A row in every table that existed, so none can go unnoticed.
 		for (const table of old) expect(before[table]).toHaveLength(table === 'users' ? 3 : 1);
 
-		migrateDb(db);
+		migrateDb(db, migrationsUpTo(4));
 
 		expect(everyRow()).toEqual(before);
 		expect(db.all(sql`select * from slot_messages`)).toEqual([]);
@@ -414,6 +426,41 @@ describe('migrateDb', () => {
 		expect(db.all(sql`select slot_id, author_id from slot_messages`)).toEqual([
 			{ slot_id: 'slot1', author_id: 'c-later' }
 		]);
+	});
+
+	it('adds slot audiences (0005) to a populated database: every row survives, every slot is for all friends', () => {
+		const db = openDb(':memory:');
+		migrateDb(db, migrationsUpTo(4));
+		for (const statement of [
+			`INSERT INTO users (id, display_name, invite_token, created_at) VALUES
+				('a-first', 'Ana', 'invite-a', ${NOW}), ('b-second', 'Bob', 'invite-b', ${NOW})`,
+			`INSERT INTO friendships (user_a, user_b, created_at) VALUES ('a-first', 'b-second', ${NOW})`,
+			`INSERT INTO slots (id, owner_id, starts_at, ends_at, status, created_at) VALUES
+				('slot1', 'a-first', ${NOW + 1000}, ${NOW + 2000}, 'open', ${NOW})`
+		]) {
+			db.run(sql.raw(statement));
+		}
+		const before = db.all<Record<string, unknown>>(sql`select * from slots`);
+
+		migrateDb(db);
+
+		expect(db.all(sql`select * from slots`)).toEqual(
+			before.map((slot) => ({ ...slot, audience: 'all' }))
+		);
+		expect(db.all(sql`select * from slot_audience`)).toEqual([]);
+		// The list holds its two references, and goes with its slot and with its person.
+		db.run(sql`INSERT INTO slot_audience (slot_id, user_id) VALUES ('slot1', 'b-second')`);
+		expect(() =>
+			db.insert(slotAudience).values({ slotId: 'slot1', userId: 'nobody' }).run()
+		).toThrow(/FOREIGN KEY/);
+		db.run(sql`DELETE FROM users WHERE id = 'b-second'`);
+		expect(db.all(sql`select * from slot_audience`)).toEqual([]);
+		db.run(
+			sql`INSERT INTO users (id, display_name, invite_token, created_at) VALUES ('c', 'Mira', 'invite-c', ${NOW})`
+		);
+		db.run(sql`INSERT INTO slot_audience (slot_id, user_id) VALUES ('slot1', 'c')`);
+		db.run(sql`DELETE FROM slots WHERE id = 'slot1'`);
+		expect(db.all(sql`select * from slot_audience`)).toEqual([]);
 	});
 
 	it('refuses a second holder of a username but any number of people without one', () => {
