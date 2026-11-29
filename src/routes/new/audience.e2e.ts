@@ -298,7 +298,7 @@ test.describe('without scripts', () => {
 		// Tomorrow, so that it is in the future and clear of the first slot whatever the hour.
 		await page.goto('/new');
 		await page.getByLabel('Day').selectOption({ index: 1 });
-		await page.getByLabel('Start').selectOption('12:00');
+		await page.getByLabel('Start').fill('12:00');
 		await note.fill('late one');
 		await note.press('Enter');
 		await expect(page).toHaveURL(SLOT_PAGE_POSTED);

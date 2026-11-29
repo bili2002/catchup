@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { slots, type Slot, type User } from '#lib/server/db/schema.ts';
 import { dayOptions, nextStart, presets } from '#lib/presets.ts';
 import { formatTime, formatTimeRange, TZ_COOKIE, zonedTimeToUtc } from '#lib/time.ts';
+import { holdPosts } from '../../../e2e/accounts.ts';
 import { hydrated } from '../../../e2e/hydration.ts';
 import { seedDb, seedSlot, seedUser, signIn } from '../../../e2e/seed.ts';
 
@@ -72,6 +73,13 @@ async function openBeforeScripts(page: Page, path: string): Promise<() => Promis
 	};
 }
 
+/** The length chip labelled `label` ("1½h"): a radio in the group labelled "For". */
+function chip(page: Page, label: string) {
+	return page
+		.getByRole('radiogroup', { name: 'For' })
+		.getByRole('radio', { name: label, exact: true });
+}
+
 /** Checks the slot a "now" preset made, and that the slot page names its range. */
 async function expectPostedNow(page: Page, owner: User, minutes: number): Promise<void> {
 	await expect(page).toHaveURL(SLOT_PAGE_POSTED);
@@ -134,7 +142,6 @@ test('the custom row keeps what was picked before the scripts started, says what
 	const startScripts = await openBeforeScripts(page, '/new');
 	const day = page.getByLabel('Day');
 	const start = page.getByLabel('Start');
-	const length = page.getByLabel('For', { exact: true });
 	const note = page.getByLabel('Note');
 
 	// The note's limit is not announced: it is said only when it is passed. Its hint is a
@@ -144,26 +151,32 @@ test('the custom row keeps what was picked before the scripts started, says what
 	await expect(page.getByText('characters')).toHaveCount(0);
 
 	// Picked and typed while the page is still loading its scripts.
+	// The phone's own time picker, in quarter hours, and one chip of five, one hour chosen.
+	await expect(start).toHaveAttribute('type', 'time');
+	await expect(start).toHaveAttribute('step', '900');
+	await expect(page.getByRole('radiogroup', { name: 'For' }).getByRole('radio')).toHaveCount(5);
+	await expect(chip(page, '1h')).toBeChecked();
+
 	await day.selectOption(later.day);
-	await start.selectOption('18:00');
-	await length.selectOption({ label: '1.5 h' });
+	await start.fill('18:00');
+	await chip(page, '1½h').check();
 	await note.fill('x'.repeat(81));
 	await startScripts();
 
 	await expect(day).toHaveValue(later.day);
 	await expect(start).toHaveValue('18:00');
-	await expect(length).toHaveValue('90');
+	await expect(chip(page, '1½h')).toBeChecked();
 	await expect(note).toHaveValue('x'.repeat(81));
 
-	// On the first day offered, times that have passed are not: the list begins at the next quarter
-	// of an hour. (Late in the evening that day is tomorrow, and its list begins at midnight.)
+	// On the first day offered, times that have passed are out of range: from the next quarter of
+	// an hour. (Late in the evening that day is tomorrow, and the whole of it is in range.)
 	await day.selectOption({ index: 0 });
 	await expect(async () => {
 		const next = nextStart(Date.now(), SOFIA);
-		expect(await start.locator('option').first().getAttribute('value')).toBe(next);
+		expect(await start.getAttribute('min')).toBe(next === '00:00' ? null : next);
 	}).toPass();
 	await day.selectOption(later.day);
-	await expect(start.locator('option')).toHaveCount(96);
+	await expect(start).not.toHaveAttribute('min');
 	await expect(start).toHaveValue('18:00');
 
 	// A note that is too long is refused beside the note. Focus goes there, and nothing is lost.
@@ -175,7 +188,7 @@ test('the custom row keeps what was picked before the scripts started, says what
 	await expect(note).toBeFocused();
 	await expect(day).toHaveValue(later.day);
 	await expect(start).toHaveValue('18:00');
-	await expect(length).toHaveValue('90');
+	await expect(chip(page, '1½h')).toBeChecked();
 	expect(slotsOf(ana)).toHaveLength(0);
 
 	await note.fill('walking the dog, happy to chat');
@@ -224,7 +237,7 @@ test('the address can name the day; a day picked on the screen comes first, also
 	await expect(day).toHaveValue(other);
 
 	// A refused post comes back with the day that was picked, not the address's.
-	await page.getByLabel('Start').selectOption('18:30');
+	await page.getByLabel('Start').fill('18:30');
 	await page.getByRole('button', { name: 'Post' }).click();
 	await expect(page.locator('#when-error')).toHaveText(
 		'You already have a slot from 18:00 to 19:00'
@@ -261,7 +274,6 @@ test('opened for a day and a start time, the screen is that day, that start and 
 	const startScripts = await openBeforeScripts(page, `/new?day=${asked}&start=18:30`);
 	const day = page.getByLabel('Day');
 	const start = page.getByLabel('Start');
-	const length = page.getByLabel('For', { exact: true });
 
 	// As the page arrives, and again once its scripts have started.
 	for (const step of [async () => {}, startScripts]) {
@@ -269,7 +281,7 @@ test('opened for a day and a start time, the screen is that day, that start and 
 		await expectNoPresets(page);
 		await expect(day).toHaveValue(asked);
 		await expect(start).toHaveValue('18:30');
-		await expect(length).toHaveValue('60');
+		await expect(chip(page, '1h')).toBeChecked();
 	}
 
 	// Refused: it overlaps the slot at 18:00. The answer is a page whose address names no day.
@@ -281,16 +293,16 @@ test('opened for a day and a start time, the screen is that day, that start and 
 	await expectNoPresets(page);
 	await expect(day).toHaveValue(asked);
 	await expect(start).toHaveValue('18:30');
-	await expect(length).toHaveValue('60');
+	await expect(chip(page, '1h')).toBeChecked();
 
 	// And again, with a start picked on the screen: that comes first.
-	await start.selectOption('18:45');
+	await start.fill('18:45');
 	await page.getByRole('button', { name: 'Post' }).click();
 	await expect(page.locator('#when-error')).toBeVisible();
 	await expectNoPresets(page);
 	await expect(start).toHaveValue('18:45');
 
-	await start.selectOption('19:00');
+	await start.fill('19:00');
 	await page.getByRole('button', { name: 'Post' }).click();
 
 	await expect(page).toHaveURL(SLOT_PAGE_POSTED);
@@ -300,6 +312,110 @@ test('opened for a day and a start time, the screen is that day, that start and 
 			.sort((a, b) => a - b)
 	).toEqual([0, HOUR_MS]);
 	expect(slotsOf(ana).map((slot) => slot.endsAt - slot.startsAt)).toEqual([HOUR_MS, HOUR_MS]);
+});
+
+test('each length chip posts its length, and the chips are one radio group for the keyboard', async ({
+	page,
+	context
+}) => {
+	const ana = poster();
+	const { asked } = askedDays();
+	const evening = eveningOf(asked);
+	await signIn(context, ana);
+	// Far enough apart that none overlaps the next, the longest included.
+	const posts = [
+		{ label: '30m', hour: 6, minutes: 30 },
+		{ label: '1h', hour: 9, minutes: 60 },
+		{ label: '1½h', hour: 12, minutes: 90 },
+		{ label: '2h', hour: 15, minutes: 120 },
+		{ label: '3h', hour: 18, minutes: 180 }
+	];
+	for (const { label, hour } of posts) {
+		await page.goto(`/new?day=${asked}`);
+		await hydrated(page);
+		await page.getByLabel('Start').fill(`${String(hour).padStart(2, '0')}:00`);
+		await chip(page, label).check();
+		await page.getByRole('button', { name: 'Post' }).click();
+		await expect(page).toHaveURL(SLOT_PAGE_POSTED);
+	}
+	expect(
+		slotsOf(ana)
+			.sort((a, b) => a.startsAt - b.startsAt)
+			.map((slot) => [slot.startsAt, slot.endsAt - slot.startsAt])
+	).toEqual(
+		posts.map(({ hour, minutes }) => [evening + (hour - 18) * HOUR_MS, minutes * MINUTE_MS])
+	);
+
+	// Back from the note, the tab key lands on the chosen chip; the arrows move the choice.
+	await page.goto(`/new?day=${asked}`);
+	await hydrated(page);
+	await page.getByLabel('Note').focus();
+	await page.keyboard.press('Shift+Tab');
+	await expect(chip(page, '1h')).toBeFocused();
+	await page.keyboard.press('ArrowRight');
+	await expect(chip(page, '1½h')).toBeChecked();
+	await expect(chip(page, '1½h')).toBeFocused();
+	await page.keyboard.press('ArrowLeft');
+	await page.keyboard.press('ArrowLeft');
+	await expect(chip(page, '30m')).toBeChecked();
+	await expect(chip(page, '1h')).not.toBeChecked();
+});
+
+test('a start off the quarter hours posts the quarter hour it falls in', async ({
+	page,
+	context
+}) => {
+	const ana = poster();
+	const { asked } = askedDays();
+	const evening = eveningOf(asked);
+	await signIn(context, ana);
+	await page.goto(`/new?day=${asked}`);
+	await hydrated(page);
+
+	await page.getByLabel('Start').fill('18:14');
+	await page.getByRole('button', { name: 'Post' }).click();
+
+	await expect(page).toHaveURL(SLOT_PAGE_POSTED);
+	expect(slotsOf(ana)).toMatchObject([{ startsAt: evening, endsAt: evening + HOUR_MS }]);
+	await expect(title(page)).toContainText("You're free 18:00–19:00");
+});
+
+test('a start that has passed today is refused with the slot rules’ words, and what was picked stays, also while the post is on its way', async ({
+	page,
+	context
+}) => {
+	const ana = poster();
+	await signIn(context, ana);
+	await page.goto('/new');
+	await hydrated(page);
+	const [first] = dayOptions(Date.now(), SOFIA);
+	test.skip(
+		first.firstStart === 0,
+		'From 23:45 to 00:01 in Sofia no start of the first day on offer has passed'
+	);
+	const day = page.getByLabel('Day');
+	const start = page.getByLabel('Start');
+	const post = page.getByRole('button', { name: 'Post' });
+
+	await day.selectOption(first.value);
+	// Out of the field's range, which does not stop the post: the server says why.
+	await expect(start).toHaveAttribute('min', /^\d\d:\d\d$/);
+	await start.fill('00:00');
+	await chip(page, '30m').check();
+	const release = await holdPosts(page, '?/custom');
+	await post.click();
+	await expect(post).toBeDisabled();
+	await expect(start).toHaveValue('00:00');
+	await expect(chip(page, '30m')).toBeChecked();
+	release();
+
+	await expect(page.locator('#when-error')).toHaveText('That time has already passed');
+	await expect(start).toHaveAttribute('aria-invalid', 'true');
+	await expect(start).toHaveAttribute('aria-describedby', 'when-error');
+	await expect(day).toHaveValue(first.value);
+	await expect(start).toHaveValue('00:00');
+	await expect(chip(page, '30m')).toBeChecked();
+	expect(slotsOf(ana)).toHaveLength(0);
 });
 
 test('a day in the form\'s hidden field that the screen does not offer is not believed: the refusal comes back with the "Now" buttons', async ({
@@ -476,8 +592,8 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		const start = page.getByLabel('Start');
 
 		await day.selectOption(later.day);
-		await start.selectOption('18:30');
-		await page.getByLabel('For', { exact: true }).selectOption({ label: '45 min' });
+		await start.fill('18:30');
+		await chip(page, '2h').check();
 		await page.getByLabel('Note').fill('tea in hand');
 		await page.getByRole('button', { name: 'Post' }).click();
 
@@ -495,7 +611,7 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		}
 		await expect(day).toHaveValue(later.day);
 		await expect(start).toHaveValue('18:30');
-		await expect(page.getByLabel('For', { exact: true })).toHaveValue('45');
+		await expect(chip(page, '2h')).toBeChecked();
 		await expect(page.getByLabel('Note')).toHaveValue('tea in hand');
 		expect(slotsOf(ana)).toHaveLength(1);
 	});
@@ -516,7 +632,7 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await expectNoPresets(page);
 		await expect(day).toHaveValue(asked);
 		await expect(start).toHaveValue('18:30');
-		await expect(page.getByLabel('For', { exact: true })).toHaveValue('60');
+		await expect(chip(page, '1h')).toBeChecked();
 
 		await page.getByRole('button', { name: 'Post' }).click();
 
@@ -529,13 +645,13 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 		await expect(start).toHaveValue('18:30');
 
 		// Refused once more, and it is still the screen for a day.
-		await start.selectOption('18:45');
+		await start.fill('18:45');
 		await page.getByRole('button', { name: 'Post' }).click();
 		await expect(page.locator('#when-error')).toBeVisible();
 		await expectNoPresets(page);
 		await expect(start).toHaveValue('18:45');
 
-		await start.selectOption('19:15');
+		await start.fill('19:15');
 		await page.getByRole('button', { name: 'Post' }).click();
 
 		await expect(page).toHaveURL(SLOT_PAGE_POSTED);
@@ -544,5 +660,28 @@ test.describe('without scripts (a tap before the page has started, or scripts th
 				.map((slot) => slot.startsAt - evening)
 				.sort((a, b) => a - b)
 		).toEqual([0, 75 * MINUTE_MS]);
+	});
+
+	test('a start from the time field and a chip post, the start taken to its quarter hour', async ({
+		page,
+		context
+	}) => {
+		const ana = poster();
+		const later = laterDay();
+		await signIn(context, ana);
+		await page.goto('/new');
+		const start = page.getByLabel('Start');
+		// Without scripts the range cannot follow the day field: the server alone decides.
+		await expect(start).not.toHaveAttribute('min');
+
+		await page.getByLabel('Day').selectOption(later.day);
+		await start.fill('19:20');
+		await chip(page, '3h').check();
+		await page.getByRole('button', { name: 'Post' }).click();
+
+		await expect(page).toHaveURL(SLOT_PAGE_POSTED);
+		expect(slotsOf(ana)).toMatchObject([
+			{ startsAt: later.evening + 75 * MINUTE_MS, endsAt: later.evening + 255 * MINUTE_MS }
+		]);
 	});
 });
