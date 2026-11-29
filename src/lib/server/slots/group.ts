@@ -140,9 +140,8 @@ export function closeToMutuals(
  * `not_visible` is the one answer for a slot that does not exist, is not claimed, is not opened,
  * or whose owner and claimer are not both the person's friends, or that is for friends that do
  * not include them, so a friend of only one of the two (or of neither, or one left out) learns
- * nothing from trying, and neither does someone who was on the call
- * and is no longer the owner's friend. `full` means the last seat went a moment
- * before. `already_joined` means they are on the call already, as a joiner, or as its owner or
+ * nothing from trying, and neither does someone who was on the call and is no longer the owner's
+ * friend. `full` means the last seat went a moment before. `already_joined` means they are on the call already, as a joiner, or as its owner or
  * claimer (someone promoted since their page was drawn): treat it as success on a screen.
  */
 export function joinSlot(

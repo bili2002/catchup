@@ -93,10 +93,9 @@ function checkBody(typed: string): Result<string, 'empty' | 'too_long'> {
  * They are the people on the call (`peopleOnCall`: the slot is claimed) while the slot has not
  * ended, under the tests views.ts makes before it shows anyone a call: the call has a claimer,
  * and the claimer and each joiner may see the slot (`seenBy`: the owner's friend, in its
- * audience). Unfriending takes people off a
- * call in its own transaction, so these guard against a friendship ended any other way, and make
- * the chat exist exactly where the slot's page shows a call (`mine-claimed`, `claimed-by-me`,
- * `joined`).
+ * audience). Unfriending takes people off a call in its own transaction, so these guard against a
+ * friendship ended any other way, and make the chat exist exactly where the slot's page shows a
+ * call (`mine-claimed`, `claimed-by-me`, `joined`).
  */
 function peopleWithChat(tx: Db, slotId: string, now: number): Seat[] {
 	const people = peopleOnCall(tx, slotId);
