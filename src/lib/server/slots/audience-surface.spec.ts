@@ -376,7 +376,7 @@ describe('the source', () => {
 		const calls = Object.fromEntries(
 			files
 				.filter(({ file }) => /^lib\/server\/(slots|chat|push)\//.test(file))
-				.map(({ file, text }) => [file, count(text, /\bareFriends\(/g)])
+				.map(({ file, text }): [string, number] => [file, count(text, /\bareFriends\(/g)])
 				.filter(([, n]) => n !== 0)
 		);
 		expect(calls).toEqual({
