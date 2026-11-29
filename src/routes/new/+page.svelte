@@ -352,7 +352,7 @@
 						type="time"
 						step="900"
 						min={startMin}
-						bind:value={() => start, (value) => (startSet = value)}
+						bind:value={() => start, (value: string) => (startSet = value)}
 						aria-invalid={errors.when ? 'true' : undefined}
 						aria-describedby={describedBy(errors.when && 'when-error')}
 					/>
