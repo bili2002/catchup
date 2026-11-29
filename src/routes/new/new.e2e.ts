@@ -372,7 +372,16 @@ test('a start off the quarter hours posts the quarter hour it falls in', async (
 	await page.goto(`/new?day=${asked}`);
 	await hydrated(page);
 
-	await page.getByLabel('Start').fill('18:14');
+	const start = page.getByLabel('Start');
+
+	// An emptied field is no start at all.
+	await start.fill('');
+	await page.getByRole('button', { name: 'Post' }).click();
+	await expect(page.locator('#when-error')).toHaveText('Pick a day, a start time and a length');
+	await expect(start).toHaveAttribute('aria-invalid', 'true');
+	expect(slotsOf(ana)).toHaveLength(0);
+
+	await start.fill('18:14');
 	await page.getByRole('button', { name: 'Post' }).click();
 
 	await expect(page).toHaveURL(SLOT_PAGE_POSTED);

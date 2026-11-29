@@ -131,14 +131,14 @@ export const actions: Actions = {
 			});
 		};
 
-		const unlisted = 'Pick a day, a start time and a length from the lists';
+		const pickAll = 'Pick a day, a start time and a length';
 		// The start field is the phone's own time picker: any minute can come, and it stands for
 		// the quarter hour it falls in. That start must be one the form offers on that day.
 		const start = postedStart(values.start, values.day, now, locals.tz);
 		// The slot rules' words for a time that has passed (`already_ended`).
-		if (!start.ok) return refused('when', start.passed ? 'That time has already passed' : unlisted);
+		if (!start.ok) return refused('when', start.passed ? 'That time has already passed' : pickAll);
 		const window = customWindow({ ...values, start: start.start }, locals.tz);
-		if (!window) return refused('when', unlisted);
+		if (!window) return refused('when', pickAll);
 		const outcome = postSlot(
 			getDb(),
 			me.id,

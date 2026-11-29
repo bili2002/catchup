@@ -22,9 +22,10 @@
 - **Round down, then the offered list.** The posted time is rounded down to its quarter hour and
   must then be a start the old dropdown offered on that day (`offeredStart`). A start that has
   passed (earlier today, also the quarter hour under way, or a day before the first on offer) is
-  refused with the slot rules' "That time has already passed"; anything else with the existing
-  "Pick a day, a start time and a length from the lists". Before, a started slot posted without
-  scripts was accepted; now it is refused, as the dropdown with scripts never offered it.
+  refused with the slot rules' "That time has already passed"; anything else with "Pick a day, a
+  start time and a length" (was "… from the lists", which no longer fit). Before, a started slot
+  posted without scripts was accepted; now it is refused, as the dropdown with scripts never
+  offered it.
 - **Lengths:** 45 minutes is dropped; 3 hours is new (within the 6-hour limit).
 - The native picker's look (wheel on iPhone, clock on Android, 12/24-hour by the phone's locale) is
   the browser's and was not seen on a phone yet.
