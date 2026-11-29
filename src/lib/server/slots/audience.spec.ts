@@ -308,7 +308,9 @@ describe('the paths that use it', () => {
 		const { sender, sent } = fakeSender();
 		await announcePosted(db, sender, nobodyRung.id, NOW);
 		expect(sent).toEqual([]);
-		expect(spent(`push-posted:${ana.id}`, 1, NOW)).toBe(false);
+		for (const friend of [bob, mira, teo]) {
+			expect(spent(`push-posted:${ana.id}:${friend.id}`, 1, NOW)).toBe(false);
+		}
 
 		const notMira = insertSlot(db, ana.id, { audience: except(mira) }, NOW);
 		await announcePosted(db, sender, notMira.id, NOW);
@@ -332,6 +334,56 @@ describe('the paths that use it', () => {
 		await announceOpened(db, sender, slot.id, bob.id, NOW);
 		expect(sent.map((one) => one.endpoint)).toEqual([toTeo.endpoint]);
 		expect(sent.map((one) => one.endpoint)).not.toContain(toMira.endpoint);
+	});
+
+	/**
+	 * What Mira gets of a slot she may see, posted (or opened) after `restricted` slots she may
+	 * not: her feed and the messages to her browser. Bob and Sam, in every audience, have browsers
+	 * too, so the earlier slots do ring somebody.
+	 */
+	async function miraAfter(restricted: number, event: 'posted' | 'opened') {
+		resetRateLimits();
+		const db = createTestDb();
+		const { ana, bob, mira } = people(db);
+		const sam = insertUser(db, { displayName: 'Sam' }, NOW);
+		addFriendship(db, ana.id, sam.id, NOW);
+		addFriendship(db, bob.id, sam.id, NOW);
+		const toMira = insertSubscription(db, mira, {}, NOW).endpoint;
+		for (const person of [ana, bob, sam]) insertSubscription(db, person, {}, NOW);
+		const { sender, sent } = fakeSender();
+		const call = event === 'opened' ? { claimedBy: bob.id, openedAt: NOW } : {};
+		for (let i = 0; i < restricted; i++) {
+			const audience = event === 'opened' ? except(mira) : only(bob, sam);
+			const slot = insertSlot(
+				db,
+				ana.id,
+				{ startsAt: NOW + (i + 1) * HOUR, audience, ...call },
+				NOW
+			);
+			if (event === 'opened') await announceOpened(db, sender, slot.id, bob.id, NOW);
+			else await announcePosted(db, sender, slot.id, NOW);
+		}
+		expect(sent.length > 0).toBe(restricted > 0);
+		const seen = insertSlot(db, ana.id, { startsAt: NOW + 10 * HOUR, ...call }, NOW);
+		if (event === 'opened') await announceOpened(db, sender, seen.id, bob.id, NOW);
+		else await announcePosted(db, sender, seen.id, NOW);
+		return {
+			feed: listFeed(db, mira.id, NOW).map((row) => row.view),
+			rung: sent.filter((one) => one.endpoint === toMira).map((one) => one.payload.body)
+		};
+	}
+
+	it('slots a friend is left out of take nothing from what rings them about the ones they see', async () => {
+		const posted = await miraAfter(0, 'posted');
+		expect(posted.rung).toHaveLength(1);
+		for (const restricted of [1, 2, 5]) {
+			expect(await miraAfter(restricted, 'posted')).toEqual(posted);
+		}
+		const opened = await miraAfter(0, 'opened');
+		expect(opened.rung).toHaveLength(1);
+		for (const restricted of [1, 3, 5]) {
+			expect(await miraAfter(restricted, 'opened')).toEqual(opened);
+		}
 	});
 
 	it('a shared link draws a card only for a slot for all friends', () => {

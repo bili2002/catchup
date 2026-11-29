@@ -58,15 +58,18 @@ const HOUR_MS = 60 * 60 * 1000;
 
 /**
  * THE CAP ON "A FRIEND IS FREE". Nothing limits how often a person posts, and being buzzed too
- * often is what makes people switch notifications off for good. So: at most this many posts per
- * poster push their friends ...
+ * often is what makes people switch notifications off for good. So: one friend is rung about at
+ * most this many of one poster's posts ...
  */
 export const POSTED_PUSH_LIMIT = 2;
 /**
- * ... in a window this long. A post over the cap is in the feed like any other; it just rings
- * nobody, and its poster is not told. The count is `allow()`'s: a fixed window that starts at the
- * poster's first counted post (not a rolling one), kept in memory (a restart forgets it, which
- * errs toward sending). A post that would ring nobody is not counted.
+ * ... in a window this long (`push-posted:<poster>:<friend>`). A post over a friend's cap is in
+ * their feed like any other; it just rings them no more, and its poster is not told. The count is
+ * `allow()`'s: a fixed window that starts at the first post that rang that friend (not a rolling
+ * one), kept in memory (a restart forgets it, which errs toward sending). It is spent only on a
+ * friend the post does ring: one who may see the slot and has a browser to ring. So a slot that
+ * is for other friends takes nothing from anyone it leaves out, and nobody's count says that
+ * such a slot exists.
  */
 export const POSTED_PUSH_WINDOW_MS = 6 * HOUR_MS;
 
@@ -79,10 +82,11 @@ export const POSTED_PUSH_WINDOW_MS = 6 * HOUR_MS;
  * - once per slot and claimer (`push-opened:<slot>:<claimer>`): closing a call and opening it
  *   again must not ring the friends of both a second time (nothing on the slot remembers that it
  *   was open before), while a later claimer of the same slot has other friends, told once too;
- * - at most `OPENED_BY_OWNER_PUSH_LIMIT` per owner in `OPENED_BY_OWNER_PUSH_WINDOW_MS`
- *   (`push-opened-by:<owner>`), whatever the slots and whoever claimed them: two people cannot
- *   ring their friends by posting, claiming and opening one short slot after another. It is a
- *   count of its own, not one of the owner's `POSTED_PUSH_LIMIT`.
+ * - one friend at most `OPENED_BY_OWNER_PUSH_LIMIT` times per owner in
+ *   `OPENED_BY_OWNER_PUSH_WINDOW_MS` (`push-opened-by:<owner>:<friend>`), whatever the slots and
+ *   whoever claimed them: two people cannot ring their friends by posting, claiming and opening
+ *   one short slot after another. It is a count of its own, not one of `POSTED_PUSH_LIMIT`, and
+ *   like it is spent only on a friend who is rung (so never by a call they may not see).
  *
  * News of a call for the people on it:
  * - the other of the two hears that it was opened at most `OPENED_PAIR_PUSH_LIMIT` times per
@@ -202,6 +206,10 @@ type Told = { slot: SlotCore | null; targets: Target[] };
  * for those `write` has something to say to: it is given the slot as that one person may see it,
  * and answers with their message (to be written in their zone) or `null` for nothing. Someone
  * who may not see the slot at all is never asked about.
+ *
+ * `admit`, when given, is that person's own cap: asked only about someone who would be rung (the
+ * slot rules show them the slot, `write` has a message, and they have a browser for it), it
+ * answers whether they may be, and spends their count if so. Nobody else's count is touched.
  */
 function gather(
 	db: Db,
@@ -209,15 +217,18 @@ function gather(
 	personIds: Iterable<string>,
 	kind: Kind,
 	now: number,
-	write: (seen: SlotDetail, personId: string) => ((tz: RecipientZone) => PushPayload) | null
+	write: (seen: SlotDetail, personId: string) => ((tz: RecipientZone) => PushPayload) | null,
+	admit?: (personId: string) => boolean
 ): Told {
 	const told: Told = { slot: null, targets: [] };
 	for (const personId of personIds) {
 		const seen = getSlotForViewer(db, slotId, personId, now);
 		const message = seen && write(seen, personId);
 		if (!message) continue;
+		const targets = targetsFor(db, personId, kind, message);
+		if (admit && (targets.length === 0 || !admit(personId))) continue;
 		told.slot = seen;
-		told.targets.push(...targetsFor(db, personId, kind, message));
+		told.targets.push(...targets);
 	}
 	return told;
 }
@@ -264,8 +275,8 @@ async function sendAll(
 }
 
 /**
- * A slot was posted: tells each friend of its owner who can see it as open and has "A friend is
- * free" on. The poster's cap (`POSTED_PUSH_LIMIT`) is spent only when somebody would be told.
+ * A slot was posted: tells each friend of its owner who can see it as open, has "A friend is
+ * free" on, and has room in their count of this poster's posts (`POSTED_PUSH_LIMIT`).
  */
 export async function announcePosted(
 	db: Db,
@@ -276,14 +287,19 @@ export async function announcePosted(
 	const parties = partiesOf(db, slotId);
 	if (!parties) return;
 
-	const friendIds = listFriends(db, parties.ownerId).map((friend) => friend.id);
-	const told = gather(db, slotId, friendIds, 'posted', now, (seen) =>
-		seen.view === 'open' ? (tz) => postedMessage(seen, tz, now) : null
+	const { ownerId } = parties;
+	const friendIds = listFriends(db, ownerId).map((friend) => friend.id);
+	const told = gather(
+		db,
+		slotId,
+		friendIds,
+		'posted',
+		now,
+		(seen) => (seen.view === 'open' ? (tz) => postedMessage(seen, tz, now) : null),
+		(friendId) =>
+			allow(`push-posted:${ownerId}:${friendId}`, POSTED_PUSH_LIMIT, POSTED_PUSH_WINDOW_MS, now)
 	);
 	if (!told.slot || told.targets.length === 0) return;
-	if (!allow(`push-posted:${parties.ownerId}`, POSTED_PUSH_LIMIT, POSTED_PUSH_WINDOW_MS, now)) {
-		return;
-	}
 	await sendAll(db, sender, 'posted', told.slot, told.targets, now);
 }
 
@@ -391,23 +407,31 @@ export async function announceOpened(
 		sends.push(sendAll(db, sender, 'opened', other.slot, other.targets, now));
 	}
 
-	const friendIds = listFriends(db, ownerId).map((friend) => friend.id);
-	const friends = gather(db, slotId, friendIds, 'joinable', now, (seen) =>
-		seen.view === 'joinable' ? (tz) => joinableMessage(seen, tz, now) : null
-	);
 	const once = `push-opened:${slotId}:${claimedBy}`;
-	const byOwner = `push-opened-by:${ownerId}`;
-	// Both counts must have room before either is spent: a call that the owner's count keeps
-	// quiet now may still be announced, once, if it is opened again later.
-	if (
-		friends.slot &&
-		friends.targets.length > 0 &&
-		!spent(once, 1, now) &&
-		!spent(byOwner, OPENED_BY_OWNER_PUSH_LIMIT, now)
-	) {
-		allow(once, 1, SLOT_PUSH_WINDOW_MS, now);
-		allow(byOwner, OPENED_BY_OWNER_PUSH_LIMIT, OPENED_BY_OWNER_PUSH_WINDOW_MS, now);
-		sends.push(sendAll(db, sender, 'joinable', friends.slot, friends.targets, now));
+	// The call's own count is looked at first: a call announced already spends nobody's count.
+	// It is spent only when somebody is rung, so a call that every friend's count keeps quiet now
+	// may still be announced, once, if it is opened again later.
+	if (!spent(once, 1, now)) {
+		const friendIds = listFriends(db, ownerId).map((friend) => friend.id);
+		const friends = gather(
+			db,
+			slotId,
+			friendIds,
+			'joinable',
+			now,
+			(seen) => (seen.view === 'joinable' ? (tz) => joinableMessage(seen, tz, now) : null),
+			(friendId) =>
+				allow(
+					`push-opened-by:${ownerId}:${friendId}`,
+					OPENED_BY_OWNER_PUSH_LIMIT,
+					OPENED_BY_OWNER_PUSH_WINDOW_MS,
+					now
+				)
+		);
+		if (friends.slot && friends.targets.length > 0) {
+			allow(once, 1, SLOT_PUSH_WINDOW_MS, now);
+			sends.push(sendAll(db, sender, 'joinable', friends.slot, friends.targets, now));
+		}
 	}
 	await Promise.all(sends);
 }
