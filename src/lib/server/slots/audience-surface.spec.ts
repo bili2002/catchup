@@ -310,6 +310,66 @@ describe('a friend the audience leaves out is a stranger to every path', () => {
 			expect(sent.some((one) => told.has(one.endpoint))).toBe(true);
 		});
 	}
+
+	// A state no rule makes: someone the audience leaves out sitting on its call, as the claimer or
+	// as a joiner (seeded straight into the tables). The rules that hold a second lock for that
+	// (the chat, giving back, leaving, opening and closing, joining) must still treat them as a
+	// stranger, and change nothing.
+	for (const mode of ['only', 'except'] as const) {
+		it(`treats somebody left out but seated on the call as a stranger, for "${mode}"`, () => {
+			const db = createTestDb();
+			const w = world(db);
+			const chosen =
+				mode === 'only'
+					? { mode, userIds: [w.bob.id, w.sam.id, w.lia.id, w.teo.id] }
+					: { mode, userIds: [w.mira.id] };
+			const slot = (input: Parameters<typeof insertSlot>[2]) =>
+				insertSlot(db, w.ana.id, { audience: chosen, startsAt: NOW + HOUR, ...input }, NOW).id;
+			const seated = {
+				claimer: slot({ claimedBy: w.mira.id }),
+				claimerWithJoiner: slot({ claimedBy: w.mira.id, joiners: [w.sam.id] }),
+				joiner: slot({ claimedBy: w.bob.id, joiners: [w.mira.id, w.sam.id] }),
+				// Cancelled: they must hear "gone", not that it was cancelled.
+				cancelled: slot({ claimedBy: w.mira.id, status: 'cancelled' })
+			};
+			for (const slotId of Object.values(seated)) {
+				for (const author of [w.ana, w.mira]) {
+					insertMessage(db, slotId, author.id, { at: NOW + 5 }, NOW);
+				}
+			}
+			const before = everything(db);
+			const questions: Record<string, (slotId: string, viewerId: string) => unknown> = {
+				getSlotForViewer: (slotId, viewerId) =>
+					slotsIndex.getSlotForViewer(db, slotId, viewerId, NOW),
+				listMessages: (slotId, viewerId) => chat.listMessages(db, slotId, viewerId, NOW),
+				postMessage: (slotId, viewerId) => chat.postMessage(db, slotId, viewerId, 'hi', NOW),
+				releaseSlot: (slotId, viewerId) => slotsIndex.releaseSlot(db, slotId, viewerId, NOW),
+				leaveSlot: (slotId, viewerId) => slotsIndex.leaveSlot(db, slotId, viewerId, NOW),
+				openToMutuals: (slotId, viewerId) => slotsIndex.openToMutuals(db, slotId, viewerId, NOW),
+				closeToMutuals: (slotId, viewerId) => slotsIndex.closeToMutuals(db, slotId, viewerId, NOW),
+				joinSlot: (slotId, viewerId) => slotsIndex.joinSlot(db, slotId, viewerId, NOW)
+			};
+			for (const [question, ask] of Object.entries(questions)) {
+				for (const [state, slotId] of Object.entries(seated)) {
+					const where = `${question} ${state}`;
+					const stranger = ask(slotId, w.niko.id);
+					expect(stranger, where).toEqual(ask('made-up-slot-id', w.niko.id));
+					expect(ask(slotId, w.mira.id), where).toEqual(stranger);
+				}
+			}
+			expect(everything(db)).toEqual(before);
+			// Nor may its owner open or close a call with someone it is not for: the call is gone.
+			for (const rule of [slotsIndex.openToMutuals, slotsIndex.closeToMutuals]) {
+				expect(rule(db, seated.claimer, w.ana.id, NOW)).toEqual(
+					rule(db, 'made-up-slot-id', w.ana.id, NOW)
+				);
+			}
+			expect(everything(db)).toEqual(before);
+			// And with a claimer the slot is not for there is no chat, for its owner either (the
+			// chat's own lock on the claimer).
+			expect(chat.listMessages(db, seated.claimer, w.ana.id, NOW)).toBeNull();
+		});
+	}
 });
 
 /** Every application source file under `src/`, as a path relative to `src/` and its text. */

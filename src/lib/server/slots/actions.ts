@@ -292,7 +292,8 @@ export function releaseSlot(
 			const held = tx
 				.select({ id: slots.id })
 				.from(slots)
-				.where(and(mine, eq(slots.status, 'claimed'), gt(slots.endsAt, now)))
+				// Only someone who may see the slot holds it: the slot rules show nobody else a call.
+				.where(and(mine, eq(slots.status, 'claimed'), gt(slots.endsAt, now), seenBy(tx, claimerId)))
 				.get();
 			if (held) {
 				const { promotedId } = vacateClaim(tx, slotId, now);

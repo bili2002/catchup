@@ -159,6 +159,17 @@ describe('settleAudience', () => {
 		expect(settleAudience(db, ana.id, except())).toEqual(all);
 		expect(settleAudience(db, ana.id, except(niko))).toEqual(all);
 		expect(settleAudience(db, ana.id, { mode: 'all', userIds: [bob.id] })).toEqual(all);
+		// A mode that is none of the three, however it got here, names nobody.
+		const bogus = { mode: 'bogus', userIds: [bob.id] } as unknown as AudienceChoice;
+		expect(settleAudience(db, ana.id, bogus)).toEqual(all);
+		const made = createSlot(
+			db,
+			ana.id,
+			{ startsAt: NOW + HOUR, endsAt: NOW + 2 * HOUR, audience: bogus },
+			NOW
+		);
+		expect(made.ok && made.value.audience).toBe('all');
+		expect(made.ok && named(db, made.value.id)).toEqual([]);
 	});
 });
 

@@ -160,10 +160,15 @@
 		unchanged: 'nothing was posted'
 	});
 	const inPlace: SubmitFunction = (input) => {
-		// The button's `formaction` says which: a preset, or the custom row (also the Go key).
-		which = input.action.search.includes('/preset') ? 'preset' : 'custom';
-		tapped = input.submitter;
-		refused = false;
+		// A post sent while one is on its way is dropped (`enhanceInPlace`): it must not take over
+		// where the answer to the first is shown, or where focus goes back to. `posting` is true
+		// exactly while one is on its way.
+		if (!posting) {
+			// The button's `formaction` says which: a preset, or the custom row (also the Go key).
+			which = input.action.search.includes('/preset') ? 'preset' : 'custom';
+			tapped = input.submitter;
+			refused = false;
+		}
 		return submit(input);
 	};
 

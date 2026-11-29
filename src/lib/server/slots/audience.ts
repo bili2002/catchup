@@ -82,14 +82,15 @@ export function canSeeSlot(db: Db, slotId: string, viewerId: string): boolean {
  * The choice as it will be stored, checked against `ownerId`'s friends as they are now: ids that
  * are not their friend are dropped, the rest kept once each. Refused when `only` names nobody
  * (`audience_empty`) or `except` names every friend (`audience_everyone`). `except` naming nobody
- * is `all`, and `all` names nobody.
+ * is `all`; `all`, and any mode that is not one of the three, names nobody and is `all`.
  */
 export function settleAudience(
 	db: Db,
 	ownerId: string,
 	choice: AudienceChoice
 ): Result<SettledAudience, AudienceErrorCode> {
-	if (choice.mode === 'all') return ok({ mode: 'all', userIds: [] });
+	// Anything but the two that name people is all friends, whatever reached this function.
+	if (choice.mode !== 'only' && choice.mode !== 'except') return ok({ mode: 'all', userIds: [] });
 	const friendIds = listFriends(db, ownerId).map((friend) => friend.id);
 	const wanted = new Set(choice.userIds);
 	const userIds = friendIds.filter((id) => wanted.has(id));
