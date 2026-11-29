@@ -50,8 +50,10 @@ A slot can now be for all friends (as before), for only some of them, or for all
 **[2026-11-29] The "a friend is free" and "catching up" caps are counted per friend**
 What: `POSTED_PUSH_LIMIT` (2 in 6 h) and `OPENED_BY_OWNER_PUSH_LIMIT` (3 in 6 h) are now counted
 for each poster and each friend (`push-posted:<poster>:<friend>`, `push-opened-by:<owner>:<friend>`)
-and spent only on a friend who is rung. For a slot for all friends nothing changes: each friend
-still hears of at most 2 of one poster's posts in 6 hours. This replaces "at most 2 posts per poster
+and spent only on a friend who is rung. Each friend still hears of at most 2 of one poster's posts
+and at most 3 of one owner's opened calls in 6 hours; more people in total may be rung than before
+(e.g. a friend whose own calls used up the old per-owner count). Not yet tested: the count is spent
+only after a message is written for that friend. This replaces "at most 2 posts per poster
 ring their friends" (#9, DECISIONS.md) and the per-owner count of #27.
 Why: a count per poster was spent by slots for other friends, so a friend left out of two posts was
 not rung about a third one they could see. Missing pushes would tell them the posts existed (the
