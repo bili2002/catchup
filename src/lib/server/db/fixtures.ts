@@ -113,7 +113,7 @@ export function insertSlot(
 		releasedBy?: string;
 		openedAt?: number;
 		joiners?: string[];
-		audience?: { mode: SlotAudience; userIds: string[] };
+		audience?: { mode: SlotAudience; userIds: readonly string[] };
 	} = {},
 	now: number = Date.now()
 ): Slot {
