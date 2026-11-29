@@ -28,7 +28,14 @@ A slot can now be for all friends (as before), for only some of them, or for all
   leaves out gets, from each, what a person who is not the owner's friend gets.
 - `createSlot(db, owner, { …, audience?: { mode, userIds } }, now)` checks the audience against the
   owner's friends in its write transaction: ids that are not friends are dropped; `except` naming
-  nobody is stored as `all`. New refusal codes `audience_empty`, `audience_everyone`.
+  nobody, and any mode that is not one of the three, is stored as `all`. New refusal codes
+  `audience_empty`, `audience_everyone`.
+- **Push caps are per poster and friend now** (see the decision below):
+  `push-posted:<poster>:<friend>` (2 in 6 h) and `push-opened-by:<owner>:<friend>` (3 in 6 h), each
+  spent inside `gather` only for a friend who is rung. `gather` takes an optional `admit` for this.
+- Second locks for states no rule makes (someone outside the audience seated on a call): the
+  chat, `releaseSlot` (its success path now asks `seenBy` too), `leaveSlot`, `openToMutuals` /
+  `closeToMutuals` and `joinSlot` treat them as a stranger; each lock is held by a test.
 - `src/lib/audience-text.ts` — `audienceSummary(mode, count)`, `audienceLine(mode, names)`.
 - Proof that no path was missed: `slots/audience-surface.spec.ts` lists every exported function of
   the slot, chat and push modules (a new one fails until listed), runs every viewer function and
@@ -39,6 +46,16 @@ A slot can now be for all friends (as before), for only some of them, or for all
   `__data.json`, at every address and for every action.
 
 ## Decision
+
+**[2026-11-29] The "a friend is free" and "catching up" caps are counted per friend**
+What: `POSTED_PUSH_LIMIT` (2 in 6 h) and `OPENED_BY_OWNER_PUSH_LIMIT` (3 in 6 h) are now counted
+for each poster and each friend (`push-posted:<poster>:<friend>`, `push-opened-by:<owner>:<friend>`)
+and spent only on a friend who is rung. For a slot for all friends nothing changes: each friend
+still hears of at most 2 of one poster's posts in 6 hours. This replaces "at most 2 posts per poster
+ring their friends" (#9, DECISIONS.md) and the per-owner count of #27.
+Why: a count per poster was spent by slots for other friends, so a friend left out of two posts was
+not rung about a third one they could see. Missing pushes would tell them the posts existed (the
+review's probe). A count per friend is spent only by what that friend is told.
 
 **[2026-11-29] One rule for who sees a slot, inside each query**
 What: `seenBy` is an SQL condition that every slot read, claim and group rule puts into its own

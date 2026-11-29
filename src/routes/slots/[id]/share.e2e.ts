@@ -1216,6 +1216,26 @@ test('to a friend a slot’s audience leaves out, it is exactly what it is to a 
 	const bobsFeed = await (await bobs.request.get('/__data.json')).text();
 	for (const id of [only.open, except.open]) expect(bobsFeed).toContain(id);
 	await bobs.close();
+	// The owner's line is the owner's: the people on the call, whom it was for, get no trace of it.
+	for (const [person, ids] of [
+		[bob, [only.claimed, except.claimed, only.joined, except.joined]],
+		[sam, [only.joined, except.joined, only.withChat, except.withChat]]
+	] as const) {
+		const theirs = await browser.newContext({ timezoneId: 'UTC' });
+		await signIn(theirs, person);
+		for (const id of ids) {
+			const html = await (await theirs.request.get(`/slots/${id}`)).text();
+			const json = await (await theirs.request.get(`/slots/${id}/__data.json`)).text();
+			expect(html, `${person.displayName} ${id}`).toContain(RESTRICTED_NOTE);
+			// The key, and the line in each wording it has ("Not now" elsewhere on a page is fine).
+			const lines = [`Only ${BOB}`, `Only ${JOINERS[0]}`, 'Only you', `Not ${LOOKER}`];
+			for (const absent of ['audience', ...lines]) {
+				expect(html, `${person.displayName} ${id} ${absent}`).not.toContain(absent);
+				expect(json, `${person.displayName} ${id} ${absent}`).not.toContain(absent);
+			}
+		}
+		await theirs.close();
+	}
 	const anas = await browser.newContext({ timezoneId: 'UTC' });
 	await signIn(anas, ana);
 	const anasOnly = await (await anas.request.get(`/slots/${only.open}`)).text();

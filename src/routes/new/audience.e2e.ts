@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { eq } from 'drizzle-orm';
 import { slotAudience, slots, type Slot, type User } from '#lib/server/db/schema.ts';
+import { dayOptions } from '#lib/presets.ts';
+import { zonedTimeToUtc } from '#lib/time.ts';
 import { holdPosts, uniqueUsername } from '../../../e2e/accounts.ts';
 import { holdScripts, hydrated } from '../../../e2e/hydration.ts';
 import { befriend, seedDb, seedUser, signIn } from '../../../e2e/seed.ts';
@@ -181,6 +183,64 @@ test('the Go key in the note posts the custom row, not a preset; with no signal 
 	).toBe(start);
 });
 
+test('a Go key pressed while a preset is on its way is dropped, and moves neither the answer nor focus', async ({
+	page,
+	context
+}) => {
+	const { ana } = anaAndFriends();
+	await signIn(context, ana);
+	await page.goto('/new');
+	await hydrated(page);
+	// The preset's post is held, then never arrives.
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => (release = resolve));
+	await page.route(
+		(url) => url.search.startsWith('?/preset'),
+		async (route) => {
+			await held;
+			await route.abort('internetdisconnected');
+		}
+	);
+	const preset = page.getByRole('button', { name: NOW_30 });
+	await preset.click();
+	// The Go key, as the browser sends it: the form with no button.
+	await page.evaluate(() => document.querySelector<HTMLFormElement>('form#post')!.requestSubmit());
+	release();
+
+	// Said under the presets, where the tap was, and focus is back on the preset.
+	await expect(page.locator('.presets [role="status"]')).not.toHaveText('');
+	await expect(page.locator('.card [role="status"]')).toHaveText('');
+	await expect(preset).toBeFocused();
+	expect(slotsOf(ana)).toHaveLength(0);
+});
+
+test('opened for a day and a start from the week, the audience goes with the post', async ({
+	page,
+	context
+}) => {
+	const { ana, mira } = anaAndFriends();
+	const day = dayOptions(Date.now(), SOFIA)[2].value;
+	const [year, month, date] = day.split('-').map(Number);
+	await signIn(context, ana);
+	await page.goto(`/new?day=${day}&start=18:30`);
+	await hydrated(page);
+	const { summary, except, friend, post } = parts(page);
+	await expect(page.getByRole('button', { name: NOW_30 })).toHaveCount(0);
+
+	await summary.click();
+	await except.check();
+	await friend('Mira').check();
+	await post.click();
+
+	await expect(page).toHaveURL(SLOT_PAGE_POSTED);
+	const [slot] = slotsOf(ana);
+	expect(slot.startsAt).toBe(
+		zonedTimeToUtc({ year, month, day: date, hour: 18, minute: 30 }, SOFIA)
+	);
+	expect(slot.audience).toBe('except');
+	expect(namedOn(slot)).toEqual([mira.id]);
+});
+
 test('a choice made before the scripts started is kept when they do', async ({ page, context }) => {
 	const { ana } = anaAndFriends();
 	await signIn(context, ana);
@@ -243,6 +303,24 @@ test.describe('without scripts', () => {
 		await note.press('Enter');
 		await expect(page).toHaveURL(SLOT_PAGE_POSTED);
 		expect(slotsOf(ana).map((slot) => slot.note)).toContain('late one');
+	});
+
+	test('a preset tap posts the choice', async ({ page, context }) => {
+		const { ana, bob } = anaAndFriends();
+		await signIn(context, ana);
+		await page.goto('/new');
+		const { summary, only, friend } = parts(page);
+
+		await summary.click();
+		await only.check();
+		await friend('Bob').check();
+		await page.getByRole('button', { name: NOW_30 }).click();
+
+		await expect(page).toHaveURL(SLOT_PAGE_POSTED);
+		const [slot] = slotsOf(ana);
+		expect(slot.audience).toBe('only');
+		expect(namedOn(slot)).toEqual([bob.id]);
+		await expect(page.getByText('Only Bob', { exact: true })).toBeVisible();
 	});
 
 	test('a refused choice comes back open, as it was posted', async ({ page, context }) => {
