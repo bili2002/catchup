@@ -19,13 +19,13 @@ const DAYS_OFFERED = 7;
 const TONIGHT_FIRST_HOUR = 18;
 const TONIGHT_LAST_HOUR = 21;
 
-/** The lengths the custom row offers. `minutes` is also the value the form posts. */
+/** The lengths the custom row offers, one chip each. `minutes` is also the value the form posts. */
 export const LENGTHS = [
-	{ minutes: 30, label: '30 min' },
-	{ minutes: 45, label: '45 min' },
-	{ minutes: 60, label: '1 h' },
-	{ minutes: 90, label: '1.5 h' },
-	{ minutes: 120, label: '2 h' }
+	{ minutes: 30, label: '30m' },
+	{ minutes: 60, label: '1h' },
+	{ minutes: 90, label: '1½h' },
+	{ minutes: 120, label: '2h' },
+	{ minutes: 180, label: '3h' }
 ] as const;
 export const DEFAULT_LENGTH_MINUTES = 60;
 
@@ -222,20 +222,37 @@ export function offeredStart(
 }
 
 /**
- * The start time the custom row shows: the first of `wanted` that is one of `starts` (the list
- * for the day shown), else `fallback`. `wanted` is in order of say, as for `chosenDay`: what the
- * person picked on this screen, then what a refused post sent back, then what the address asked
- * for. A value the list does not hold (a time that has passed, anything else) is passed over.
+ * The quarter hour a time of day falls in, as "HH:MM": "18:07" is "18:00". Seconds are allowed
+ * (some time fields send "18:07:30"). `null` for anything that is not a time of day.
  */
-export function chosenStart(
-	starts: readonly string[],
-	wanted: readonly (string | null | undefined)[],
-	fallback: string
-): string {
-	for (const value of wanted) {
-		if (typeof value === 'string' && starts.includes(value)) return value;
-	}
-	return fallback;
+export function quarterStart(value: string): string | null {
+	const time = /^(\d{2}):(\d{2})(?::\d{2}(?:\.\d{1,3})?)?$/.exec(value);
+	if (!time) return null;
+	const [hour, minute] = time.slice(1).map(Number);
+	if (hour > 23 || minute > 59) return null;
+	return stepLabel(hour * 60 + Math.floor(minute / STEP_MINUTES) * STEP_MINUTES);
+}
+
+/**
+ * What the custom row makes of the time its start field posted (`value`) beside `day`: rounded
+ * down to the quarter hour (`quarterStart`), it must be a start the row offers on that day at
+ * `now` in the zone (`offeredStart`). Otherwise `passed` says whether it was refused for being
+ * in the past: earlier today, or on a day before the first on offer.
+ */
+export function postedStart(
+	value: string,
+	day: string,
+	now: number,
+	tz: string
+): { ok: true; start: string } | { ok: false; passed: boolean } {
+	const start = quarterStart(value);
+	if (start !== null && offeredStart(start, day, now, tz) !== null) return { ok: true, start };
+	const days = dayOptions(now, tz);
+	const known = start !== null && /^\d{4}-\d{2}-\d{2}$/.test(day);
+	// Dates in this form sort as they fall. A start that is not offered on a day that is: one
+	// that has passed today.
+	const passed = known && (day < days[0].value || days.some(({ value }) => value === day));
+	return { ok: false, passed };
 }
 
 /**

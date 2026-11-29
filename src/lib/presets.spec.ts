@@ -1,15 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
 	chosenDay,
-	chosenStart,
 	customWindow,
 	dayOptions,
 	nextStart,
 	nowWindow,
 	offeredDay,
 	offeredStart,
+	postedStart,
 	presets,
 	presetWindow,
+	quarterStart,
 	startOptions,
 	tonightWindow
 } from '#lib/presets.ts';
@@ -362,28 +363,67 @@ describe('offeredStart', () => {
 	});
 });
 
-describe('chosenStart', () => {
-	const starts = startOptions(17 * 60 + 45);
-	const picked = (...wanted: (string | null | undefined)[]) =>
-		chosenStart(starts, wanted, 'the default');
-
-	it('takes what the person picked before what a refused post sent back, and that before the address', () => {
-		expect(picked('20:00', '19:00', '18:00')).toBe('20:00');
-		expect(picked(undefined, '19:00', '18:00')).toBe('19:00');
-		expect(picked(undefined, undefined, '18:00')).toBe('18:00');
+describe('quarterStart', () => {
+	it('rounds a time of day down to its quarter hour', () => {
+		expect(quarterStart('18:00')).toBe('18:00');
+		expect(quarterStart('18:07')).toBe('18:00');
+		expect(quarterStart('18:14')).toBe('18:00');
+		expect(quarterStart('18:15')).toBe('18:15');
+		expect(quarterStart('18:59')).toBe('18:45');
+		expect(quarterStart('00:01')).toBe('00:00');
+		expect(quarterStart('23:59')).toBe('23:45');
 	});
 
-	it('falls back to the default', () => {
-		expect(picked()).toBe('the default');
-		expect(picked(undefined, undefined, null)).toBe('the default');
+	it('takes seconds, as some time fields send them', () => {
+		expect(quarterStart('18:29:59')).toBe('18:15');
+		expect(quarterStart('18:30:00.000')).toBe('18:30');
 	});
 
-	it('passes over a time the list does not hold and takes the next', () => {
-		// Passed, off the steps, and not a time.
-		for (const refused of ['17:30', '18:10', 'soon', '']) {
-			expect(picked(refused, undefined, '18:00')).toBe('18:00');
-			expect(picked(undefined, undefined, refused)).toBe('the default');
+	it.each(['', '1800', '8:00', '24:00', '18:60', '18:00:', 'soon', '18:00 '])(
+		'refuses %j',
+		(value) => {
+			expect(quarterStart(value)).toBeNull();
 		}
+	);
+});
+
+describe('postedStart', () => {
+	// 17:40 on Thursday the 26th in Sofia: today's starts begin at 17:45.
+	const now = sofia(17, 40);
+	const TODAY = '2026-11-26';
+	const TOMORROW = '2026-11-27';
+
+	it('takes the quarter hour a time falls in, when the form offers it on that day', () => {
+		expect(postedStart('18:00', TOMORROW, now, SOFIA)).toEqual({ ok: true, start: '18:00' });
+		expect(postedStart('18:10', TOMORROW, now, SOFIA)).toEqual({ ok: true, start: '18:00' });
+		expect(postedStart('08:44', TOMORROW, now, SOFIA)).toEqual({ ok: true, start: '08:30' });
+		expect(postedStart('17:59', TODAY, now, SOFIA)).toEqual({ ok: true, start: '17:45' });
+		expect(postedStart('23:59', TODAY, now, SOFIA)).toEqual({ ok: true, start: '23:45' });
+	});
+
+	it('refuses a start that has passed today, also one in the quarter hour under way', () => {
+		for (const value of ['08:00', '17:30', '17:40', '17:44']) {
+			expect(postedStart(value, TODAY, now, SOFIA)).toEqual({ ok: false, passed: true });
+		}
+		// A day before the first on offer: yesterday, and today once it has no start left.
+		expect(postedStart('18:00', '2026-11-25', now, SOFIA)).toEqual({ ok: false, passed: true });
+		expect(postedStart('23:59', TODAY, LATE, SOFIA)).toEqual({ ok: false, passed: true });
+	});
+
+	it('refuses anything else without calling it passed', () => {
+		const refused = { ok: false, passed: false };
+		// Not a time, no day, not a day, and a day after the last on offer.
+		expect(postedStart('soon', TOMORROW, now, SOFIA)).toEqual(refused);
+		expect(postedStart('', TODAY, now, SOFIA)).toEqual(refused);
+		expect(postedStart('18:00', '', now, SOFIA)).toEqual(refused);
+		expect(postedStart('18:00', 'tomorrow', now, SOFIA)).toEqual(refused);
+		expect(postedStart('18:00', '2026-12-03', now, SOFIA)).toEqual(refused);
+	});
+
+	it('works in the viewer’s zone', () => {
+		// 17:40 in Sofia is 10:40 in New York: 11:00 there today is still ahead.
+		expect(postedStart('11:05', TODAY, now, NEW_YORK)).toEqual({ ok: true, start: '11:00' });
+		expect(postedStart('11:05', TODAY, now, SOFIA)).toEqual({ ok: false, passed: true });
 	});
 });
 
@@ -399,6 +439,13 @@ describe('customWindow', () => {
 			startsAt: Date.UTC(2026, 10, 27, 23, 0),
 			endsAt: Date.UTC(2026, 10, 28, 0, 0)
 		});
+	});
+
+	it('takes each length of the chips', () => {
+		for (const minutes of [30, 60, 90, 120, 180]) {
+			const window = customWindow({ ...evening, length: String(minutes) }, SOFIA);
+			expect(window!.endsAt - window!.startsAt).toBe(minutes * MINUTE);
+		}
 	});
 
 	it('runs past midnight when the length takes it there', () => {
@@ -433,6 +480,8 @@ describe('customWindow', () => {
 		{ ...evening, start: '18:07' },
 		{ ...evening, length: '' },
 		{ ...evening, length: '7' },
+		// The lengths the old list had and the chips do not.
+		{ ...evening, length: '45' },
 		{ ...evening, length: '60.0' }
 	])('refuses $day $start for $length', (input) => {
 		expect(customWindow(input, SOFIA)).toBeNull();
